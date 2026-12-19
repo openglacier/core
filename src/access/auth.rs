@@ -1,7 +1,7 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 //! Compact per-connection authentication state.
 
-use std::{fs::File, io::Read, time::Duration};
+use std::time::Duration;
 use crate::helpers::{encode_base64, u128_to_u64_saturating, unix_time_millis, hex};
 
 #[cfg(feature = "identity")]
@@ -75,7 +75,7 @@ pub struct EnrollmentIdentity {
 /// Authentication state owned by one socket connection.
 #[derive(Debug, Default)]
 pub struct ConnectionAuth {
-    principal: Principal,
+    pub(crate) principal: Principal,
     pending: Option<PendingChallenge>,
     enrollment: Option<PendingEnrollment>,
 }
@@ -90,11 +90,6 @@ impl ConnectionAuth {
             pending: None,
             enrollment: None,
         }
-    }
-
-    #[must_use]
-    pub const fn principal(&self) -> &Principal {
-        &self.principal
     }
 
     /// Promotes the connection after a credential was verified by another core-owned mechanism.
@@ -151,12 +146,7 @@ impl ConnectionAuth {
             return Err(AuthError::UnsupportedEncoding(credential.encoding.clone()));
         }
 
-        let mut bytes = [0u8; 32];
-        File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut bytes))
-            .map_err(|error| AuthError::Random(error.to_string()))?;
-        let expires_at = unix_time_millis().saturating_add(u128_to_u64_saturating(ttl.as_millis()));
-        let id = hex(&bytes[..16]);
+        let (bytes, id, expires_at) = fresh_challenge(ttl)?;
         self.pending = Some(PendingChallenge {
             id: id.clone(),
             identity_id: credential.identity_id.clone(),
@@ -164,11 +154,7 @@ impl ConnectionAuth {
             bytes,
             expires_at,
         });
-        Ok(AuthChallenge {
-            challenge_id: id,
-            challenge: encode_base64(&bytes),
-            expires_at,
-        })
+        Ok(AuthChallenge { challenge_id: id, challenge: encode_base64(&bytes), expires_at })
     }
 
     /// Starts a stateless enrollment challenge using Ed25519
@@ -176,12 +162,7 @@ impl ConnectionAuth {
         if identity_public_key != device_public_key {
             return Err(AuthError::DeviceMismatch);
         }
-        let mut bytes = [0u8; 32];
-        File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut bytes))
-            .map_err(|error| AuthError::Random(error.to_string()))?;
-        let expires_at = unix_time_millis().saturating_add(u128_to_u64_saturating(ttl.as_millis()));
-        let id = hex(&bytes[..16]);
+        let (bytes, id, expires_at) = fresh_challenge(ttl)?;
         self.enrollment = Some(PendingEnrollment {
             id: id.clone(),
             identity_id,
@@ -193,11 +174,7 @@ impl ConnectionAuth {
             policy_id: None,
             token_id: None,
         });
-        Ok(AuthChallenge {
-            challenge_id: id,
-            challenge: encode_base64(&bytes),
-            expires_at,
-        })
+        Ok(AuthChallenge { challenge_id: id, challenge: encode_base64(&bytes), expires_at })
     }
 
     /// Completes enrollment by proving possession of the device private key.
@@ -303,11 +280,18 @@ pub fn verify_ed25519(_public_key: &str, _signature: &str, _message: &[u8]) -> R
     Err(AuthError::UnsupportedAlgorithm("ed25519 support is not compiled into this build".to_owned()))
 }
 
+/// 32 random bytes to sign, their id (the first 16 in hex) and when they expire, `ttl` from now.
+fn fresh_challenge(ttl: Duration) -> Result<([u8; 32], String, u64), AuthError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| AuthError::Random(error.to_string()))?;
+    Ok((bytes, hex(&bytes[..16]), unix_time_millis().saturating_add(u128_to_u64_saturating(ttl.as_millis()))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn challenge_is_bound_to_identity_and_device() { let credential = DeviceCredential { identity_id: "identity-a".to_owned(), device_id: "device-a".to_owned(), public_key: "unused".to_owned(), algorithm: "ed25519".to_owned(), encoding: "spki-der".to_owned(), active: true, }; let mut auth = ConnectionAuth::default(); let challenge = auth.begin(&credential, Duration::from_secs(1)).unwrap(); assert!(!challenge.challenge_id.is_empty()); assert_eq!(crate::helpers::decode_base64(&challenge.challenge).unwrap().len(), 32); assert_eq!(auth.principal(), &Principal::Anonymous); }
-    #[test] fn enrollment_challenge_keeps_stateless_subject_until_completion() { let mut auth = ConnectionAuth::default(); let challenge = auth .begin_enrollment( "identity-a".to_owned(), "shared-public-key".to_owned(), "device-a".to_owned(), "shared-public-key".to_owned(), Duration::from_secs(1), ) .unwrap(); assert!(!challenge.challenge_id.is_empty()); assert_eq!(auth.principal(), &Principal::Anonymous); }
+    #[test] fn challenge_is_bound_to_identity_and_device() { let credential = DeviceCredential { identity_id: "identity-a".to_owned(), device_id: "device-a".to_owned(), public_key: "unused".to_owned(), algorithm: "ed25519".to_owned(), encoding: "spki-der".to_owned(), active: true, }; let mut auth = ConnectionAuth::default(); let challenge = auth.begin(&credential, Duration::from_secs(1)).unwrap(); assert!(!challenge.challenge_id.is_empty()); assert_eq!(crate::helpers::decode_base64(&challenge.challenge).unwrap().len(), 32); assert_eq!(auth.principal, Principal::Anonymous); }
+    #[test] fn enrollment_challenge_keeps_stateless_subject_until_completion() { let mut auth = ConnectionAuth::default(); let challenge = auth .begin_enrollment( "identity-a".to_owned(), "shared-public-key".to_owned(), "device-a".to_owned(), "shared-public-key".to_owned(), Duration::from_secs(1), ) .unwrap(); assert!(!challenge.challenge_id.is_empty()); assert_eq!(auth.principal, Principal::Anonymous); }
     #[test] fn challenge_expiration_is_messagepack_js_number() { let challenge = AuthChallenge { challenge_id: "challenge-a".to_owned(), challenge: "payload".to_owned(), expires_at: 1_785_680_802_608, }; let encoded = rmp_serde::to_vec_named(&challenge).unwrap(); let decoded: serde_json::Value = rmp_serde::from_slice(&encoded).unwrap(); assert_eq!( decoded.get("expiresAt").and_then(serde_json::Value::as_f64), Some(1_785_680_802_608.0), ); assert!(decoded.get("expiresAt").unwrap().as_u64().is_none()); }
     #[test] fn inactive_device_cannot_start_authentication() { let credential = DeviceCredential { identity_id: "identity-a".to_owned(), device_id: "device-a".to_owned(), public_key: "unused".to_owned(), algorithm: "ed25519".to_owned(), encoding: "spki-der".to_owned(), active: false, }; let error = ConnectionAuth::default() .begin(&credential, Duration::from_secs(1)) .unwrap_err(); assert_eq!(error, AuthError::DeviceMismatch); }
 }

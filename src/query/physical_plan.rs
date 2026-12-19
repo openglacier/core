@@ -1,7 +1,7 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 //! Physical query plan representation.
 
-use std::{error::Error as StdError, fmt, sync::Arc};
+use std::{error::Error as StdError, sync::Arc};
 
 use crate::storage::{CollectionId, DocumentId, ScanDirection, ScanOptions};
 use crate::Document;
@@ -20,18 +20,17 @@ pub type PhysicalPlanResult<T> = std::result::Result<T, PhysicalPlanError>;
 /// Executable physical query plan.
 #[derive(Clone, Debug)]
 pub struct PhysicalPlan {
-    source: PhysicalSource,
+    pub(crate) source: PhysicalSource,
     operators: Arc<[PhysicalOperator]>,
     /// Whether the consumer of this plan's rows ignores their source order.
-    order_free: bool,
+    pub(crate) order_free: bool,
     /// Fields that consumer reads from the rows; `None` means whole rows.
     field_demand: Option<Arc<[ExpressionFieldPath]>>,
-    mode: ExecutionMode,
-    memory_mode: MemoryExecutionMode,
-    changes_cardinality: bool,
-    source_access_vector: AccessVector,
-    projected_prefix_len: usize,
-    source_projection_reuse: ProjectionReuse,
+    pub(crate) mode: ExecutionMode,
+    pub(crate) memory_mode: MemoryExecutionMode,
+    pub(crate) source_access_vector: AccessVector,
+    pub(crate) projected_prefix_len: usize,
+    pub(crate) source_projection_reuse: ProjectionReuse,
 }
 
 impl PhysicalPlan {
@@ -56,14 +55,13 @@ impl PhysicalPlan {
         let (source_access_vector, projected_prefix_len) =
             negotiate_source_access_vector(&operators);
         let source_projection_reuse = negotiate_source_projection_reuse(&operators);
-        let (mode, memory_mode, changes_cardinality) = summarize_execution(&operators);
+        let (mode, memory_mode) = summarize_execution(&operators);
         Ok(Self {
             source,
             order_free: false,
             field_demand: None,
             mode,
             memory_mode,
-            changes_cardinality,
             operators: Arc::from(operators),
             source_access_vector,
             projected_prefix_len,
@@ -79,6 +77,12 @@ impl PhysicalPlan {
         Ok(if self.order_free { plan.with_order_free_consumer(self.field_demand.as_deref().map(<[_]>::to_vec)) } else { plan })
     }
 
+    /// The same plan with `operators`.
+    pub fn with_operators(&self, operators: Vec<PhysicalOperator>) -> PhysicalPlanResult<Self> {
+        let plan = Self::new(self.source.clone(), operators)?;
+        Ok(if self.order_free { plan.with_order_free_consumer(self.field_demand.as_deref().map(<[_]>::to_vec)) } else { plan })
+    }
+
     /// Declares that the consumer of this plan's rows ignores their source
     /// order and reads `fields` from them (`None`: whole rows). Executors may
     /// then read only the fields the plan needs, from an unordered cursor.
@@ -89,23 +93,10 @@ impl PhysicalPlan {
         self
     }
 
-    /// Whether the consumer of this plan's rows ignores their source order.
-    #[must_use]
-    pub const fn order_free(&self) -> bool {
-        self.order_free
-    }
-
     /// Fields the consumer of this plan's rows reads, when declared.
     #[must_use]
     pub fn field_demand(&self) -> Option<&[ExpressionFieldPath]> {
         self.field_demand.as_deref()
-    }
-
-    /// Returns the physical source access.
-    #[must_use]
-    #[inline]
-    pub const fn source(&self) -> &PhysicalSource {
-        &self.source
     }
 
     /// Returns all executable operators.
@@ -115,25 +106,6 @@ impl PhysicalPlan {
         &self.operators
     }
 
-    /// Returns the source row representation selected during physical planning.
-    #[must_use]
-    pub const fn source_access_vector(&self) -> AccessVector {
-        self.source_access_vector
-    }
-
-    /// Number of source-facing operators negotiated for the projected-value vector.
-    #[must_use]
-    pub const fn projected_prefix_len(&self) -> usize {
-        self.projected_prefix_len
-    }
-
-    /// Whether the negotiated projected source representation is immutable and
-    /// reusable across executions. Storage remains free to decline caching.
-    #[must_use]
-    pub const fn source_projection_reuse(&self) -> ProjectionReuse {
-        self.source_projection_reuse
-    }
-
     /// Carries a source-vector negotiation from a parent physical plan into a
     /// source-facing subplan built by the executor.
     pub(crate) const fn with_source_access_negotiation( mut self, vector: AccessVector, projected_prefix_len: usize, projection_reuse: ProjectionReuse, ) -> Self {
@@ -141,12 +113,6 @@ impl PhysicalPlan {
         self.projected_prefix_len = projected_prefix_len;
         self.source_projection_reuse = projection_reuse;
         self
-    }
-
-    /// Returns the execution mode derived from the operators.
-    #[must_use]
-    pub const fn mode(&self) -> ExecutionMode {
-        self.mode
     }
 
     /// Returns whether the plan performs mutations.
@@ -161,32 +127,6 @@ impl PhysicalPlan {
         self.operators
             .iter()
             .any(|operator| matches!(operator, PhysicalOperator::StreamingLoad { .. }))
-    }
-
-    /// Returns the number of operators after the source.
-    #[must_use]
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.operators.len()
-    }
-
-    /// Returns whether the plan contains no operator after the source.
-    #[must_use]
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.operators.is_empty()
-    }
-
-    /// Returns whether at least one operator can change output cardinality.
-    #[must_use]
-    pub const fn changes_cardinality(&self) -> bool {
-        self.changes_cardinality
-    }
-
-    /// Returns the memory execution contract for this plan.
-    #[must_use]
-    pub const fn memory_execution_mode(&self) -> MemoryExecutionMode {
-        self.memory_mode
     }
 
     /// Returns whether this plan is guaranteed to stay on the streaming path.
@@ -226,33 +166,24 @@ fn small_state_rows(operators: &[PhysicalOperator]) -> Option<Option<usize>> {
     Some(rows)
 }
 
+crate::helpers::named! {
 /// Memory execution contract selected for a physical plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryExecutionMode {
     /// Every operator can consume and emit rows incrementally.
-    Streaming,
+    Streaming => "streaming",
     /// At least one operator must buffer state and therefore requires a governed budget.
-    GovernedBlocking,
+    GovernedBlocking => "governed_blocking",
     /// The plan mutates storage and follows the transactional executor.
-    Transactional,
+    Transactional => "transactional",
 }
-
-impl MemoryExecutionMode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Streaming => "streaming",
-            Self::GovernedBlocking => "governed_blocking",
-            Self::Transactional => "transactional",
-        }
-    }
 }
 
 /// Physical source and storage access strategy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhysicalSource {
-    collection: CollectionId,
-    access: PhysicalAccess,
+    pub(crate) collection: CollectionId,
+    pub(crate) access: PhysicalAccess,
     temporal: Option<crate::storage::Temporal>,
 }
 
@@ -269,16 +200,6 @@ impl PhysicalSource {
         }
     }
 
-    /// Creates a direct primary-key lookup.
-    #[must_use]
-    pub const fn primary_key_lookup(collection: CollectionId, id: DocumentId) -> Self {
-        Self {
-            collection,
-            access: PhysicalAccess::PrimaryKeyLookup { id },
-            temporal: None,
-        }
-    }
-
     /// Creates a collection scan with explicit options.
     #[must_use]
     pub const fn scan(collection: CollectionId, options: ScanOptions) -> Self {
@@ -287,18 +208,6 @@ impl PhysicalSource {
             access: PhysicalAccess::CollectionScan { options },
             temporal: None,
         }
-    }
-
-    /// Returns the source collection.
-    #[must_use]
-    pub const fn collection(&self) -> &CollectionId {
-        &self.collection
-    }
-
-    /// Returns the selected access strategy.
-    #[must_use]
-    pub const fn access(&self) -> &PhysicalAccess {
-        &self.access
     }
 
     /// Replaces the access strategy.
@@ -333,76 +242,38 @@ pub enum PhysicalAccess {
     PrimaryKeyLookup { id: DocumentId },
 }
 
+crate::helpers::named! {
 /// Stable physical operator category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhysicalOperatorKind {
-    Filter,
-    Set,
-    Lookup,
-    Union,
-    Load,
-    StreamingLoad,
-    Limit,
-    Skip,
-    Sort,
-    Select,
-    Distinct,
-    Count,
-    Delete,
-    Insert,
-    Group,
-    Pivot,
-    Custom,
+    Filter => "filter",
+    Set => "set",
+    Lookup => "lookup",
+    Union => "union",
+    Load => "load",
+    StreamingLoad => "streaming-load",
+    Limit => "limit",
+    Skip => "skip",
+    Sort => "sort",
+    Select => "select",
+    Distinct => "distinct",
+    Count => "count",
+    Delete => "delete",
+    Insert => "insert",
+    Group => "group",
+    Pivot => "pivot",
+    Custom => "custom",
+}
 }
 
-impl fmt::Display for PhysicalOperatorKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Filter => "filter",
-            Self::Set => "set",
-            Self::Lookup => "lookup",
-            Self::Union => "union",
-            Self::Load => "load",
-            Self::StreamingLoad => "streaming-load",
-            Self::Limit => "limit",
-            Self::Skip => "skip",
-            Self::Sort => "sort",
-            Self::Select => "select",
-            Self::Distinct => "distinct",
-            Self::Count => "count",
-            Self::Delete => "delete",
-            Self::Insert => "insert",
-            Self::Group => "group",
-            Self::Pivot => "pivot",
-            Self::Custom => "custom",
-        })
-    }
-}
-
+crate::helpers::named! {
 /// Physical load conflict mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhysicalLoadMode {
-    Replace,
-    Update,
-    Merge,
+    Replace => "replace",
+    Update => "update",
+    Merge => "merge",
 }
-
-impl PhysicalLoadMode {
-    #[must_use]
-    #[inline]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Replace => "replace",
-            Self::Update => "update",
-            Self::Merge => "merge",
-        }
-    }
-}
-
-impl fmt::Display for PhysicalLoadMode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
 }
 
 /// Validated read-only operator sequence used by lookup and union.
@@ -425,40 +296,10 @@ impl PhysicalSubPipeline {
         })
     }
 
-    /// Creates an empty nested pipeline.
-    #[must_use]
-    pub fn empty() -> Self {
-        Self {
-            operators: Arc::from([]),
-        }
-    }
-
     #[must_use]
     #[inline]
     pub fn operators(&self) -> &[PhysicalOperator] {
         &self.operators
-    }
-
-    #[must_use]
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.operators.len()
-    }
-
-    #[must_use]
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.operators.is_empty()
-    }
-
-    #[must_use]
-    pub fn changes_cardinality(&self) -> bool {
-        self.operators.iter().any(|operator| {
-            !matches!(
-                operator.execution_properties().cardinality,
-                CardinalityEffect::Preserve
-            )
-        })
     }
 }
 
@@ -498,6 +339,8 @@ pub enum PhysicalOperator {
     StreamingLoad {
         mode: PhysicalLoadMode,
         chunks: Arc<[Arc<str>]>,
+        /// The fields whose texts that are strictly `YYYY-MM-DD` are stored as dates (`Engine::insert_rows`).
+        dates: Arc<[Arc<str>]>,
     },
 
     /// Retains at most the first `count` rows.
@@ -588,9 +431,8 @@ impl PhysicalOperator {
     {
         let alias = normalize_optional_alias(alias)?;
 
-        let into = validate_named_field(into.as_ref(), |target| {
-            PhysicalPlanErrorKind::InvalidLookupTarget { target }
-        })?;
+        let into = into.as_ref().trim();
+        validate_identifier(into).map_err(|_| PhysicalPlanError::InvalidLookupTarget { target: Arc::from(into) })?;
 
         Ok(Self::Lookup {
             collection,
@@ -638,26 +480,25 @@ impl PhysicalOperator {
         let chunks = chunks
             .into_iter()
             .map(|chunk| {
-                crate::helpers::non_empty_text(chunk.as_ref(), PhysicalPlanError::empty_load_chunk)
+                crate::helpers::non_empty_text(chunk.as_ref(), || PhysicalPlanError::EmptyLoadChunk)
                     .map(Arc::<str>::from)
             })
             .collect::<PhysicalPlanResult<Vec<_>>>()?;
 
         if chunks.is_empty() {
-            return Err(PhysicalPlanError::new(
-                PhysicalPlanErrorKind::EmptyStreamingLoad,
-            ));
+            return Err(PhysicalPlanError::EmptyStreamingLoad);
         }
 
         Ok(Self::StreamingLoad {
             mode,
             chunks: Arc::from(chunks),
+            dates: Arc::from([]),
         })
     }
 
     /// Creates a validated load operator.
     pub fn load(target: impl AsRef<str>) -> PhysicalPlanResult<Self> {
-        let target = crate::helpers::non_empty_text(target.as_ref(), PhysicalPlanError::empty_load_target)?;
+        let target = crate::helpers::non_empty_text(target.as_ref(), || PhysicalPlanError::EmptyLoadTarget)?;
 
         Ok(Self::Load {
             target: Arc::from(target),
@@ -776,11 +617,9 @@ impl PhysicalOperator {
         let spaced = spaced_arguments(arguments.as_ref());
         let arguments = spaced.as_str();
         if arguments.chars().any(char::is_control) {
-            return Err(PhysicalPlanError::new(
-                PhysicalPlanErrorKind::InvalidCustomArguments {
+            return Err(PhysicalPlanError::InvalidCustomArguments {
                     stage: Arc::from(name.as_str()),
-                },
-            ));
+                });
         }
         let stage = Stage::parse(name.as_str());
         let writes = stage.is_some_and(|stage| stage.entry().effect == Effect::Write);
@@ -811,7 +650,7 @@ impl PhysicalOperator {
         };
         match self {
             Self::Filter { predicate } => predicate.for_each_field(&mut add),
-            Self::Sort { keys } => keys.iter().for_each(|key| add(key.field())),
+            Self::Sort { keys } => keys.iter().for_each(|key| add(&key.field)),
             Self::Distinct { fields: keys } if !keys.is_empty() => keys.iter().for_each(&mut add),
             Self::Group { keys, .. } => super::group_field_layout(keys).ok()?.1.iter().for_each(&mut add),
             Self::Pivot { specification } => specification
@@ -1106,7 +945,7 @@ impl PhysicalOperator {
             Self::Select { fields } => Reads::Fields(fields),
             // A union passes its input rows through untouched.
             Self::Limit { .. } | Self::Skip { .. } | Self::Count { .. } | Self::Union { .. } => Reads::Nothing,
-            Self::Custom { compiled: Some(stage), .. } => Reads::Fields(stage.reads()),
+            Self::Custom { compiled: Some(stage), .. } => Reads::Fields(&stage.reads),
             _ => Reads::Unknown,
         };
         ExecutionProperties {
@@ -1178,23 +1017,8 @@ impl PhysicalOperator {
     #[inline]
     pub fn name(&self) -> &str {
         match self {
-            Self::Filter { .. } => "filter",
-            Self::Set { .. } => "set",
-            Self::Lookup { .. } => "lookup",
-            Self::Union { .. } => "union",
-            Self::Load { .. } => "load",
-            Self::StreamingLoad { .. } => "streaming-load",
-            Self::Limit { .. } => "limit",
-            Self::Skip { .. } => "skip",
-            Self::Sort { .. } => "sort",
-            Self::Select { .. } => "select",
-            Self::Distinct { .. } => "distinct",
-            Self::Count { .. } => "count",
-            Self::Delete => "delete",
-            Self::Insert { .. } => "insert",
-            Self::Group { .. } => "group",
-            Self::Pivot { .. } => "pivot",
             Self::Custom { name, .. } => name.as_str(),
+            operator => operator.kind().as_str(),
         }
     }
 
@@ -1202,14 +1026,6 @@ impl PhysicalOperator {
     pub const fn predicate(&self) -> Option<&Expression> {
         match self {
             Self::Filter { predicate } => Some(predicate),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn assignments(&self) -> Option<&[SetAssignment]> {
-        match self {
-            Self::Set { assignments } => Some(assignments),
             _ => None,
         }
     }
@@ -1223,49 +1039,9 @@ impl PhysicalOperator {
     }
 
     #[must_use]
-    pub fn sort_keys(&self) -> Option<&[SortKey]> {
-        match self {
-            Self::Sort { keys } => Some(keys),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn selected_fields(&self) -> Option<&[ExpressionFieldPath]> {
-        match self {
-            Self::Select { fields } => Some(fields),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn distinct_fields(&self) -> Option<&[ExpressionFieldPath]> {
-        match self {
-            Self::Distinct { fields } => Some(fields),
-            _ => None,
-        }
-    }
-
-    #[must_use]
     pub fn count_alias(&self) -> Option<&str> {
         match self {
             Self::Count { alias } => Some(alias),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn insert_document(&self) -> Option<&InsertDocument> {
-        match self {
-            Self::Insert { document } => Some(document),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn group_keys(&self) -> Option<&[ExpressionFieldPath]> {
-        match self {
-            Self::Group { keys, .. } => Some(keys),
             _ => None,
         }
     }
@@ -1280,13 +1056,6 @@ pub enum ExecutionMode {
 
     /// Execution requires a storage transaction.
     ReadWrite,
-}
-
-/// Minimum storage handle required for a plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StorageAccessMode {
-    Snapshot,
-    Transaction,
 }
 
 /// Builder for validated physical plans.
@@ -1315,12 +1084,6 @@ impl PhysicalPlanBuilder {
             source,
             operators: Vec::new(),
         }
-    }
-
-    #[must_use]
-    #[inline]
-    pub const fn source(&self) -> &PhysicalSource {
-        &self.source
     }
 
     #[must_use]
@@ -1362,16 +1125,6 @@ impl PhysicalPlanner {
     }
 
     #[must_use]
-    pub const fn with_options(options: PhysicalPlannerOptions) -> Self {
-        Self { options }
-    }
-
-    #[must_use]
-    pub const fn options(&self) -> PhysicalPlannerOptions {
-        self.options
-    }
-
-    #[must_use]
     pub const fn plan_collection(&self, collection: CollectionId) -> PhysicalPlanBuilder {
         let options = ScanOptions::new().with_direction(self.options.scan_direction);
         PhysicalPlan::builder(PhysicalSource::scan(collection, options))
@@ -1392,11 +1145,6 @@ impl PhysicalPlannerOptions {
             scan_direction: ScanDirection::Forward,
         }
     }
-
-    #[must_use]
-    pub const fn scan_direction(self) -> ScanDirection {
-        self.scan_direction
-    }
 }
 
 impl Default for PhysicalPlannerOptions {
@@ -1405,189 +1153,42 @@ impl Default for PhysicalPlannerOptions {
     }
 }
 
+crate::helpers::named! {
 /// Field-list context used in physical diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhysicalFieldContext {
-    Select,
-    Distinct,
-    Group,
+    Select => "select",
+    Distinct => "distinct",
+    Group => "group",
+}
 }
 
-impl fmt::Display for PhysicalFieldContext {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Select => "select",
-            Self::Distinct => "distinct",
-            Self::Group => "group",
-        })
-    }
-}
-
+crate::helpers::described! {
 /// Physical-plan validation error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PhysicalPlanError {
-    kind: PhysicalPlanErrorKind,
+#[non_exhaustive]
+pub enum PhysicalPlanError {
+    EmptySetAssignments => "set operator requires at least one assignment",
+    DuplicateSetField { field: Arc<str> } => "set operator assigns field {field:?} more than once",
+    EmptyLoadTarget => "load operator target must not be empty",
+    EmptyStreamingLoad => "streaming load requires at least one chunk",
+    EmptyLoadChunk => "streaming load chunks must not be empty",
+    InvalidLookupTarget { target: Arc<str> } => "invalid lookup target field {target:?}",
+    InvalidAlias { alias: Arc<str> } => "invalid physical source alias {alias:?}",
+    InvalidNestedOperator { operator_index: usize, operator: Arc<str> } => "nested pipeline operator {operator:?} at index {operator_index} must be read-only and non-terminal",
+    EmptySortKeys => "sort operator requires at least one key",
+    DuplicateSortField { field: Arc<str> } => "sort operator uses field {field:?} more than once",
+    EmptyFieldList { context: PhysicalFieldContext } => "{context} operator requires at least one field",
+    DuplicateField { context: PhysicalFieldContext, field: Arc<str> } => "{context} operator uses field {field:?} more than once",
+    InvalidCountAlias { alias: Arc<str> } => "invalid count alias {alias:?}",
+    InvalidCustomArguments { stage: Arc<str> } => "custom operator {stage:?} arguments must not contain control characters",
+    LoadMustBeFirst { operator_index: usize } => "load operator at index {operator_index} must be first",
+    InsertMustBeOnlyOperator { operator_index: usize } => "insert operator at index {operator_index} must be the only operator",
+    OperatorAfterTerminal { operator_index: usize, operator: Arc<str> } => "operator {operator:?} at index {operator_index} follows a terminal operator",
 }
-
-impl PhysicalPlanError {
-    #[must_use]
-    #[inline]
-    pub const fn new(kind: PhysicalPlanErrorKind) -> Self {
-        Self { kind }
-    }
-
-    #[must_use]
-    #[inline]
-    pub const fn kind(&self) -> &PhysicalPlanErrorKind {
-        &self.kind
-    }
-
-    const fn empty_load_target() -> Self {
-        Self::new(PhysicalPlanErrorKind::EmptyLoadTarget)
-    }
-
-    const fn empty_load_chunk() -> Self {
-        Self::new(PhysicalPlanErrorKind::EmptyLoadChunk)
-    }
-}
-
-impl fmt::Display for PhysicalPlanError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            PhysicalPlanErrorKind::EmptySetAssignments => {
-                formatter.write_str("set operator requires at least one assignment")
-            }
-            PhysicalPlanErrorKind::DuplicateSetField { field } => {
-                write!(
-                    formatter,
-                    "set operator assigns field {field:?} more than once"
-                )
-            }
-            PhysicalPlanErrorKind::EmptyLoadTarget => {
-                formatter.write_str("load operator target must not be empty")
-            }
-            PhysicalPlanErrorKind::EmptyStreamingLoad => {
-                formatter.write_str("streaming load requires at least one chunk")
-            }
-            PhysicalPlanErrorKind::EmptyLoadChunk => {
-                formatter.write_str("streaming load chunks must not be empty")
-            }
-            PhysicalPlanErrorKind::InvalidLookupTarget { target } => {
-                write!(formatter, "invalid lookup target field {target:?}")
-            }
-            PhysicalPlanErrorKind::InvalidAlias { alias } => {
-                write!(formatter, "invalid physical source alias {alias:?}")
-            }
-            PhysicalPlanErrorKind::InvalidNestedOperator {
-                operator_index,
-                operator,
-            } => write!(
-                formatter,
-                "nested pipeline operator {operator:?} at index {operator_index} must be read-only and non-terminal",
-            ),
-            PhysicalPlanErrorKind::EmptySortKeys => {
-                formatter.write_str("sort operator requires at least one key")
-            }
-            PhysicalPlanErrorKind::DuplicateSortField { field } => {
-                write!(
-                    formatter,
-                    "sort operator uses field {field:?} more than once"
-                )
-            }
-            PhysicalPlanErrorKind::EmptyFieldList { context } => {
-                write!(formatter, "{context} operator requires at least one field")
-            }
-            PhysicalPlanErrorKind::DuplicateField { context, field } => {
-                write!(
-                    formatter,
-                    "{context} operator uses field {field:?} more than once"
-                )
-            }
-            PhysicalPlanErrorKind::InvalidCountAlias { alias } => {
-                write!(formatter, "invalid count alias {alias:?}")
-            }
-            PhysicalPlanErrorKind::InvalidCustomArguments { stage } => {
-                write!(
-                    formatter,
-                    "custom operator {stage:?} arguments must not contain control characters",
-                )
-            }
-            PhysicalPlanErrorKind::LoadMustBeFirst { operator_index } => {
-                write!(
-                    formatter,
-                    "load operator at index {operator_index} must be first",
-                )
-            }
-            PhysicalPlanErrorKind::InsertMustBeOnlyOperator { operator_index } => {
-                write!(
-                    formatter,
-                    "insert operator at index {operator_index} must be the only operator",
-                )
-            }
-            PhysicalPlanErrorKind::OperatorAfterTerminal {
-                operator_index,
-                operator,
-            } => {
-                write!(
-                    formatter,
-                    "operator {operator:?} at index {operator_index} follows a terminal operator",
-                )
-            }
-        }
-    }
 }
 
 impl StdError for PhysicalPlanError {}
-
-/// Detailed physical-plan validation category.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PhysicalPlanErrorKind {
-    EmptySetAssignments,
-    DuplicateSetField {
-        field: Arc<str>,
-    },
-    EmptyLoadTarget,
-    EmptyStreamingLoad,
-    EmptyLoadChunk,
-    InvalidLookupTarget {
-        target: Arc<str>,
-    },
-    InvalidAlias {
-        alias: Arc<str>,
-    },
-    InvalidNestedOperator {
-        operator_index: usize,
-        operator: Arc<str>,
-    },
-    EmptySortKeys,
-    DuplicateSortField {
-        field: Arc<str>,
-    },
-    EmptyFieldList {
-        context: PhysicalFieldContext,
-    },
-    DuplicateField {
-        context: PhysicalFieldContext,
-        field: Arc<str>,
-    },
-    InvalidCountAlias {
-        alias: Arc<str>,
-    },
-    InvalidCustomArguments {
-        stage: Arc<str>,
-    },
-    LoadMustBeFirst {
-        operator_index: usize,
-    },
-    InsertMustBeOnlyOperator {
-        operator_index: usize,
-    },
-    OperatorAfterTerminal {
-        operator_index: usize,
-        operator: Arc<str>,
-    },
-}
 
 fn normalize_optional_alias<A>(alias: Option<A>) -> PhysicalPlanResult<Option<Arc<str>>>
 where
@@ -1606,30 +1207,21 @@ where
 fn validate_optional_identifier(identifier: &str) -> PhysicalPlanResult<&str> {
     let identifier = identifier.trim();
     validate_identifier(identifier).map_err(|_| {
-        PhysicalPlanError::new(PhysicalPlanErrorKind::InvalidAlias {
+        PhysicalPlanError::InvalidAlias {
             alias: Arc::from(identifier),
-        })
+        }
     })?;
     Ok(identifier)
-}
-
-fn validate_named_field( field: &str, constructor: fn(Arc<str>) -> PhysicalPlanErrorKind, ) -> PhysicalPlanResult<&str> {
-    let field = field.trim();
-    validate_identifier(field)
-        .map_err(|_| PhysicalPlanError::new(constructor(Arc::from(field))))?;
-    Ok(field)
 }
 
 fn validate_subpipeline(operators: &[PhysicalOperator]) -> PhysicalPlanResult<()> {
     let mut previous = Vec::with_capacity(operators.len());
     for (operator_index, operator) in operators.iter().enumerate() {
         if operator.execution_properties().closes_linear_pipeline() {
-            return Err(PhysicalPlanError::new(
-                PhysicalPlanErrorKind::InvalidNestedOperator {
+            return Err(PhysicalPlanError::InvalidNestedOperator {
                     operator_index,
                     operator: Arc::from(operator.name()),
-                },
-            ));
+                });
         }
 
         validate_next_operator(&previous, operator)?;
@@ -1653,41 +1245,41 @@ fn validate_next_operator( previous: &[PhysicalOperator], next: &PhysicalOperato
     let entry = next.stage().map(Stage::entry);
     match entry.map(|entry| entry.placement) {
         Some(Placement::First) if operator_index != 0 => {
-            return Err(PhysicalPlanError::new(PhysicalPlanErrorKind::LoadMustBeFirst { operator_index }));
+            return Err(PhysicalPlanError::LoadMustBeFirst { operator_index });
         }
         Some(Placement::Only) if operator_index != 0 => {
-            return Err(PhysicalPlanError::new(PhysicalPlanErrorKind::InsertMustBeOnlyOperator { operator_index }));
+            return Err(PhysicalPlanError::InsertMustBeOnlyOperator { operator_index });
         }
         _ => {}
     }
-    if previous.iter().any(|operator| operator.stage().is_some_and(|stage| stage.entry().placement == Placement::Only)) {
-        return Err(PhysicalPlanError::new(PhysicalPlanErrorKind::InsertMustBeOnlyOperator { operator_index }));
+    // A `count` may close a write (`set`, `unset`, `delete`, and an `insert` its only other stage): the write returns
+    // the number of rows it wrote, not the rows.
+    let counts_an_insert = matches!(next, PhysicalOperator::Count { .. }) && matches!(previous, [PhysicalOperator::Insert { .. } | PhysicalOperator::StreamingLoad { .. }]);
+    if !counts_an_insert && previous.iter().any(|operator| operator.stage().is_some_and(|stage| stage.entry().placement == Placement::Only)) {
+        return Err(PhysicalPlanError::InsertMustBeOnlyOperator { operator_index });
     }
-    if previous.last().is_some_and(|operator| operator.execution_properties().closes_linear_pipeline()) {
-        return Err(PhysicalPlanError::new(PhysicalPlanErrorKind::OperatorAfterTerminal { operator_index, operator: Arc::from(next.name()) }));
+    let counts_a_write = counts_an_insert || matches!(next, PhysicalOperator::Count { .. }) && matches!(previous.last(), Some(PhysicalOperator::Set { .. } | PhysicalOperator::Delete));
+    if !counts_a_write && previous.last().is_some_and(|operator| operator.execution_properties().closes_linear_pipeline()) {
+        return Err(PhysicalPlanError::OperatorAfterTerminal { operator_index, operator: Arc::from(next.name()) });
     }
     Ok(())
 }
 
 fn validate_assignments(assignments: &[SetAssignment]) -> PhysicalPlanResult<()> {
     if assignments.is_empty() {
-        return Err(PhysicalPlanError::new(
-            PhysicalPlanErrorKind::EmptySetAssignments,
-        ));
+        return Err(PhysicalPlanError::EmptySetAssignments);
     }
 
     for (index, assignment) in assignments.iter().enumerate() {
-        let field = assignment.field();
+        let field = &assignment.field;
 
         if assignments[..index]
             .iter()
-            .any(|previous| previous.field() == field)
+            .any(|previous| previous.field == *field)
         {
-            return Err(PhysicalPlanError::new(
-                PhysicalPlanErrorKind::DuplicateSetField {
+            return Err(PhysicalPlanError::DuplicateSetField {
                     field: Arc::from(format!("{field:?}")),
-                },
-            ));
+                });
         }
     }
 
@@ -1696,19 +1288,17 @@ fn validate_assignments(assignments: &[SetAssignment]) -> PhysicalPlanResult<()>
 
 fn validate_sort_keys(keys: &[SortKey]) -> PhysicalPlanResult<()> {
     if keys.is_empty() {
-        return Err(PhysicalPlanError::new(PhysicalPlanErrorKind::EmptySortKeys));
+        return Err(PhysicalPlanError::EmptySortKeys);
     }
 
     for (index, key) in keys.iter().enumerate() {
         if keys[..index]
             .iter()
-            .any(|previous| previous.field() == key.field())
+            .any(|previous| previous.field == key.field)
         {
-            return Err(PhysicalPlanError::new(
-                PhysicalPlanErrorKind::DuplicateSortField {
-                    field: Arc::from(format!("{:?}", key.field())),
-                },
-            ));
+            return Err(PhysicalPlanError::DuplicateSortField {
+                    field: Arc::from(format!("{:?}", key.field)),
+                });
         }
     }
 
@@ -1717,19 +1307,15 @@ fn validate_sort_keys(keys: &[SortKey]) -> PhysicalPlanResult<()> {
 
 fn validate_fields( fields: &[ExpressionFieldPath], context: PhysicalFieldContext, allow_empty: bool, ) -> PhysicalPlanResult<()> {
     if fields.is_empty() && !allow_empty {
-        return Err(PhysicalPlanError::new(
-            PhysicalPlanErrorKind::EmptyFieldList { context },
-        ));
+        return Err(PhysicalPlanError::EmptyFieldList { context });
     }
 
     for (index, field) in fields.iter().enumerate() {
         if fields[..index].iter().any(|previous| previous == field) {
-            return Err(PhysicalPlanError::new(
-                PhysicalPlanErrorKind::DuplicateField {
+            return Err(PhysicalPlanError::DuplicateField {
                     context,
                     field: Arc::from(format!("{field:?}")),
-                },
-            ));
+                });
         }
     }
 
@@ -1737,7 +1323,7 @@ fn validate_fields( fields: &[ExpressionFieldPath], context: PhysicalFieldContex
 }
 
 fn validate_identifier(identifier: &str) -> PhysicalPlanResult<()> {
-    if crate::helpers::is_identifier(identifier) { Ok(()) } else { Err(PhysicalPlanError::new(PhysicalPlanErrorKind::InvalidCountAlias { alias: Arc::from(identifier) })) }
+    if crate::helpers::is_identifier(identifier) { Ok(()) } else { Err(PhysicalPlanError::InvalidCountAlias { alias: Arc::from(identifier) }) }
 }
 
 fn negotiate_source_access_vector(operators: &[PhysicalOperator]) -> (AccessVector, usize) {
@@ -1780,14 +1366,10 @@ fn compiled_fields(compiled: &Option<Arc<super::CompiledStage>>) -> Fields<'_> {
     compiled.as_deref().map_or(Fields::Unknown, super::CompiledStage::output_fields)
 }
 
-fn summarize_execution( operators: &[PhysicalOperator], ) -> (ExecutionMode, MemoryExecutionMode, bool) {
-    let (writes, blocking, changes) = operators.iter().fold((false, false, false), |state, op| {
+fn summarize_execution( operators: &[PhysicalOperator], ) -> (ExecutionMode, MemoryExecutionMode) {
+    let (writes, blocking) = operators.iter().fold((false, false), |state, op| {
         let p = op.execution_properties();
-        (
-            state.0 || p.writes(),
-            state.1 || !matches!(p.flow, Flow::Streaming),
-            state.2 || !matches!(p.cardinality, CardinalityEffect::Preserve),
-        )
+        (state.0 || p.writes(), state.1 || !matches!(p.flow, Flow::Streaming))
     });
     (
         if writes {
@@ -1802,7 +1384,6 @@ fn summarize_execution( operators: &[PhysicalOperator], ) -> (ExecutionMode, Mem
         } else {
             MemoryExecutionMode::Streaming
         },
-        changes,
     )
 }
 
@@ -1862,18 +1443,14 @@ fn spaced_arguments(arguments: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    impl super::PhysicalOperator { pub(crate) fn assignments(&self) -> Option<&[SetAssignment]> { match self { Self::Set { assignments } => Some(assignments), _ => None, } } pub(crate) fn distinct_fields(&self) -> Option<&[ExpressionFieldPath]> { match self { Self::Distinct { fields } => Some(fields), _ => None, } } pub(crate) fn group_keys(&self) -> Option<&[ExpressionFieldPath]> { match self { Self::Group { keys, .. } => Some(keys), _ => None, } } pub(crate) const fn insert_document(&self) -> Option<&InsertDocument> { match self { Self::Insert { document } => Some(document), _ => None, } } }
+    impl super::PhysicalPlan { pub(crate) fn len(&self) -> usize { self.operators.len() } }
+    impl super::PhysicalSubPipeline { pub(crate) fn empty() -> Self { Self { operators: Arc::from([]), } } pub(crate) fn len(&self) -> usize { self.operators.len() } }
     impl crate::query::execution_properties::ExecutionProperties<'_> { pub(crate) const fn defers_materialization(self) -> bool { matches!(self.materialization, Materialization::Deferred) } pub(crate) const fn linear_bound(self) -> Option<usize> { if !matches!(self.fields, Fields::Preserved) || !matches!(self.bound, Bound::AtMost(_)) { return None; } self.stream_row_bound() } }
     impl super::PhysicalPlannerOptions { pub(crate) const fn with_scan_direction(mut self, direction: ScanDirection) -> Self { self.scan_direction = direction; self } }
     impl super::PhysicalOperator { pub(crate) const fn pivot_specification(&self) -> Option<&PivotSpecification> { match self { Self::Pivot { specification } => Some(specification), _ => None, } } pub(crate) fn streaming_load_chunks(&self) -> Option<&[Arc<str>]> { match self { Self::StreamingLoad { chunks, .. } => Some(chunks), _ => None, } } pub(crate) const fn streaming_load_mode(&self) -> Option<PhysicalLoadMode> { match self { Self::StreamingLoad { mode, .. } => Some(*mode), _ => None, } } pub(crate) fn lookup_target(&self) -> Option<&str> { match self { Self::Lookup { into, .. } => Some(into), _ => None, } } pub(crate) fn lookup_alias(&self) -> Option<&str> { match self { Self::Lookup { alias, .. } => alias.as_deref(), _ => None, } } }
     impl super::PhysicalAccess { pub(crate) const fn scan_options(&self) -> Option<ScanOptions> { match self { Self::CollectionScan { options } => Some(*options), Self::PrimaryKeyLookup { .. } => None, } } }
-    impl super::PhysicalPlan { pub(crate) const fn required_storage_access(&self) -> StorageAccessMode { match self.mode { ExecutionMode::ReadOnly => StorageAccessMode::Snapshot, ExecutionMode::ReadWrite => StorageAccessMode::Transaction, } } }
-    #[test]
-    fn custom_arguments_on_several_lines_read_as_one() {
-        let name = StageName::parse("derive").unwrap();
-        let operator = PhysicalOperator::custom(name.clone(), "a = 1,\n         b = \"x y\"").unwrap();
-        assert!(matches!(operator, PhysicalOperator::Custom { ref arguments, .. } if &**arguments == "a = 1,          b = \"x y\""));
-        assert!(PhysicalOperator::custom(name, "a = \"x\ny\"").is_err());
-    }
+    #[test] fn custom_arguments_on_several_lines_read_as_one() { let name = StageName::parse("derive").unwrap(); let operator = PhysicalOperator::custom(name.clone(), "a = 1,\n         b = \"x y\"").unwrap(); assert!(matches!(operator, PhysicalOperator::Custom { ref arguments, .. } if &**arguments == "a = 1,          b = \"x y\"")); assert!(PhysicalOperator::custom(name, "a = \"x\ny\"").is_err()); }
 
     #[test] fn negotiates_projected_values_for_filter_group_source_prefix() { let predicate = crate::query::parse_expression(r#"x == 1"#).unwrap(); let field = ExpressionFieldPath::new(["x"]).unwrap(); let operators = vec![ PhysicalOperator::Filter { predicate }, PhysicalOperator::Group { keys: Arc::from([field]), auto: false }, ]; assert_eq!( negotiate_source_access_vector(&operators), (AccessVector::ProjectedValues, 1) ); }
     #[test] fn negotiates_projected_values_for_filter_sort_source_prefix() { let predicate = crate::query::parse_expression(r#"x == 1"#).unwrap(); let field = ExpressionFieldPath::new(["score"]).unwrap(); let operators = vec![ PhysicalOperator::Filter { predicate }, PhysicalOperator::Sort { keys: Arc::from([SortKey::ascending(field)]), }, ]; assert_eq!( negotiate_source_access_vector(&operators), (AccessVector::ProjectedValues, 1) ); }
@@ -1928,26 +1505,26 @@ mod tests {
         .unwrap()
     }
 
-    #[test] fn source_defaults_to_forward_collection_scan() { let collection = CollectionId::parse("users").unwrap(); let source = PhysicalSource::collection_scan(collection.clone()); assert_eq!(source.collection(), &collection); assert_eq!(source.access().scan_options(), Some(ScanOptions::default())); }
-    #[test] fn planner_applies_scan_direction() { let planner = PhysicalPlanner::with_options( PhysicalPlannerOptions::new().with_scan_direction(ScanDirection::Reverse), ); let plan = planner .plan_collection(CollectionId::parse("users").unwrap()) .finish() .unwrap(); assert_eq!( plan.source().access().scan_options().unwrap().direction(), ScanDirection::Reverse, ); }
-    #[test] fn supports_complete_read_pipeline() { let mut builder = PhysicalPlan::builder(source()); for operator in [ PhysicalOperator::filter(parse_expression("active == true").unwrap()), PhysicalOperator::sort([ SortKey::new(field(&["age"]), SortDirection::Descending), SortKey::new(field(&["name"]), SortDirection::Ascending), ]) .unwrap(), PhysicalOperator::skip(10), PhysicalOperator::limit(20), PhysicalOperator::select([field(&["name"]), field(&["age"])]) .unwrap(), PhysicalOperator::distinct([field(&["name"])]) .unwrap(), ] { builder.push(operator).unwrap(); } let plan = builder.finish().unwrap(); assert_eq!(plan.len(), 6); assert!(!plan.is_write()); assert!(plan.changes_cardinality()); assert_eq!(plan.mode(), ExecutionMode::ReadOnly); }
-    #[test] fn load_requires_a_transaction_and_is_terminal() { let mut builder = PhysicalPlan::builder(source()); builder.push(PhysicalOperator::load("profile").unwrap()).unwrap(); let error = builder.push(PhysicalOperator::limit(1)).unwrap_err(); assert!(matches!( error.kind(), PhysicalPlanErrorKind::OperatorAfterTerminal { .. } )); let plan = builder.finish().unwrap(); assert!(plan.is_write()); assert_eq!( plan.required_storage_access(), StorageAccessMode::Transaction ); }
+    #[test] fn source_defaults_to_forward_collection_scan() { let collection = CollectionId::parse("users").unwrap(); let source = PhysicalSource::collection_scan(collection.clone()); assert_eq!(source.collection, collection); assert_eq!(source.access.scan_options(), Some(ScanOptions::default())); }
+    #[test] fn planner_applies_scan_direction() { let planner = PhysicalPlanner { options: PhysicalPlannerOptions::new().with_scan_direction(ScanDirection::Reverse) }; let plan = planner .plan_collection(CollectionId::parse("users").unwrap()) .finish() .unwrap(); assert_eq!( plan.source.access.scan_options().unwrap().direction(), ScanDirection::Reverse, ); }
+    #[test] fn supports_complete_read_pipeline() { let mut builder = PhysicalPlan::builder(source()); for operator in [ PhysicalOperator::filter(parse_expression("active == true").unwrap()), PhysicalOperator::sort([ SortKey::new(field(&["age"]), SortDirection::Descending), SortKey::new(field(&["name"]), SortDirection::Ascending), ]) .unwrap(), PhysicalOperator::skip(10), PhysicalOperator::limit(20), PhysicalOperator::select([field(&["name"]), field(&["age"])]) .unwrap(), PhysicalOperator::distinct([field(&["name"])]) .unwrap(), ] { builder.push(operator).unwrap(); } let plan = builder.finish().unwrap(); assert_eq!(plan.len(), 6); assert!(!plan.is_write()); assert_eq!(plan.mode, ExecutionMode::ReadOnly); }
+    #[test] fn load_requires_a_transaction_and_is_terminal() { let mut builder = PhysicalPlan::builder(source()); builder.push(PhysicalOperator::load("profile").unwrap()).unwrap(); let error = builder.push(PhysicalOperator::limit(1)).unwrap_err(); assert!(matches!( error, PhysicalPlanError::OperatorAfterTerminal { .. } )); let plan = builder.finish().unwrap(); assert!(plan.is_write()); }
     #[test] fn insert_preserves_typed_document() { let document = insert_document(); let operator = PhysicalOperator::insert(document.clone()); assert_eq!(operator.kind(), PhysicalOperatorKind::Insert); assert_eq!(operator.insert_document(), Some(&document)); assert!(operator.execution_properties().writes()); assert!(!matches!( operator.execution_properties().cardinality, CardinalityEffect::Preserve )); assert!(operator.execution_properties().closes_linear_pipeline()); }
-    #[test] fn insert_requires_transaction_and_must_be_alone() { let mut builder = PhysicalPlan::builder(source()); builder.push(PhysicalOperator::insert(insert_document())).unwrap(); let plan = builder.finish().unwrap(); assert!(plan.is_write()); assert_eq!( plan.required_storage_access(), StorageAccessMode::Transaction ); let mut invalid = PhysicalPlan::builder(source()); invalid.push(PhysicalOperator::filter(parse_expression("active == true").unwrap())).unwrap(); assert!(matches!( invalid.push(PhysicalOperator::insert(insert_document())).unwrap_err().kind(), PhysicalPlanErrorKind::InsertMustBeOnlyOperator { .. } )); }
+    #[test] fn insert_requires_transaction_and_must_be_alone() { let mut builder = PhysicalPlan::builder(source()); builder.push(PhysicalOperator::insert(insert_document())).unwrap(); let plan = builder.finish().unwrap(); assert!(plan.is_write()); let mut invalid = PhysicalPlan::builder(source()); invalid.push(PhysicalOperator::filter(parse_expression("active == true").unwrap())).unwrap(); assert!(matches!( invalid.push(PhysicalOperator::insert(insert_document())).unwrap_err(), PhysicalPlanError::InsertMustBeOnlyOperator { .. } )); }
     #[test] fn pivot_preserves_typed_specification() { let specification = pivot_specification(); let operator = PhysicalOperator::pivot(specification.clone()); assert_eq!(operator.kind(), PhysicalOperatorKind::Pivot); assert_eq!(operator.pivot_specification(), Some(&specification)); assert!(!operator.execution_properties().writes()); assert!(!matches!( operator.execution_properties().cardinality, CardinalityEffect::Preserve )); assert!(!operator.execution_properties().closes_linear_pipeline()); }
-    #[test] fn builder_supports_pivot() { let specification = pivot_specification(); let mut builder = PhysicalPlan::builder(source()); builder.push(PhysicalOperator::pivot(specification.clone())).unwrap(); let plan = builder.finish().unwrap(); assert_eq!(plan.mode(), ExecutionMode::ReadOnly); assert_eq!( plan.operators()[0].pivot_specification(), Some(&specification) ); }
+    #[test] fn builder_supports_pivot() { let specification = pivot_specification(); let mut builder = PhysicalPlan::builder(source()); builder.push(PhysicalOperator::pivot(specification.clone())).unwrap(); let plan = builder.finish().unwrap(); assert_eq!(plan.mode, ExecutionMode::ReadOnly); assert_eq!( plan.operators()[0].pivot_specification(), Some(&specification) ); }
     #[test] fn pivot_accepts_following_operators() { let mut builder = PhysicalPlan::builder(source()); builder.push(PhysicalOperator::pivot(pivot_specification())).unwrap(); builder.push(PhysicalOperator::limit(1)).unwrap(); }
     #[test] fn distinct_without_fields_means_complete_documents() { let operator = PhysicalOperator::distinct([]).unwrap(); assert_eq!(operator.distinct_fields(), Some(&[][..])); }
     #[test] fn compiled_stages_declare_the_fields_they_read_and_write() { let custom = |name: &str, arguments: &str| PhysicalOperator::custom(StageName::parse(name).unwrap(), arguments).unwrap(); let names = |fields: &Arc<[ExpressionFieldPath]>| fields.iter().map(ToString::to_string).collect::<Vec<_>>(); let derive = custom("derive", "total = price * qty, big = total > 100, meta.flag = round(total)"); let properties = derive.execution_properties(); assert!(matches!(properties.reads, Reads::Fields(fields) if names(fields) == ["price", "qty"])); assert!(matches!(properties.fields, Fields::Rewritten(fields) if names(fields) == ["total", "big", "meta.flag"])); let select = custom("select", "name, price * 2 as double"); assert!(matches!(select.execution_properties().fields, Fields::Projected(fields) if names(fields) == ["name", "double"])); assert!(matches!(select.execution_properties().reads, Reads::Fields(fields) if names(fields) == ["name", "price"])); assert!(matches!(custom("drop", "a, b.c").execution_properties().fields, Fields::Rewritten(fields) if names(fields) == ["a", "b.c"])); assert!(matches!(custom("rename", "a as b").execution_properties().reads, Reads::Fields(fields) if names(fields) == ["a"])); assert!(matches!(custom("root", "profile").execution_properties().fields, Fields::Computed)); for opaque in [custom("frobnicate", "x"), custom("derive", "total = price *")] { assert!(matches!(opaque.execution_properties().reads, Reads::Unknown), "{opaque:?}"); assert!(matches!(opaque.execution_properties().fields, Fields::Unknown), "{opaque:?}"); } assert!(matches!(PhysicalOperator::limit(3).execution_properties().reads, Reads::Nothing)); }
     #[test] fn field_demand_follows_declared_reads_and_writes() { let custom = |name: &str, arguments: &str| PhysicalOperator::custom(StageName::parse(name).unwrap(), arguments).unwrap(); let path = |text: &str| ExpressionFieldPath::new(text.split('.')).unwrap(); let names = |fields: Option<Vec<ExpressionFieldPath>>| fields.map(|fields| fields.iter().map(ToString::to_string).collect::<Vec<_>>()); let count = PhysicalOperator::count("n").unwrap(); let derive = custom("derive", "total = price * qty"); let filter = PhysicalOperator::filter(crate::query::parse_expression("total > 20 and region == \"EU\"").unwrap()); assert_eq!(names(source_field_demand(&[derive.clone(), filter.clone(), count.clone()], None)), Some(vec!["region".to_owned(), "price".to_owned(), "qty".to_owned()])); assert_eq!(names(source_field_demand(&[derive.clone(), filter], None)), None); let select = PhysicalOperator::select([path("region")]).unwrap(); assert_eq!(names(source_field_demand(&[select, PhysicalOperator::distinct([]).unwrap()], None)), Some(vec!["region".to_owned()])); assert_eq!(names(source_field_demand(&[derive, count], Some(&[path("other")]))), Some(vec!["price".to_owned(), "qty".to_owned()])); assert_eq!(names(source_field_demand(&[custom("frobnicate", "x")], Some(&[]))), None); }
-    #[test] fn validates_native_operator_arguments() { assert!(matches!( PhysicalOperator::sort([]).unwrap_err().kind(), PhysicalPlanErrorKind::EmptySortKeys )); assert!(matches!( PhysicalOperator::select([]).unwrap_err().kind(), PhysicalPlanErrorKind::EmptyFieldList { context: PhysicalFieldContext::Select } )); assert!(matches!( PhysicalOperator::group([]).unwrap_err().kind(), PhysicalPlanErrorKind::EmptyFieldList { context: PhysicalFieldContext::Group } )); }
+    #[test] fn validates_native_operator_arguments() { assert!(matches!( PhysicalOperator::sort([]).unwrap_err(), PhysicalPlanError::EmptySortKeys )); assert!(matches!( PhysicalOperator::select([]).unwrap_err(), PhysicalPlanError::EmptyFieldList { context: PhysicalFieldContext::Select } )); assert!(matches!( PhysicalOperator::group([]).unwrap_err(), PhysicalPlanError::EmptyFieldList { context: PhysicalFieldContext::Group } )); }
     #[test] fn supports_lookup_and_union_subpipelines() { let nested = PhysicalSubPipeline::new([PhysicalOperator::filter( parse_expression("active == true").unwrap(), )]) .unwrap(); let lookup = PhysicalOperator::lookup( CollectionId::parse("workspace").unwrap(), Some("w"), "public", nested.clone(), ) .unwrap(); assert_eq!(lookup.kind(), PhysicalOperatorKind::Lookup); assert_eq!(lookup.lookup_alias(), Some("w")); assert_eq!(lookup.lookup_target(), Some("public")); assert!(!lookup.execution_properties().writes()); assert!(!!matches!( lookup.execution_properties().cardinality, CardinalityEffect::Preserve )); let union = PhysicalOperator::union( CollectionId::parse("archived_users").unwrap(), None::<&str>, nested, ) .unwrap(); assert_eq!(union.kind(), PhysicalOperatorKind::Union); assert!(!matches!( union.execution_properties().cardinality, CardinalityEffect::Preserve )); assert!(!union.execution_properties().writes()); }
-    #[test] fn nested_pipeline_rejects_mutations_and_accepts_pivot() { assert!(matches!( PhysicalSubPipeline::new([PhysicalOperator::delete()]) .unwrap_err() .kind(), PhysicalPlanErrorKind::InvalidNestedOperator { .. } )); assert!(PhysicalSubPipeline::new([PhysicalOperator::pivot(pivot_specification()), PhysicalOperator::limit(1)]).is_ok()); }
+    #[test] fn nested_pipeline_rejects_mutations_and_accepts_pivot() { assert!(matches!( PhysicalSubPipeline::new([PhysicalOperator::delete()]) .unwrap_err(), PhysicalPlanError::InvalidNestedOperator { .. } )); assert!(PhysicalSubPipeline::new([PhysicalOperator::pivot(pivot_specification()), PhysicalOperator::limit(1)]).is_ok()); }
     #[test] fn supports_streaming_load() { let operator = PhysicalOperator::streaming_load(PhysicalLoadMode::Replace, ["batch1", "batch2"]) .unwrap(); assert_eq!(operator.kind(), PhysicalOperatorKind::StreamingLoad); assert_eq!( operator.streaming_load_mode(), Some(PhysicalLoadMode::Replace) ); assert_eq!(operator.streaming_load_chunks().unwrap().len(), 2); assert!(operator.execution_properties().writes()); assert!(operator.execution_properties().closes_linear_pipeline()); }
     #[test] fn row_local_read_only_custom_operator_is_streaming() { let operator = PhysicalOperator::custom( StageName::parse("select").unwrap(), "CAFacture - COGS as Marge") .unwrap(); assert!(matches!( operator.execution_properties().flow, Flow::Streaming )); assert!(!matches!( operator.execution_properties().flow, Flow::GovernedBlocking )); }
     #[test] fn cardinality_changing_custom_operator_is_set_level() { let operator = PhysicalOperator::custom(StageName::parse("sample").unwrap(), "3") .unwrap(); assert!(matches!( operator.execution_properties().flow, Flow::GovernedBlocking )); assert!(matches!( operator.execution_properties().scope, super::super::execution_properties::Scope::Set )); }
     #[test] fn blocking_stages_over_a_few_rows_are_small_state() { let plan = |operators: Vec<PhysicalOperator>| PhysicalPlan::new(PhysicalSource::collection_scan(CollectionId::parse("users").unwrap()), operators).unwrap(); let sort = || PhysicalOperator::sort([SortKey::ascending(field(&["name"]))]).unwrap(); assert!(plan(vec![sort(), PhysicalOperator::limit(10)]).is_small_state()); assert!(!plan(vec![sort(), PhysicalOperator::limit(SMALL_STATE_ROWS + 1)]).is_small_state()); assert!(!plan(vec![sort()]).is_small_state()); assert!(plan(vec![PhysicalOperator::limit(2), sort()]).is_small_state()); assert!(plan(vec![PhysicalOperator::limit(2)]).is_small_state()); }
-    #[test] fn classifies_streaming_and_blocking_memory_contracts() { let collection = CollectionId::parse("users").unwrap(); let streaming = PhysicalPlan::new( PhysicalSource::collection_scan(collection.clone()), [PhysicalOperator::limit(2)], ) .unwrap(); assert_eq!( streaming.memory_execution_mode(), MemoryExecutionMode::Streaming ); assert!(streaming.is_memory_streaming()); let blocking = PhysicalPlan::new( PhysicalSource::collection_scan(collection), [PhysicalOperator::sort([SortKey::ascending(field(&["name"]))]).unwrap()], ) .unwrap(); assert_eq!( blocking.memory_execution_mode(), MemoryExecutionMode::GovernedBlocking ); assert!(!blocking.is_memory_streaming()); let streaming_count = PhysicalPlan::new( PhysicalSource::collection_scan(CollectionId::parse("users").unwrap()), [ PhysicalOperator::filter(parse_expression("active == true").unwrap()), PhysicalOperator::count("count").unwrap(), ], ) .unwrap(); assert_eq!( streaming_count.memory_execution_mode(), MemoryExecutionMode::Streaming ); assert!(streaming_count.is_memory_streaming()); }
+    #[test] fn classifies_streaming_and_blocking_memory_contracts() { let collection = CollectionId::parse("users").unwrap(); let streaming = PhysicalPlan::new( PhysicalSource::collection_scan(collection.clone()), [PhysicalOperator::limit(2)], ) .unwrap(); assert_eq!( streaming.memory_mode, MemoryExecutionMode::Streaming ); assert!(streaming.is_memory_streaming()); let blocking = PhysicalPlan::new( PhysicalSource::collection_scan(collection), [PhysicalOperator::sort([SortKey::ascending(field(&["name"]))]).unwrap()], ) .unwrap(); assert_eq!( blocking.memory_mode, MemoryExecutionMode::GovernedBlocking ); assert!(!blocking.is_memory_streaming()); let streaming_count = PhysicalPlan::new( PhysicalSource::collection_scan(CollectionId::parse("users").unwrap()), [ PhysicalOperator::filter(parse_expression("active == true").unwrap()), PhysicalOperator::count("count").unwrap(), ], ) .unwrap(); assert_eq!( streaming_count.memory_mode, MemoryExecutionMode::Streaming ); assert!(streaming_count.is_memory_streaming()); }
     #[test] fn declared_row_bound_is_consumed_through_properties() { let name = StageName::parse("first").unwrap(); let pure = PhysicalOperator::custom(name.clone(), "").unwrap(); assert_eq!(pure.execution_properties().stream_row_bound(), Some(1)); assert_eq!(pure.execution_properties().linear_bound(), Some(1)); let projecting = PhysicalOperator::custom(name.clone(), "profile").unwrap(); assert_eq!(projecting.execution_properties().stream_row_bound(), Some(1)); assert_eq!(projecting.execution_properties().linear_bound(), None); assert_eq!(PhysicalOperator::limit(3).execution_properties().stream_row_bound(), Some(3)); }
     #[test] fn sample_and_single_declare_their_row_properties() { let single = PhysicalOperator::custom(StageName::parse("single").unwrap(), "").unwrap(); assert_eq!(single.execution_properties().exact_rows(), Some(1)); assert_eq!(single.execution_properties().stream_row_bound(), Some(1)); assert_eq!(single.execution_properties().linear_bound(), None); let sample = PhysicalOperator::custom(StageName::parse("sample").unwrap(), "3").unwrap(); assert_eq!(sample.execution_properties().retained_rows(), Some(3)); assert_eq!(sample.execution_properties().stream_row_bound(), None); assert_eq!(PhysicalOperator::limit(3).execution_properties().retained_rows(), None); }
 }

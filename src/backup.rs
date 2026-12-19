@@ -627,7 +627,7 @@ fn write_history(out: &mut impl Write, source: &dyn HistorySource) -> Result<u64
             events.clear();
         }
     }
-    let records = source.timeline()?.entries().iter().filter(|record| record.generation <= generation)
+    let records = source.timeline()?.entries.iter().filter(|record| record.generation <= generation)
         .map(|record| (record.generation, record.millis, record.author.as_ref().map(|author| author.identity.to_string()), record.author.as_ref().and_then(|author| author.device.as_deref().map(str::to_owned))))
         .collect::<Vec<_>>();
     let raw = rmp_serde::to_vec(&records).map_err(BackupError::Encode)?;

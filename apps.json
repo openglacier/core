@@ -45,11 +45,11 @@
   {
     "appId": "system.files",
     "name": "Files",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "definition": {
       "id": "system.files",
       "name": "Files",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Browse and manage files scoped to this Place and App instance.",
       "kind": "system.files",
       "tone": "glacier",
@@ -57,7 +57,13 @@
         "projection": "place-root"
       },
       "data": {},
-      "actions": {},
+      "actions": {
+        "uploadFiles": {
+          "type": "command",
+          "command": "files.upload",
+          "access": "write"
+        }
+      },
       "views": {
         "tile": [],
         "full": [
@@ -68,6 +74,20 @@
             "description": "Native file workspace scoped to this Place and App instance."
           }
         ]
+      },
+      "capabilities": {
+        "drop": {
+          "action": "uploadFiles",
+          "label": {
+            "fr": "Envoyer dans Fichiers",
+            "en": "Upload to Files"
+          },
+          "description": {
+            "fr": "Les fichiers sont rangés à la racine de Fichiers.",
+            "en": "The files go to the root of Files."
+          },
+          "multiple": true
+        }
       }
     }
   },
@@ -250,6 +270,65 @@
     }
   },
   {
+    "appId": "system.tableur",
+    "name": "Tableur",
+    "version": "1.0.0",
+    "definition": {
+      "id": "system.tableur",
+      "name": "Tableur",
+      "version": "1.0.0",
+      "description": "A spreadsheet on the data of this Place: read and edit rows and columns.",
+      "kind": "system.tableur",
+      "runtime": "tableur",
+      "tone": "glacier",
+      "hub": {
+        "description": "Read and edit the tables and collections of this Place as a spreadsheet.",
+        "meta": "Spreadsheet",
+        "mark": "▦"
+      },
+      "requires": {
+        "capabilities": [
+          "database"
+        ]
+      },
+      "data": {},
+      "actions": {},
+      "views": {
+        "tile": [],
+        "full": [
+          {
+            "type": "section",
+            "kicker": "Tableur",
+            "title": "Tableur",
+            "description": "The data of this Place as a spreadsheet."
+          }
+        ]
+      },
+      "store": {
+        "tags": [
+          "data",
+          "spreadsheet"
+        ],
+        "category": {
+          "fr": "Plateforme",
+          "en": "Platform"
+        },
+        "publisher": {
+          "fr": "Standard",
+          "en": "Standard"
+        },
+        "tagline": {
+          "fr": "Vos données comme un tableur : consulter, modifier, ajouter, supprimer.",
+          "en": "Your data as a spreadsheet: read, edit, add, delete."
+        },
+        "description": {
+          "fr": "Ouvrez une table ou une collection de la Place comme une feuille : triez, cherchez, modifiez une cellule, ajoutez ou supprimez des lignes et des colonnes. Chaque modification est écrite aussitôt dans la Place, selon vos droits sur elle.",
+          "en": "Open a table or a collection of the Place as a sheet: sort, search, edit a cell, add or delete rows and columns. Each change is written at once into the Place, as your rights on it allow."
+        }
+      }
+    }
+  },
+  {
     "appId": "system.notes",
     "name": "Notes",
     "version": "1.0.0",
@@ -324,15 +403,15 @@
   },
   {
     "appId": "system.history",
-    "name": "History",
-    "version": "1.0.0",
+    "name": "Timeline",
+    "version": "2.0.0",
     "definition": {
       "id": "system.history",
-      "name": "History",
-      "version": "1.0.0",
+      "name": "Timeline",
+      "version": "2.0.0",
       "tone": "glacier",
       "runtime": "history",
-      "description": "Who changed what and when in the data of the Place.",
+      "description": "The snapshots of the Place, its changes over time, and the Place shown as it was at a snapshot, a date or a change.",
       "data": {},
       "actions": {},
       "views": {
@@ -340,16 +419,16 @@
           {
             "type": "metric",
             "label": {
-              "fr": "Historique",
-              "en": "History"
+              "fr": "Timeline",
+              "en": "Timeline"
             },
             "value": {
-              "fr": "Qui, quoi, quand",
-              "en": "Who, what, when"
+              "fr": "Snapshots",
+              "en": "Snapshots"
             },
             "detail": {
-              "fr": "Les changements des données",
-              "en": "Changes to the data"
+              "fr": "La Place dans le temps",
+              "en": "The Place over time"
             }
           }
         ],
@@ -361,12 +440,12 @@
               "en": "Place"
             },
             "title": {
-              "fr": "Historique",
-              "en": "History"
+              "fr": "Timeline",
+              "en": "Timeline"
             },
             "description": {
-              "fr": "Les ajouts, modifications et suppressions de chaque collection de la Place, avec leur auteur et leur heure, et pour une modification les champs avant et après. La durée d'historique dépend de l'offre",
-              "en": "The additions, changes and deletions of each collection of the Place, with their author and time, and for a change the fields before and after. How far back depends on the plan"
+              "fr": "Les snapshots de la Place, ses changements sur une frise, et toute la Place affichée telle qu'elle était à un snapshot, une date ou un changement, en lecture seule. La durée d'historique dépend des réglages du pool ; un snapshot reste lisible quelle qu'elle soit",
+              "en": "The snapshots of the Place, its changes on a timeline, and the whole Place shown as it was at a snapshot, a date or a change, read-only. How far back depends on the pool's settings; a snapshot stays readable whatever they are"
             }
           }
         ]
@@ -374,7 +453,8 @@
       "store": {
         "tags": [
           "base",
-          "audit"
+          "audit",
+          "history"
         ],
         "category": {
           "fr": "Plateforme",
@@ -385,12 +465,12 @@
           "en": "Standard"
         },
         "tagline": {
-          "fr": "Qui a changé quoi, et quand, dans les données de la Place.",
-          "en": "Who changed what, and when, in the data of the Place."
+          "fr": "Les snapshots et l'historique de la Place, et la Place affichée à une date.",
+          "en": "The snapshots and history of the Place, and the Place shown at a date."
         },
         "description": {
-          "fr": "Les ajouts, modifications et suppressions de chaque collection de la Place, avec leur auteur et leur heure, et pour une modification les champs avant et après. La durée d'historique dépend de l'offre : 24 heures en Free.",
-          "en": "The additions, changes and deletions of each collection of the Place, with their author and time, and for a change the fields before and after. How far back depends on the plan: 24 hours on Free."
+          "fr": "Une frise des changements et des snapshots de la Place. Créez un snapshot et placez toute la Place dessus, ou sur une date ou un changement : les Apps affichent les données de ce moment, en lecture seule, jusqu'au retour au présent. Le fil « qui a changé quoi » donne, pour chaque collection, l'auteur, l'heure et les champs avant et après.",
+          "en": "A timeline of the changes and snapshots of the Place. Take a snapshot and set the whole Place at it, or at a date or a change: the Apps show the data of that moment, read-only, until you go back to the present. The “who changed what” feed gives, for each collection, the author, the time and the fields before and after."
         }
       }
     }
@@ -398,14 +478,14 @@
   {
     "appId": "system.calculators",
     "name": "Calculators",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "definition": {
       "id": "system.calculators",
       "name": "Calculators",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "tone": "amber",
       "runtime": "calculators",
-      "description": "Everyday business calculators, computed in the browser.",
+      "description": "Accounting and scientific calculators, an abacus and everyday business calculations, computed in the browser.",
       "data": {},
       "actions": {},
       "views": {
@@ -417,12 +497,12 @@
               "en": "Calculators"
             },
             "value": {
-              "fr": "6 calculs",
-              "en": "6 calculations"
+              "fr": "Calculatrice",
+              "en": "Calculator"
             },
             "detail": {
-              "fr": "Seuil, BFR, TVA, emprunt…",
-              "en": "Break-even, WCR, VAT, loan…"
+              "fr": "Comptable, scientifique, boulier…",
+              "en": "Accounting, scientific, abacus…"
             }
           }
         ],
@@ -438,8 +518,8 @@
               "en": "Calculators"
             },
             "description": {
-              "fr": "Six calculatrices de gestion",
-              "en": "Six business calculators"
+              "fr": "Trois calculatrices et six calculs de gestion",
+              "en": "Three calculators and six business calculations"
             }
           }
         ]
@@ -458,12 +538,126 @@
           "en": "Standard"
         },
         "tagline": {
-          "fr": "Seuil de rentabilité, BFR, TVA, emprunt, coût salarié, marge.",
-          "en": "Break-even, working capital, VAT, loan, employee cost, margin."
+          "fr": "Calculatrice comptable, scientifique, boulier ; seuil, BFR, TVA, emprunt, coût salarié, marge.",
+          "en": "Accounting and scientific calculators, abacus; break-even, working capital, VAT, loan, employee cost, margin."
         },
         "description": {
-          "fr": "Six calculatrices de gestion : seuil de rentabilité et point mort, besoin en fonds de roulement, TVA dans les deux sens, emprunt avec tableau d'amortissement, coût employeur estimé, taux de marge et de marque. Tout se calcule dans le navigateur, rien n'est lu ni enregistré dans la Place.",
-          "en": "Six business calculators: break-even point, working capital requirement, VAT both ways, loan with its schedule, estimated employer cost, margin rate and markup. Everything is computed in the browser, nothing is read from or saved to the Place."
+          "fr": "Une calculatrice comptable avec son ruban (mémoire, grand total, TVA dans les deux sens, décimales et arrondi), une calculatrice scientifique (fonctions, puissances, degrés ou radians, historique), un boulier soroban ou suanpan, et sa tuile, une calculatrice de base utilisable sans ouvrir l'App. Puis six calculs de gestion : seuil de rentabilité et point mort, besoin en fonds de roulement, TVA dans les deux sens, emprunt avec tableau d'amortissement, coût employeur estimé, taux de marge et de marque. Tout se calcule dans le navigateur, rien n'est lu ni enregistré dans la Place.",
+          "en": "An accounting calculator with its tape (memory, grand total, VAT both ways, decimals and rounding), a scientific calculator (functions, powers, degrees or radians, history), a soroban or suanpan abacus, and its tile, a basic calculator used without opening the App. Then six business calculations: break-even point, working capital requirement, VAT both ways, loan with its schedule, estimated employer cost, margin rate and markup. Everything is computed in the browser, nothing is read from or saved to the Place."
+        }
+      }
+    }
+  },
+  {
+    "appId": "system.frame",
+    "name": "Frame",
+    "version": "1.0.0",
+    "definition": {
+      "id": "system.frame",
+      "name": "Frame",
+      "version": "1.0.0",
+      "tone": "amber",
+      "runtime": "frame",
+      "description": "An image in its tile, the same in large once opened.",
+      "data": {},
+      "actions": {},
+      "views": {
+        "tile": [],
+        "full": [
+          {
+            "type": "section",
+            "kicker": {
+              "fr": "Image",
+              "en": "Image"
+            },
+            "title": {
+              "fr": "Frame",
+              "en": "Frame"
+            },
+            "description": {
+              "fr": "Une image, en grand",
+              "en": "An image, in large"
+            }
+          }
+        ]
+      },
+      "store": {
+        "tags": [
+          "base",
+          "image"
+        ],
+        "category": {
+          "fr": "Plateforme",
+          "en": "Platform"
+        },
+        "publisher": {
+          "fr": "Standard",
+          "en": "Standard"
+        },
+        "tagline": {
+          "fr": "Une image dans une tuile, et en grand.",
+          "en": "An image in a tile, and in large."
+        },
+        "description": {
+          "fr": "Un cadre photo pour la Place : l’image choisie remplit la tuile et s’affiche en grand quand on l’ouvre. Cinq façons de la poser : remplir, ajuster, étirer, taille réelle, mosaïque. L’image est un fichier de l’App : Files la montre sous Apps.",
+          "en": "A picture frame for the Place: the image chosen fills the tile and shows in large once opened. Five ways to lay it: fill, fit, stretch, actual size, tile. The image is a file of the App: Files shows it under Apps."
+        }
+      }
+    }
+  },
+  {
+    "appId": "system.sushi",
+    "name": "Sushi",
+    "version": "1.0.0",
+    "definition": {
+      "id": "system.sushi",
+      "name": "Sushi",
+      "version": "1.0.0",
+      "tone": "amber",
+      "runtime": "sushi",
+      "description": "An aquarium: one or two goldfish in a round bowl, alive in their tile; piloted by Ask's AI when the Place has it.",
+      "data": {},
+      "actions": {},
+      "views": {
+        "tile": [],
+        "full": [
+          {
+            "type": "section",
+            "kicker": {
+              "fr": "Aquarium",
+              "en": "Aquarium"
+            },
+            "title": {
+              "fr": "Sushi",
+              "en": "Sushi"
+            },
+            "description": {
+              "fr": "Un bocal et ses poissons rouges",
+              "en": "A bowl and its goldfish"
+            }
+          }
+        ]
+      },
+      "store": {
+        "tags": [
+          "base",
+          "aquarium"
+        ],
+        "category": {
+          "fr": "Détente",
+          "en": "Leisure"
+        },
+        "publisher": {
+          "fr": "Standard",
+          "en": "Standard"
+        },
+        "tagline": {
+          "fr": "Un bocal, un ou deux poissons rouges, et l’IA d’Ask pour leur donner des idées.",
+          "en": "A bowl, one or two goldfish, and Ask’s AI to give them ideas."
+        },
+        "description": {
+          "fr": "Un aquarium pour la Place, sans autre usage que d’être là : un bocal rond sur son étagère, vivant dans sa tuile à toutes les tailles. Un ou deux poissons rouges, à choisir parmi six races (poisson rouge, comète, voile de Chine, télescope noir, shubunkin, oranda), avec leur nom et leur caractère ; un décor (torii, château, coffre), un gravier, un bulleur. Un clic dans l’eau les nourrit, un clic sur le verre les fait sursauter. La lumière suit l’heure, et la nuit ils dorment. Quand la Place a Ask, son IA décide de leurs humeurs et de leurs pensées, quelques minutes à la fois, tant que quelqu’un les regarde ; le carnet garde ce qu’ils ont pensé.",
+          "en": "An aquarium for the Place, with no other use than being there: a round bowl on its shelf, alive in its tile at every size. One or two goldfish, among six breeds (common, comet, fantail, black moor, shubunkin, oranda), with their name and nature; a decoration (torii, castle, chest), a gravel, an air stone. A click in the water feeds them, a click on the glass startles them. The light follows the hour, and at night they sleep. When the Place has Ask, its AI decides their moods and thoughts, a few minutes at a time, while someone watches them; the log keeps what they thought."
         }
       }
     }

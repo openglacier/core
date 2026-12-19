@@ -1,5 +1,7 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
-//! Bounded FIFO scheduling and cancellation for local LLM generations.
+//! Bounded scheduling and cancellation for local LLM generations: first in, first out, a background run (Sushi, a
+//! cache warmed ahead) only while no interactive one runs or waits, giving its slot back between two tokens or two
+//! chunks of its prompt when one comes: with free slots too, since runs side by side share the GPUs (no batching).
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -28,8 +30,19 @@ struct SchedulerInner {
 #[derive(Debug, Default)]
 struct SchedulerState {
     active: usize,
-    queued: VecDeque<u64>,
+    /// The interactive runs among the active ones: a background run waits while there is one.
+    interactive: usize,
+    /// The runs waiting, each with whether it runs in the background: the interactive ones first.
+    queued: VecDeque<(u64, bool)>,
     runs: HashMap<u64, RunControl>,
+}
+
+impl SchedulerState {
+    /// Queues `run_id` behind the interactive runs, and behind the background ones too unless it gives its slot back.
+    fn queue(&mut self, run_id: u64, background: bool, resumed: bool) {
+        let at = if background && !resumed { self.queued.len() } else { self.queued.iter().position(|(_, waiting)| *waiting).unwrap_or(self.queued.len()) };
+        self.queued.insert(at, (run_id, background));
+    }
 }
 
 impl LlmScheduler {
@@ -46,7 +59,7 @@ impl LlmScheduler {
         }
     }
 
-    pub fn schedule(&self, owner: String) -> Result<ScheduledRun, LlmError> {
+    pub fn schedule(&self, owner: String, background: bool) -> Result<ScheduledRun, LlmError> {
         let run_id = self.inner.next_run_id.fetch_add(1, Ordering::Relaxed);
         let cancelled = Arc::new(AtomicBool::new(false));
         let mut state = self
@@ -55,8 +68,9 @@ impl LlmScheduler {
             .lock()
             .map_err(|_| LlmError::Runtime("LLM scheduler lock poisoned".to_owned()))?;
 
-        let active = if state.active < self.inner.max_parallel && state.queued.is_empty() {
+        let active = if state.active < self.inner.max_parallel && state.queued.is_empty() && (!background || state.interactive == 0) {
             state.active += 1;
+            state.interactive += usize::from(!background);
             true
         } else {
             if state.queued.len() >= self.inner.queue_size {
@@ -65,7 +79,7 @@ impl LlmScheduler {
                     self.inner.max_parallel, self.inner.queue_size
                 )));
             }
-            state.queued.push_back(run_id);
+            state.queue(run_id, background, false);
             false
         };
         state.runs.insert(
@@ -83,6 +97,7 @@ impl LlmScheduler {
             cancelled,
             active,
             queued: !active,
+            background,
         })
     }
 
@@ -137,17 +152,29 @@ struct RunControl {
 #[derive(Debug)]
 pub struct ScheduledRun {
     inner: Arc<SchedulerInner>,
-    run_id: u64,
+    pub(crate) run_id: u64,
     cancelled: Arc<AtomicBool>,
     active: bool,
     queued: bool,
+    background: bool,
 }
 
 impl ScheduledRun {
-    #[must_use]
-    pub const fn run_id(&self) -> u64 {
-        self.run_id
+    /// A background run gives its slot back while an interactive one runs or waits, and takes it again after them (its
+    /// context kept meanwhile). Returns `false` if it was cancelled while waiting.
+    pub fn yield_to_interactive(&mut self) -> Result<bool, LlmError> {
+        if !self.background || !self.active { return Ok(!self.is_cancelled()); }
+        {
+            let mut state = self.inner.state.lock().map_err(|_| LlmError::Runtime("LLM scheduler lock poisoned".to_owned()))?;
+            if state.interactive == 0 && !state.queued.iter().any(|(_, background)| !background) { return Ok(!self.is_cancelled()); }
+            state.active = state.active.saturating_sub(1);
+            state.queue(self.run_id, true, true);
+            (self.active, self.queued) = (false, true);
+            self.inner.wake.notify_all();
+        }
+        self.wait_until_active()
     }
+
 
     #[must_use]
     pub const fn initial_state(&self) -> &'static str {
@@ -186,11 +213,12 @@ impl ScheduledRun {
                 return Ok(false);
             }
 
-            let is_front = state.queued.front().copied() == Some(self.run_id);
-            if is_front && state.active < self.inner.max_parallel {
+            let is_front = state.queued.front().map(|(run_id, _)| *run_id) == Some(self.run_id);
+            if is_front && state.active < self.inner.max_parallel && (!self.background || state.interactive == 0) {
                 let popped = state.queued.pop_front();
-                debug_assert_eq!(popped, Some(self.run_id));
+                debug_assert_eq!(popped.map(|(run_id, _)| run_id), Some(self.run_id));
                 state.active += 1;
+                state.interactive += usize::from(!self.background);
                 self.active = true;
                 self.queued = false;
                 self.inner.wake.notify_all();
@@ -213,6 +241,7 @@ impl Drop for ScheduledRun {
         };
         if self.active {
             state.active = state.active.saturating_sub(1);
+            state.interactive = state.interactive.saturating_sub(usize::from(!self.background));
             self.active = false;
         }
         if self.queued {
@@ -224,8 +253,8 @@ impl Drop for ScheduledRun {
     }
 }
 
-fn remove_queued(queue: &mut VecDeque<u64>, run_id: u64) {
-    if let Some(index) = queue.iter().position(|candidate| *candidate == run_id) {
+fn remove_queued(queue: &mut VecDeque<(u64, bool)>, run_id: u64) {
+    if let Some(index) = queue.iter().position(|(candidate, _)| *candidate == run_id) {
         queue.remove(index);
     }
 }
@@ -234,7 +263,9 @@ fn remove_queued(queue: &mut VecDeque<u64>, run_id: u64) {
 mod tests {
     use super::*;
 
-    #[test] fn queue_is_bounded() { let scheduler = LlmScheduler::new(1, 1); let _active = scheduler.schedule("a".to_owned()).unwrap(); let _queued = scheduler.schedule("a".to_owned()).unwrap(); assert!(matches!( scheduler.schedule("a".to_owned()), Err(LlmError::Busy(_)) )); }
+    #[test] fn queue_is_bounded() { let scheduler = LlmScheduler::new(1, 1); let _active = scheduler.schedule("a".to_owned(), false).unwrap(); let _queued = scheduler.schedule("a".to_owned(), false).unwrap(); assert!(matches!( scheduler.schedule("a".to_owned(), false), Err(LlmError::Busy(_)) )); }
+    #[test] fn an_interactive_run_goes_before_the_background_ones_and_takes_the_slot_of_a_running_one() { let scheduler = LlmScheduler::new(1, 4); let mut running = scheduler.schedule("sushi".to_owned(), true).unwrap(); let _later = scheduler.schedule("sushi".to_owned(), true).unwrap(); let mut ask = scheduler.schedule("ask".to_owned(), false).unwrap(); assert_eq!(scheduler.inner.state.lock().unwrap().queued.front().map(|(run_id, _)| *run_id), Some(ask.run_id)); let resumed = std::thread::spawn(move || { let resumed = running.yield_to_interactive().unwrap(); (resumed, running.active) }); assert!(ask.wait_until_active().unwrap()); drop(ask); assert_eq!(resumed.join().unwrap(), (true, true)); }
+    #[test] fn a_background_run_waits_while_an_interactive_one_runs_even_with_free_slots() { let scheduler = LlmScheduler::new(4, 4); let mut running = scheduler.schedule("sushi".to_owned(), true).unwrap(); let ask = scheduler.schedule("ask".to_owned(), false).unwrap(); assert_eq!((ask.initial_state(), scheduler.schedule("sushi".to_owned(), true).unwrap().initial_state()), ("running", "queued")); let resumed = std::thread::spawn(move || running.yield_to_interactive().unwrap()); std::thread::sleep(std::time::Duration::from_millis(50)); assert!(!resumed.is_finished()); drop(ask); assert!(resumed.join().unwrap()); }
     #[test] fn cancelling_unknown_run_is_false() { let scheduler = LlmScheduler::new(1, 1); assert!(!scheduler.cancel(42, "a")); }
-    #[test] fn cancellation_is_scoped_to_owner() { let scheduler = LlmScheduler::new(1, 1); let run = scheduler.schedule("owner-a".to_owned()).unwrap(); assert!(!scheduler.cancel(run.run_id(), "owner-b")); assert!(scheduler.cancel(run.run_id(), "owner-a")); }
+    #[test] fn cancellation_is_scoped_to_owner() { let scheduler = LlmScheduler::new(1, 1); let run = scheduler.schedule("owner-a".to_owned(), false).unwrap(); assert!(!scheduler.cancel(run.run_id, "owner-b")); assert!(scheduler.cancel(run.run_id, "owner-a")); }
 }

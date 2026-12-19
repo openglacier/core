@@ -92,7 +92,7 @@ The language manipulates native document values:
 
 Implicit conversions should remain minimal and predictable.
 
-> **Current state:** integers keep their physical kind (signed or unsigned 64-bit), floats are finite IEEE-754 doubles, and a value is never silently coerced between strings and numbers. There is no dedicated Date/Time type yet. Store timestamps as numbers (for example Unix milliseconds) or as ISO-8601 strings, which compare correctly as text. See [Values and types](#3-values-and-types).
+> **Current state:** integers keep their physical kind (signed or unsigned 64-bit), floats are finite IEEE-754 doubles, and a value is never silently coerced between strings and numbers. Dates and timestamps are types of their own, made by `to_date` and `to_timestamp`, and reach clients as ISO-8601 texts. See [Values and types](#3-values-and-types).
 
 ---
 
@@ -165,7 +165,8 @@ Every stage has a single responsibility.
 | root | Change root to specified field | :white_check_mark: | :white_check_mark: | |
 | group | Build groups | :white_check_mark: | :white_check_mark: | Compact form, or compound `\| by … \| sum\|avg\|min\|max\|first\|last\|count … \| end` for several measures |
 | bucket | Count rows per value range | :white_check_mark: | :white_check_mark: | `bucket age by [0, 18, 65] [default "other"] [as band]` |
-| set | Update documents or chunks | :white_check_mark: | :white_check_mark: | Terminal, transactional, full expressions (`age = age + 1`) |
+| set | Update documents or chunks | :white_check_mark: | :white_check_mark: | Terminal, transactional, full expressions (`age = age + 1`); `\| count` after it returns the number written |
+| unset | Remove fields of documents | :white_check_mark: | :white_check_mark: | Terminal, transactional: `where exists(tmp) \| unset tmp, profile.old` |
 | insert | Create one or more documents | :white_check_mark: | :white_check_mark: | One object, or an array of objects inserted atomically |
 | load | Load documents or chunks | :white_check_mark: | | Streaming form `with replace\|update\|merge` + `chunk` |
 | into | Insert the result into another collection | :white_check_mark: | :white_check_mark: | Alias : out. Terminal: `on users \| where active \| into archive`. One atomic insert with fresh `_id`s; target must differ from the source and cannot be a system collection. Needs write access on the target and read access on the source |
@@ -310,6 +311,18 @@ therefore decode only fields required by `group`, aggregate borrowed scalar
 values in one pass, and never perform a failed full-group probe followed by a
 second document scan. Unsupported transformed prefixes fall directly to the
 exact bounded document path, also without a preliminary rescan.
+
+An unbounded `group` past its memory spills in the same consumer: its groups
+go to a run sorted by encoded key, as compact partial states, and the scan
+goes on with no group; the runs are merged at the end. The source is read
+once, as columns, whatever the number of groups.
+
+Under a bounded sort on the groups' own top-level fields (`group … | sort c
+desc | limit 10`), no key order is built: each group is offered to the Top-N
+by its sort values, ties going by encoded key, and the kept groups are
+numbered by their rank in key order (the `_id` the whole group gives them).
+Such a group spills unsorted, to partitions by key hash, each merged in
+memory at the end.
 
 ---
 ---
@@ -490,6 +503,7 @@ Transactional writes. `set` acts on exactly the documents that reach it, even af
 
 ```text
 on users | sort name | limit 1 | set top = true
+on users | where exists(nickname) | unset nickname
 on orders | where status == "cancelled" | delete
 on staging | load | with merge | chunk [{"sku":"A","qty":3}] | chunk [{"sku":"B","qty":1}] | end
 ```
@@ -792,6 +806,7 @@ invalid expression "abs(age, 2) > 1" for stage "where": function `abs` expects 1
 | `lower(s)`, `upper(s)`, `trim(s)`, `ltrim(s)`, `rtrim(s)` | Text transforms | `upper(trim(name))` |
 | `concat(a, b, …)` | Joins text (numbers and booleans are written as text, `null` is skipped); if every argument is an array, concatenates the arrays | `concat(name, "@", city)`, `concat(tags, ["new"])` |
 | `substr(s, start [, length])` | Substring | `substr("Paris", 0, 3)` → `"Par"` |
+| `left(s, n)`, `right(s, n)` | The first / last `n` characters | `left("Paris", 3)` → `"Par"` |
 | `split(s, separator)` | Array of parts; an empty separator splits characters | `split("a,b", ",")` → `["a", "b"]` |
 | `replace(s, from, to)` | Replaces every occurrence | `replace(city, " ", "-")` |
 | `index_of(x, y)` | Position of `y` in a string or an array, `-1` when absent | `index_of(tags, "dev")` → `1` |
@@ -820,11 +835,13 @@ invalid expression "abs(age, 2) > 1" for stage "where": function `abs` expects 1
 | `has(o, key)` | Whether the key is present | `has(profile, "score")` |
 | `merge(o1, o2, …)` | Shallow merge, later objects win; `null` arguments are skipped | `merge(profile, {"level": 2})` |
 
-**Dates.** There is no date type: a timestamp is a number of milliseconds since the Unix epoch, or an ISO-8601 string (`2026-03-09`, `2026-03`, `2026-03-09T10:00:00Z`, `2026-03-09 10:00:00+02:00`). Every computation is in UTC. Units are `year`, `quarter`, `month`, `week` (weeks start on Monday), `day`, `hour`, `minute`, `second`, `millisecond`, singular or plural.
+**Dates.** A date (a day) and a timestamp (an instant, to the millisecond) are types of their own, made by `to_date` and `to_timestamp`. They compare with each other as instants, with an ISO-8601 string read as a date, and with a number read as milliseconds since the Unix epoch. The functions below read them, as well as such numbers and ISO-8601 strings (`2026-03-09`, `2026-03`, `2026-03-09T10:00:00Z`, `2026-03-09 10:00:00+02:00`). Every computation is in UTC. Units are `year`, `quarter`, `month`, `week` (weeks start on Monday), `day`, `hour`, `minute`, `second`, `millisecond`, singular or plural.
 
 | Function | Result | Example → result |
 |---|---|---|
 | `now()` | Current time, epoch milliseconds | |
+| `to_date(t [, fallback])` | The date of `t`; `fallback` when `t` is not a date | `to_date("2026-03-09")` → `"2026-03-09"` |
+| `to_timestamp(t [, fallback])` | The timestamp of `t`; `fallback` when `t` is not one | `to_timestamp("2026-03-09T10:00:00Z")` → `"2026-03-09T10:00:00.000Z"` |
 | `parse_date(t)` | Epoch milliseconds | `parse_date("1970-01-02")` → `86400000` |
 | `date_trunc(t, unit)` | Start of the unit, epoch milliseconds | `date_trunc(at, "month")` |
 | `date_add(t, n, unit)` | Epoch milliseconds; adding months clamps the day | `date_add("2026-01-31", 1, "month")` → 2026-02-28 |
@@ -1178,7 +1195,7 @@ on users | rename profile.score as rating | limit 1
 drop <field.path>, <field.path>, ...
 ```
 
-Removes fields from the output. It does not modify stored data.
+Removes fields from the output. It does not modify stored data: `unset` removes them from the stored documents.
 
 ```text
 on users | drop tags, profile | limit 2
@@ -1351,6 +1368,8 @@ on orders | select status | distinct
 on orders | distinct region, status        -- first order of each (region, status) pair
 ```
 
+Rows come in no defined order without a `sort`. Followed by `limit n` alone, `distinct` stops at the first `n` distinct rows it reads (`on ana | distinct | limit 10` reads 10 rows, not the collection); when the rows repeat much, it keeps the `n` smallest keys instead. Add a `sort` before the `limit` for given rows.
+
 #### `count`
 
 ```text
@@ -1381,7 +1400,7 @@ group <expression> as <alias>, ...                         -- any item may be an
 - When that cannot be known (another stage before the `group`, a nested path, `at`/`get`), the items keep their written roles: every item but the last is a key and the last is summed.
 - A numeric code (an integer client number) is summed too: to group by it, write the compound form, or `to_string(code) as code`.
 - Every key and sum can be renamed with `as`, and keys may be nested paths.
-- Any item may be an expression with `as <alias>`: `group tPeriode, CAFacture - COGS as Marge`. It is a `derive` of a hidden field before the `group`, at the same cost as writing that `derive`. When that `derive` is the only stage before a one-key `group`, a measure of `+`, `-`, `*`, `/` over number fields is computed on each storage block's typed columns as the block is folded, without the batch runner (`group tPeriode, CAFacture - COGS as Marge`: 37 → 22 ms on 2 M rows); a block it cannot compute exactly (another kind of value, an overflow, a division by zero) takes the general path.
+- Any item may be an expression with `as <alias>`: `group tPeriode, CAFacture - COGS as Marge`. It is a `derive` of a hidden field before the `group`, at the same cost as writing that `derive`. When that `derive` is the only stage before a one-key `group`, a measure of `+`, `-`, `*`, `/` over number fields and numbers is computed on each storage block's typed columns as the block is folded, without the batch runner (`group tPeriode, CAFacture - COGS as Marge`: 37 → 22 ms on 2 M rows); so is the key, which may be such an expression or a constant (`group | by 0 as all | … | end` folds every row into one group). A measure `x + n`, `n + x` or `x - n` of an integer field computes no column: it reads `x` shifted by `n` (a sum is `Σx + n·rows`, summed once per block for every measure of `x`) when the block's bounds show no row overflows; 89 measures `sum x + n` over 100 M rows, 99 → 0.8 s. A block it cannot compute exactly (another kind of value, an overflow, a division by zero) takes the general path.
 
 ```text
 on orders | group status
@@ -1413,6 +1432,8 @@ on orders | group product | sort count desc | limit 2
 ```
 
 Groups are emitted in group-key order. `group | limit N` is bounded: only the N smallest live keys are kept (see the execution rule in Part I). A sum stays an integer while every term is an integer and the total fits in 64 bits; otherwise it is a float. Non-numeric values are ignored by sums. Keys and sums may be expressions (`group substr(tPeriode, 3, 4) as Annee, CAFacture`). For other aggregates, or a numeric key, use the compound form: `group | by tPeriode, Receptionnaire_Code | sum CAFacture | avg COGS | end`.
+
+A `group` of one constant key whose every measure is a `min` or `max` of a top-level field reads Glacier's row-group statistics instead of the rows wherever they are exact (values of one kind, no deleted row): `group | by 0 as all | min EventDate | max EventDate | end` over 100 M rows, 5 s → 2 ms. The other row groups and the rows not yet in segments are read.
 
 **Compound form**, for several measures:
 
@@ -1680,7 +1701,7 @@ A write (`set`, `delete`, `into`) streams its rows into the transaction and char
 insert { <key>: <value>, ... }
 ```
 
-Inserts **one** document and returns it with its generated `_id`. Keys may be unquoted identifiers or JSON strings. Values are JSON (nested objects and arrays included). `insert` must be the only stage of its pipeline.
+Inserts **one** document and returns it with its generated `_id`. Keys may be unquoted identifiers or JSON strings. Values are JSON (nested objects and arrays included). `insert` must be the only stage of its pipeline, but for a closing `count`, which answers one row with the number of documents inserted.
 
 ```text
 insert [ { <key>: <value>, ... }, ... ]
@@ -1711,6 +1732,26 @@ on users | sort name | limit 1 | set top = true                -- only the first
 ```
 
 Writes are executed on the transactional (non-streamed) path, so `sort`, `skip` and `limit` can precede `set`.
+
+A write returns the documents it wrote. Closed by `count`, a `set`, `unset` or `delete` returns instead one row, the number of documents written: a bulk update then sends nothing else back (on 1M rows, half of its time).
+
+```text
+on users | where active == false | set archived = true | count      -- {"count": 2}
+on users | unset tmp | count as cleaned
+```
+
+#### `unset`
+
+```text
+unset <field.path>, <field.path>, ...
+```
+
+Removes the listed fields from every document that reaches it, in the collection (`drop` only removes them from the result). A nested path removes the field inside its object, which stays, even empty; a field a document lacks changes nothing. Like `set`, it is terminal and transactional, and returns the documents written.
+
+```text
+on users | where exists(nickname) | unset nickname
+on users | unset tmp, profile.old                 -- every document
+```
 
 #### `delete`
 
@@ -1793,7 +1834,7 @@ arguments, placement, effect and flow. The planner, plan validation and executio
 | Rule | Error |
 |---|---|
 | Nothing may follow a terminal stage: `set`, `delete`, `insert`, `load`, `count` | `follows a terminal operator` |
-| `insert` must be the only stage (a batch `insert [...]` too, planned as `load`) | `insert … must be the only operator` |
+| `insert` must be the only stage, but a closing `count` (a batch `insert [...]` too, planned as `load`) | `insert … must be the only operator` |
 | `load` must be the first stage | `load operator at index N must be first` |
 | Unknown stage names are rejected | `unknown stage "frobnicate"` |
 | Stage arguments are validated before any storage access | `invalid limit syntax … expected a non-negative integer` |
@@ -2050,7 +2091,7 @@ This list is kept honest on purpose. Every item was observed on a live `ogd` bui
 | `fill` | Top level or a `union` branch; `<field>` and `by` are field paths; at most 100,000 grid values | `derive` computed fields first |
 | `window` | Each partition must fit the query working set (the sort before it spills); top level or a `union` branch; partition and order keys are field paths | Partition more finely; `derive` computed keys first |
 | `aggregate` | Not a stage | `group`, `count`, `pivot` |
-| Date/Time | No native type; date functions read epoch milliseconds or ISO-8601 strings, in UTC | `date_*` functions |
+| Date/Time | Native dates and timestamps, in UTC; date functions also read epoch milliseconds and ISO-8601 strings | `to_date`, `to_timestamp`, `date_*` functions |
 
 ---
 

@@ -264,7 +264,8 @@ pub fn encode_stream_response(response: &StreamResponse) -> Result<Vec<u8>, Prot
 /// Decodes one streamed `MessagePack` response payload.
 pub fn decode_stream_response(payload: &[u8]) -> Result<StreamResponse, ProtocolError> {
     ensure_payload_size(MessageKind::Response, payload.len(), MAX_RESPONSE_BYTES)?;
-    let response: StreamResponse = rmp_serde::from_slice(payload)
+    let response = rmp_serde::from_slice::<FlatStreamResponse>(payload)
+        .and_then(FlatStreamResponse::into_response)
         .map_err(ProtocolError::InvalidMessagePackDecode)?;
     let version = match &response {
         StreamResponse::Partial { version, .. }
@@ -284,6 +285,44 @@ pub fn decode_stream_response(payload: &[u8]) -> Result<StreamResponse, Protocol
         });
     }
     Ok(response)
+}
+
+/// A [`StreamResponse`] read field by field: its fields straight from their bytes, where the tagged enum would
+/// first copy the whole frame to find its `status` (each row of a stream is one). `Some` for a field present,
+/// even `null`.
+#[derive(Deserialize)]
+struct FlatStreamResponse {
+    kind: String,
+    status: String,
+    version: u16,
+    #[serde(default, deserialize_with = "present")]
+    id: Option<Option<RequestId>>,
+    #[serde(default, deserialize_with = "present")]
+    data: Option<Value>,
+    #[serde(default)]
+    statistics: Option<Value>,
+    #[serde(default)]
+    error: Option<Value>,
+}
+
+/// A field present, `null` included.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+impl FlatStreamResponse {
+    /// The response, as the tagged enum reads it: a variant's fields required, the others' ignored.
+    fn into_response(self) -> Result<StreamResponse, rmp_serde::decode::Error> {
+        let missing = |field: &str| rmp_serde::decode::Error::Syntax(format!("missing field `{field}`"));
+        let id = |id: Option<Option<RequestId>>| match id { Some(Some(id)) => Ok(id), Some(None) => Err(rmp_serde::decode::Error::Syntax("invalid type: null, expected a request id".to_owned())), None => Err(missing("id")) };
+        let (kind, version) = (self.kind, self.version);
+        Ok(match self.status.as_str() {
+            "partial" => StreamResponse::Partial { kind, version, id: id(self.id)?, data: self.data.ok_or_else(|| missing("data"))? },
+            "complete" => StreamResponse::Complete { kind, version, id: id(self.id)?, statistics: self.statistics },
+            "error" => StreamResponse::Error { kind, version, id: self.id.flatten(), error: WireError::deserialize(self.error.ok_or_else(|| missing("error"))?).map_err(|error| rmp_serde::decode::Error::Syntax(error.to_string()))? },
+            other => return Err(rmp_serde::decode::Error::Syntax(format!("unknown variant `{other}`, expected one of `partial`, `complete`, `error`"))),
+        })
+    }
 }
 
 /// Encodes any serializable value as a named `MessagePack` map with a 4-byte prefix.
@@ -370,5 +409,7 @@ mod tests {
     #[test] fn streamed_responses_are_named_messagepack_messages() { let response = StreamResponse::partial(7, serde_json::json!({"name": "Alice"})); let encoded = encode_stream_response(&response).expect("response encodes"); let value: serde_json::Value = rmp_serde::from_slice(&encoded[LENGTH_PREFIX_BYTES..]).expect("response decodes as map"); assert_eq!(value["kind"], "response"); assert_eq!(value["status"], "partial"); assert_eq!(value["version"], PROTOCOL_VERSION); assert_eq!(value["id"], 7); }
     #[test] fn response_numbers_that_require_int64_are_encoded_as_javascript_numbers() { let response = StreamResponse::partial( RequestId::string("query-1").unwrap(), serde_json::json!({ "created_at": 1_785_680_802_608_u64, "nested": { "ts": 1_785_680_802_609_u64 }, "array": [1_785_680_802_610_u64], "small": 42_u64 }), ); let encoded = encode_stream_response(&response).expect("response encodes"); let decoded: serde_json::Value = rmp_serde::from_slice(&encoded[LENGTH_PREFIX_BYTES..]).unwrap(); assert!(decoded["data"]["created_at"].is_f64()); assert!(decoded["data"]["nested"]["ts"].is_f64()); assert!(decoded["data"]["array"][0].is_f64()); assert!(decoded["data"]["small"].is_u64()); }
     #[test] fn response_rejects_integers_above_javascript_safe_range() { let response = StreamResponse::partial(1, serde_json::json!({ "too_large": JS_MAX_SAFE_INTEGER + 1 })); let error = encode_stream_response(&response).expect_err("unsafe integer must fail"); assert!(matches!(error, ProtocolError::UnsafeJavaScriptInteger { .. })); }
+    /// Responses read field by field decode as the tagged enum does: each status, `null` data, an error without id, and the same failures.
+    #[test] fn stream_responses_decode_as_the_tagged_enum() { let responses = [StreamResponse::partial(7_u64, serde_json::json!({"a": [1, 2.5, "x"]})), StreamResponse::partial(8_u64, Value::Null), StreamResponse::complete(9_u64, Some(serde_json::json!({"returned": 2}))), StreamResponse::complete(10_u64, None), StreamResponse::error(None, WireError::new("query.invalid", "no")), StreamResponse::error(Some(RequestId::Number(11)), WireError::new("c", "m"))]; for response in responses { let encoded = encode_stream_response(&response).unwrap(); let payload = &encoded[LENGTH_PREFIX_BYTES..]; assert_eq!(decode_stream_response(payload).unwrap(), response); assert_eq!(rmp_serde::from_slice::<StreamResponse>(payload).unwrap(), response); } for bad in [serde_json::json!({"kind": "response", "status": "partial", "version": PROTOCOL_VERSION, "id": 1}), serde_json::json!({"kind": "response", "status": "other", "version": PROTOCOL_VERSION, "id": 1}), serde_json::json!({"kind": "response", "status": "partial", "version": PROTOCOL_VERSION, "data": 1}), serde_json::json!({"kind": "response", "status": "error", "version": PROTOCOL_VERSION, "error": {"code": "c"}})] { let payload = rmp_serde::to_vec_named(&bad).unwrap(); assert!(decode_stream_response(&payload).is_err(), "{bad}"); assert!(rmp_serde::from_slice::<StreamResponse>(&payload).is_err(), "{bad}"); } }
     #[test] fn numeric_request_id_can_round_trip_through_js_safe_response_projection() { let response = StreamResponse::partial(4_294_967_296_u64, serde_json::json!({"ok": true})); let encoded = encode_stream_response(&response).expect("response encodes"); let decoded = decode_stream_response(&encoded[LENGTH_PREFIX_BYTES..]).expect("response decodes"); assert!(matches!(decoded, StreamResponse::Partial { id: RequestId::Number(4_294_967_296), .. })); }
 }

@@ -12,7 +12,7 @@ pub type ExpressionResult<T> = std::result::Result<T, ExpressionError>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expression {
     kind: ExpressionKind,
-    span: Span,
+    pub(crate) span: Span,
     /// Value of the node when it depends on no field and no volatile
     /// function, computed once when the expression is parsed.
     constant: Option<crate::Value>,
@@ -143,13 +143,6 @@ impl Expression {
         Self::new(ExpressionKind::Literal(literal), span)
     }
 
-    /// Creates a field expression.
-    #[must_use]
-    #[inline]
-    pub const fn field(path: ExpressionFieldPath, span: Span) -> Self {
-        Self::new(ExpressionKind::Field(path), span)
-    }
-
     /// Creates a unary expression.
     #[must_use]
     pub fn unary(operator: UnaryOperator, operand: Self, span: Span) -> Self {
@@ -180,25 +173,10 @@ impl Expression {
         )
     }
 
-    /// Creates an explicit parenthesized group.
-    #[must_use]
-    pub fn group(expression: Self, span: Span) -> Self {
-        Self::new(ExpressionKind::Group(Box::new(expression)), span)
-    }
-
     /// Returns the expression kind.
     #[must_use]
     pub const fn kind(&self) -> &ExpressionKind {
         &self.kind
-    }
-
-    /// Returns the expression source span.
-    ///
-    /// The span is relative to the source passed to [`parse_expression`].
-    #[must_use]
-    #[inline]
-    pub const fn span(&self) -> Span {
-        self.span
     }
 
     /// Returns the expression as a literal when applicable.
@@ -229,12 +207,6 @@ impl Expression {
         }
     }
 
-    /// Returns whether this node is a literal.
-    #[must_use]
-    pub const fn is_literal(&self) -> bool {
-        matches!(self.kind, ExpressionKind::Literal(_))
-    }
-
     /// Returns whether this node is a field reference.
     #[must_use]
     pub const fn is_field(&self) -> bool {
@@ -245,12 +217,6 @@ impl Expression {
     #[must_use]
     pub const fn is_binary(&self) -> bool {
         matches!(self.kind, ExpressionKind::Binary { .. })
-    }
-
-    /// Returns whether this node is an explicit parenthesized group.
-    #[must_use]
-    pub const fn is_group(&self) -> bool {
-        matches!(self.kind, ExpressionKind::Group(_))
     }
 
     /// Returns the binary operands and operator when applicable.
@@ -447,32 +413,6 @@ pub enum ExpressionView<'a> {
     },
 }
 
-impl ExpressionView<'_> {
-    /// Returns whether this view represents a literal.
-    #[must_use]
-    pub const fn is_literal(self) -> bool {
-        matches!(self, Self::Literal(_))
-    }
-
-    /// Returns whether this view represents a field.
-    #[must_use]
-    pub const fn is_field(self) -> bool {
-        matches!(self, Self::Field(_))
-    }
-
-    /// Returns whether this view represents a binary expression.
-    #[must_use]
-    pub const fn is_binary(self) -> bool {
-        matches!(self, Self::Binary { .. })
-    }
-
-    /// Returns whether this view represents an explicit group.
-    #[must_use]
-    pub const fn is_group(self) -> bool {
-        matches!(self, Self::Group(_))
-    }
-}
-
 /// Expression literal.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -492,23 +432,6 @@ pub enum Literal {
     Json(Arc<str>),
 }
 
-impl Literal {
-    /// Returns the boolean value.
-    #[must_use]
-    pub const fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            Self::Null | Self::Number(_) | Self::String(_) | Self::Json(_) => None,
-        }
-    }
-
-    /// Returns whether this literal is null.
-    #[must_use]
-    pub const fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-}
-
 /// Field path used inside expressions.
 ///
 /// This type is intentionally independent from the storage-level `FieldPath`.
@@ -516,7 +439,7 @@ impl Literal {
 /// field-path representation.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExpressionFieldPath {
-    segments: Arc<[Arc<str>]>,
+    pub(crate) segments: Arc<[Arc<str>]>,
 }
 
 impl ExpressionFieldPath {
@@ -537,7 +460,7 @@ impl ExpressionFieldPath {
                 let segment = segment.as_ref();
 
                 if segment.is_empty() {
-                    return Err(ExpressionError::empty_field_segment(index));
+                    return Err(ExpressionError::EmptyFieldSegment { index });
                 }
 
                 Ok(Arc::<str>::from(segment))
@@ -545,7 +468,7 @@ impl ExpressionFieldPath {
             .collect::<ExpressionResult<Vec<_>>>()?;
 
         if segments.is_empty() {
-            return Err(ExpressionError::empty_field_path());
+            return Err(ExpressionError::EmptyFieldPath);
         }
 
         Ok(Self {
@@ -556,17 +479,8 @@ impl ExpressionFieldPath {
     /// Returns the number of segments.
     #[must_use]
     #[inline]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.segments.len()
-    }
-
-    /// Returns whether the path is empty.
-    ///
-    /// A valid expression field path is never empty.
-    #[must_use]
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.segments.is_empty()
     }
 
     /// Returns one segment.
@@ -584,6 +498,12 @@ impl ExpressionFieldPath {
             .as_ref()
     }
 
+    /// [`Self::first`], shared: a document field of that name holds it without a copy.
+    #[must_use]
+    pub fn first_shared(&self) -> &Arc<str> {
+        self.segments.first().expect("validated field paths are never empty")
+    }
+
     /// Returns the final segment.
     #[must_use]
     pub fn last(&self) -> &str {
@@ -591,12 +511,6 @@ impl ExpressionFieldPath {
             .last()
             .expect("validated field paths are never empty")
             .as_ref()
-    }
-
-    /// Returns the segments.
-    #[must_use]
-    pub fn segments(&self) -> &[Arc<str>] {
-        &self.segments
     }
 
     /// Iterates over segments.
@@ -619,95 +533,45 @@ impl fmt::Display for ExpressionFieldPath {
     }
 }
 
+crate::helpers::named! {
 /// Prefix unary operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnaryOperator {
-    Not,
-    Negate,
-    Positive,
+    Not => "!",
+    Negate => "-",
+    Positive => "+",
+}
 }
 
-impl UnaryOperator {
-    /// Returns the source spelling.
-    #[must_use]
-    #[inline]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Not => "!",
-            Self::Negate => "-",
-            Self::Positive => "+",
-        }
-    }
-
-    /// Returns whether this operator produces a boolean result.
-    #[must_use]
-    pub const fn is_boolean(self) -> bool {
-        matches!(self, Self::Not)
-    }
-
-    /// Returns whether this operator is numeric.
-    #[must_use]
-    pub const fn is_numeric(self) -> bool {
-        matches!(self, Self::Negate | Self::Positive)
-    }
-}
-
-impl fmt::Display for UnaryOperator {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
+crate::helpers::named! {
 /// Infix binary operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryOperator {
-    Or,
-    And,
+    Or => "||",
+    And => "&&",
 
-    Equal,
-    NotEqual,
+    Equal => "==",
+    NotEqual => "!=",
 
-    LessThan,
-    LessThanOrEqual,
-    GreaterThan,
-    GreaterThanOrEqual,
+    LessThan => "<",
+    LessThanOrEqual => "<=",
+    GreaterThan => ">",
+    GreaterThanOrEqual => ">=",
 
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    Remainder,
+    Add => "+",
+    Subtract => "-",
+    Multiply => "*",
+    Divide => "/",
+    Remainder => "%",
 
     /// Membership: `value in array`.
-    In,
+    In => "in",
     /// Negated membership: `value not in array`.
-    NotIn,
+    NotIn => "not in",
+}
 }
 
 impl BinaryOperator {
-    /// Returns the source spelling.
-    #[must_use]
-    #[inline]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Or => "||",
-            Self::And => "&&",
-            Self::Equal => "==",
-            Self::NotEqual => "!=",
-            Self::LessThan => "<",
-            Self::LessThanOrEqual => "<=",
-            Self::GreaterThan => ">",
-            Self::GreaterThanOrEqual => ">=",
-            Self::Add => "+",
-            Self::Subtract => "-",
-            Self::Multiply => "*",
-            Self::Divide => "/",
-            Self::Remainder => "%",
-            Self::In => "in",
-            Self::NotIn => "not in",
-        }
-    }
-
     /// Returns the operator precedence.
     #[must_use]
     pub const fn precedence(self) -> u8 {
@@ -724,12 +588,6 @@ impl BinaryOperator {
             Self::Add | Self::Subtract => 5,
             Self::Multiply | Self::Divide | Self::Remainder => 6,
         }
-    }
-
-    /// Returns whether this is a boolean operator.
-    #[must_use]
-    pub const fn is_boolean(self) -> bool {
-        matches!(self, Self::Or | Self::And)
     }
 
     /// Returns whether this is a comparison operator.
@@ -753,12 +611,6 @@ impl BinaryOperator {
             self,
             Self::Add | Self::Subtract | Self::Multiply | Self::Divide | Self::Remainder
         )
-    }
-}
-
-impl fmt::Display for BinaryOperator {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
     }
 }
 
@@ -825,17 +677,13 @@ impl<'source> ExpressionParser<'source> {
         self.advance()?;
 
         if self.current.kind == ExpressionTokenKind::End {
-            return Err(ExpressionError::empty_expression());
+            return Err(ExpressionError::EmptyExpression);
         }
 
         let expression = self.parse_precedence(1)?;
 
         if self.current.kind != ExpressionTokenKind::End {
-            return Err(ExpressionError::unexpected_token(
-                self.current.span,
-                self.current.text(self.source),
-                "end of expression",
-            ));
+            return Err(ExpressionError::UnexpectedToken { found: Arc::from(self.current.text(self.source)), expected: "end of expression" });
         }
 
         Ok(expression)
@@ -873,7 +721,7 @@ impl<'source> ExpressionParser<'source> {
             self.advance()?;
 
             let right = self.parse_precedence(precedence + 1)?;
-            let span = Span::new(left.span().start(), right.span().end());
+            let span = Span::new(left.span.start(), right.span.end());
 
             left = Expression::new(
                 ExpressionKind::Binary {
@@ -928,7 +776,7 @@ impl<'source> ExpressionParser<'source> {
         } else {
             self.parse_unary()?
         };
-        let span = Span::new(start, operand.span().end());
+        let span = Span::new(start, operand.span.end());
 
         Ok(Expression::new(
             ExpressionKind::Unary {
@@ -949,13 +797,13 @@ impl<'source> ExpressionParser<'source> {
         let low = self.parse_precedence(RELATIONAL_PRECEDENCE + 1)?;
         if self.current.kind != ExpressionTokenKind::AndAnd {
             return Err(match self.current.kind {
-                ExpressionTokenKind::End => ExpressionError::unexpected_end(self.current.span, "`and` in `between … and …`"),
-                _ => ExpressionError::unexpected_token(self.current.span, self.current.text(self.source), "`and` in `between … and …`"),
+                ExpressionTokenKind::End => ExpressionError::UnexpectedEnd { expected: "`and` in `between … and …`" },
+                _ => ExpressionError::UnexpectedToken { found: Arc::from(self.current.text(self.source)), expected: "`and` in `between … and …`" },
             });
         }
         self.advance()?;
         let high = self.parse_precedence(RELATIONAL_PRECEDENCE + 1)?;
-        let span = Span::new(value.span().start(), high.span().end());
+        let span = Span::new(value.span.start(), high.span.end());
         let call = Expression::new(
             ExpressionKind::Call { function: super::Function::Between, arguments: vec![value, low, high] },
             span,
@@ -1012,7 +860,7 @@ impl<'source> ExpressionParser<'source> {
 
             ExpressionTokenKind::String => {
                 let span = self.current.span;
-                let value = decode_string_literal(self.current.text(self.source), span)?;
+                let value = decode_string_literal(self.current.text(self.source))?;
 
                 self.advance()?;
 
@@ -1035,21 +883,14 @@ impl<'source> ExpressionParser<'source> {
                     .ok()
                     .filter(serde_json::Value::is_object)
                     .map(|value| serde_json::to_string(&value).expect("parsed JSON value must serialize"))
-                    .ok_or_else(|| ExpressionError::unexpected_token(span, text, "a JSON object with quoted keys"))?;
+                    .ok_or_else(|| ExpressionError::UnexpectedToken { found: Arc::from(text), expected: "a JSON object with quoted keys" })?;
                 self.advance()?;
                 Ok(Expression::literal(Literal::Json(Arc::from(canonical)), span))
             }
 
-            ExpressionTokenKind::End => Err(ExpressionError::unexpected_end(
-                self.current.span,
-                "expression",
-            )),
+            ExpressionTokenKind::End => Err(ExpressionError::UnexpectedEnd { expected: "expression" }),
 
-            _ => Err(ExpressionError::unexpected_token(
-                self.current.span,
-                self.current.text(self.source),
-                "expression",
-            )),
+            _ => Err(ExpressionError::UnexpectedToken { found: Arc::from(self.current.text(self.source)), expected: "expression" }),
         }
     }
 
@@ -1083,11 +924,7 @@ impl<'source> ExpressionParser<'source> {
             self.advance()?;
 
             if self.current.kind != ExpressionTokenKind::Identifier {
-                return Err(ExpressionError::unexpected_token(
-                    self.current.span,
-                    self.current.text(self.source),
-                    "field-path segment",
-                ));
+                return Err(ExpressionError::UnexpectedToken { found: Arc::from(self.current.text(self.source)), expected: "field-path segment" });
             }
 
             end = self.current.span.end();
@@ -1116,20 +953,13 @@ impl<'source> ExpressionParser<'source> {
         self.advance()?;
 
         if self.current.kind == ExpressionTokenKind::RightParen {
-            return Err(ExpressionError::empty_group(Span::new(
-                start,
-                self.current.span.end(),
-            )));
+            return Err(ExpressionError::EmptyGroup);
         }
 
         let expression = self.parse_precedence(1)?;
 
         if self.current.kind != ExpressionTokenKind::RightParen {
-            return Err(ExpressionError::unexpected_token(
-                self.current.span,
-                self.current.text(self.source),
-                "')'",
-            ));
+            return Err(ExpressionError::UnexpectedToken { found: Arc::from(self.current.text(self.source)), expected: "')'" });
         }
 
         let end = self.current.span.end();
@@ -1147,7 +977,7 @@ impl<'source> ExpressionParser<'source> {
         self.advance()?;
         let (arguments, end) = self.parse_list(ExpressionTokenKind::RightParen, "',' or ')'")?;
         let function = super::eval::check_call(&function, arguments.len())
-            .map_err(|message| ExpressionError::new(ExpressionErrorKind::InvalidCall { message: Arc::from(message) }, Span::new(start, end)))?;
+            .map_err(|message| ExpressionError::InvalidCall { message: Arc::from(message) })?;
         Ok(Expression::new(ExpressionKind::Call { function, arguments }, Span::new(start, end)))
     }
 
@@ -1173,8 +1003,8 @@ impl<'source> ExpressionParser<'source> {
         }
         if self.current.kind != close {
             return Err(match self.current.kind {
-                ExpressionTokenKind::End => ExpressionError::unexpected_end(self.current.span, expected),
-                _ => ExpressionError::unexpected_token(self.current.span, self.current.text(self.source), expected),
+                ExpressionTokenKind::End => ExpressionError::UnexpectedEnd { expected },
+                _ => ExpressionError::UnexpectedToken { found: Arc::from(self.current.text(self.source)), expected },
             });
         }
         let end = self.current.span.end();
@@ -1314,17 +1144,16 @@ fn expression_tokens(source: &str) -> ExpressionResult<Vec<ExpressionToken>> {
     use super::TokenKind as T;
     use ExpressionTokenKind as E;
     let stream = super::lex(source).map_err(|error| {
-        let span = error.span();
         match *error.kind() {
-            super::LexErrorKind::UnexpectedCharacter { character: '&' } => ExpressionError::single_ampersand(span),
-            super::LexErrorKind::UnexpectedCharacter { character } => ExpressionError::invalid_character(character, span),
-            super::LexErrorKind::UnterminatedString | super::LexErrorKind::UnterminatedEscape => ExpressionError::unterminated_string(span),
-            super::LexErrorKind::InvalidEscape { character } => ExpressionError::invalid_escape(character, span),
-            super::LexErrorKind::ExpectedEqualsAfterBang => ExpressionError::unexpected_end(Span::at(source.len()), "an operand"),
-            _ => ExpressionError::invalid_number(span),
+            super::LexErrorKind::UnexpectedCharacter { character: '&' } => ExpressionError::SingleAmpersand,
+            super::LexErrorKind::UnexpectedCharacter { character } => ExpressionError::InvalidCharacter { character },
+            super::LexErrorKind::UnterminatedString | super::LexErrorKind::UnterminatedEscape => ExpressionError::UnterminatedString,
+            super::LexErrorKind::InvalidEscape { character } => ExpressionError::InvalidStringEscape { character },
+            super::LexErrorKind::ExpectedEqualsAfterBang => ExpressionError::UnexpectedEnd { expected: "an operand" },
+            _ => ExpressionError::InvalidNumber,
         }
     })?;
-    let tokens = stream.tokens();
+    let tokens = stream.tokens;
     let mut out = Vec::with_capacity(tokens.len());
     let mut index = 0;
     while let Some(&token) = tokens.get(index) {
@@ -1369,7 +1198,7 @@ fn expression_tokens(source: &str) -> ExpressionResult<Vec<ExpressionToken>> {
                 let mut depth = 1_usize;
                 let end = loop {
                     let Some(&inner) = tokens.get(index) else {
-                        return Err(ExpressionError::unexpected_end(Span::new(span.start(), source.len()), "'}'"));
+                        return Err(ExpressionError::UnexpectedEnd { expected: "'}'" });
                     };
                     index += 1;
                     match inner.kind() {
@@ -1380,17 +1209,17 @@ fn expression_tokens(source: &str) -> ExpressionResult<Vec<ExpressionToken>> {
                                 break inner.span().end();
                             }
                         }
-                        T::End => return Err(ExpressionError::unexpected_end(Span::new(span.start(), source.len()), "'}'")),
+                        T::End => return Err(ExpressionError::UnexpectedEnd { expected: "'}'" }),
                         _ => {}
                     }
                 };
                 out.push(ExpressionToken::new(E::Object, Span::new(span.start(), end)));
                 continue;
             }
-            T::RightBrace => return Err(ExpressionError::invalid_character('}', span)),
-            T::Colon => return Err(ExpressionError::invalid_character(':', span)),
-            T::Equal => return Err(ExpressionError::single_equal(span)),
-            T::Pipe => return Err(ExpressionError::single_pipe(span)),
+            T::RightBrace => return Err(ExpressionError::InvalidCharacter { character: '}' }),
+            T::Colon => return Err(ExpressionError::InvalidCharacter { character: ':' }),
+            T::Equal => return Err(ExpressionError::SingleEqual),
+            T::Pipe => return Err(ExpressionError::SinglePipe),
             T::EqualEqual => E::EqualEqual,
             T::NotEqual => E::BangEqual,
             T::Less => E::Less,
@@ -1407,229 +1236,59 @@ fn expression_tokens(source: &str) -> ExpressionResult<Vec<ExpressionToken>> {
                 "&&" => E::AndAnd,
                 "||" => E::OrOr,
                 "!" => E::Bang,
-                _ => return Err(ExpressionError::invalid_character(text.chars().next().unwrap_or(' '), span)),
+                _ => return Err(ExpressionError::InvalidCharacter { character: text.chars().next().unwrap_or(' ') }),
             },
-            _ => return Err(ExpressionError::invalid_character(text.chars().next().unwrap_or(' '), span)),
+            _ => return Err(ExpressionError::InvalidCharacter { character: text.chars().next().unwrap_or(' ') }),
         };
         out.push(ExpressionToken::new(kind, span));
     }
     Ok(out)
 }
 
-fn decode_string_literal(source: &str, span: Span) -> ExpressionResult<String> {
+fn decode_string_literal(source: &str) -> ExpressionResult<String> {
     let inner = source
         .strip_prefix('"')
         .and_then(|value| value.strip_suffix('"'))
-        .ok_or_else(|| ExpressionError::unterminated_string(span))?;
-    super::syntax::unescape_string(inner).map_err(|character| ExpressionError::invalid_escape(character, span))
+        .ok_or_else(|| ExpressionError::UnterminatedString)?;
+    super::syntax::unescape_string(inner).map_err(|character| ExpressionError::InvalidStringEscape { character })
 }
 
+crate::helpers::described! {
 /// Expression parsing error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExpressionError {
-    kind: ExpressionErrorKind,
-    span: Span,
+#[non_exhaustive]
+pub enum ExpressionError {
+    EmptyExpression => "expression must not be empty",
+    EmptyGroup => "parenthesized expression must not be empty",
+    EmptyFieldPath => "expression field path must not be empty",
+    EmptyFieldSegment { index: usize } => "expression field-path segment {index} must not be empty",
+    UnexpectedEnd { expected: &'static str } => "unexpected end of expression; expected {expected}",
+    UnexpectedToken { found: Arc<str>, expected: &'static str } => "unexpected token {found:?}; expected {expected}{}" (super::sql_habit(match (&**found, *expected) { (">", "expression") => "<>", (",", "')'") => "in(", (found, _) => found })),
+    InvalidCharacter { character: char } => "invalid expression character {character:?}",
+    InvalidNumber => "invalid numeric literal",
+    UnterminatedString => "unterminated string literal",
+    InvalidStringEscape { character: char } => "invalid string escape \\{character}",
+    SingleEqual => "single '=' is not an expression operator; use '==' for equality",
+    SingleAmpersand => "single '&' is not supported; use '&&'",
+    SinglePipe => "single '|' is not supported inside an expression; use '||'",
+    /// Unknown function or wrong number of arguments.
+    InvalidCall { message: Arc<str> } => "{message}",
 }
-
-impl ExpressionError {
-    /// Creates an expression error.
-    #[must_use]
-    #[inline]
-    pub const fn new(kind: ExpressionErrorKind, span: Span) -> Self {
-        Self { kind, span }
-    }
-
-    /// Returns the error category.
-    #[must_use]
-    #[inline]
-    pub const fn kind(&self) -> &ExpressionErrorKind {
-        &self.kind
-    }
-
-    /// Returns the error span.
-    #[must_use]
-    #[inline]
-    pub const fn span(&self) -> Span {
-        self.span
-    }
-
-    const fn empty_expression() -> Self {
-        Self::new(ExpressionErrorKind::EmptyExpression, Span::at(0))
-    }
-
-    const fn empty_group(span: Span) -> Self {
-        Self::new(ExpressionErrorKind::EmptyGroup, span)
-    }
-
-    const fn empty_field_path() -> Self {
-        Self::new(ExpressionErrorKind::EmptyFieldPath, Span::at(0))
-    }
-
-    const fn empty_field_segment(index: usize) -> Self {
-        Self::new(
-            ExpressionErrorKind::EmptyFieldSegment { index },
-            Span::at(0),
-        )
-    }
-
-    const fn unexpected_end(span: Span, expected: &'static str) -> Self {
-        Self::new(ExpressionErrorKind::UnexpectedEnd { expected }, span)
-    }
-
-    fn unexpected_token(span: Span, found: &str, expected: &'static str) -> Self {
-        Self::new(
-            ExpressionErrorKind::UnexpectedToken {
-                found: Arc::from(found),
-                expected,
-            },
-            span,
-        )
-    }
-
-    const fn invalid_character(character: char, span: Span) -> Self {
-        Self::new(ExpressionErrorKind::InvalidCharacter { character }, span)
-    }
-
-    const fn invalid_number(span: Span) -> Self {
-        Self::new(ExpressionErrorKind::InvalidNumber, span)
-    }
-
-    const fn unterminated_string(span: Span) -> Self {
-        Self::new(ExpressionErrorKind::UnterminatedString, span)
-    }
-
-    const fn invalid_escape(character: char, span: Span) -> Self {
-        Self::new(ExpressionErrorKind::InvalidStringEscape { character }, span)
-    }
-
-    const fn single_equal(span: Span) -> Self {
-        Self::new(ExpressionErrorKind::SingleEqual, span)
-    }
-
-    const fn single_ampersand(span: Span) -> Self {
-        Self::new(ExpressionErrorKind::SingleAmpersand, span)
-    }
-
-    const fn single_pipe(span: Span) -> Self {
-        Self::new(ExpressionErrorKind::SinglePipe, span)
-    }
-}
-
-impl fmt::Display for ExpressionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            ExpressionErrorKind::EmptyExpression => {
-                formatter.write_str("expression must not be empty")
-            }
-
-            ExpressionErrorKind::EmptyGroup => {
-                formatter.write_str("parenthesized expression must not be empty")
-            }
-
-            ExpressionErrorKind::EmptyFieldPath => {
-                formatter.write_str("expression field path must not be empty")
-            }
-
-            ExpressionErrorKind::EmptyFieldSegment { index } => {
-                write!(
-                    formatter,
-                    "expression field-path segment {index} must not be empty",
-                )
-            }
-
-            ExpressionErrorKind::UnexpectedEnd { expected } => {
-                write!(
-                    formatter,
-                    "unexpected end of expression; expected {expected}",
-                )
-            }
-
-            ExpressionErrorKind::UnexpectedToken { found, expected } => {
-                write!(formatter, "unexpected token {found:?}; expected {expected}")
-            }
-
-            ExpressionErrorKind::InvalidCharacter { character } => {
-                write!(formatter, "invalid expression character {character:?}")
-            }
-
-            ExpressionErrorKind::InvalidNumber => formatter.write_str("invalid numeric literal"),
-
-            ExpressionErrorKind::UnterminatedString => {
-                formatter.write_str("unterminated string literal")
-            }
-
-            ExpressionErrorKind::InvalidStringEscape { character } => {
-                write!(formatter, "invalid string escape \\{character}")
-            }
-
-            ExpressionErrorKind::SingleEqual => formatter
-                .write_str("single '=' is not an expression operator; use '==' for equality"),
-
-            ExpressionErrorKind::SingleAmpersand => {
-                formatter.write_str("single '&' is not supported; use '&&'")
-            }
-
-            ExpressionErrorKind::SinglePipe => {
-                formatter.write_str("single '|' is not supported inside an expression; use '||'")
-            }
-
-            ExpressionErrorKind::InvalidCall { message } => formatter.write_str(message),
-        }
-    }
 }
 
 impl std::error::Error for ExpressionError {}
 
-/// Detailed expression error category.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ExpressionErrorKind {
-    EmptyExpression,
-    EmptyGroup,
-
-    EmptyFieldPath,
-
-    EmptyFieldSegment {
-        index: usize,
-    },
-
-    UnexpectedEnd {
-        expected: &'static str,
-    },
-
-    UnexpectedToken {
-        found: Arc<str>,
-        expected: &'static str,
-    },
-
-    InvalidCharacter {
-        character: char,
-    },
-
-    InvalidNumber,
-    UnterminatedString,
-
-    InvalidStringEscape {
-        character: char,
-    },
-
-    SingleEqual,
-    SingleAmpersand,
-    SinglePipe,
-
-    /// Unknown function or wrong number of arguments.
-    InvalidCall {
-        message: Arc<str>,
-    },
-}
-
 #[cfg(test)]
 mod tests {
+    impl super::BinaryOperator { pub(crate) const fn is_boolean(self) -> bool { matches!(self, Self::Or | Self::And) } }
+    impl super::ExpressionError { pub(crate) const fn kind(&self) -> &Self { self } }
+    impl super::Literal { pub(crate) const fn as_bool(&self) -> Option<bool> { match self { Self::Bool(value) => Some(*value), Self::Null | Self::Number(_) | Self::String(_) | Self::Json(_) => None, } } }
+    impl super::UnaryOperator { pub(crate) const fn is_boolean(self) -> bool { matches!(self, Self::Not) } pub(crate) const fn is_numeric(self) -> bool { matches!(self, Self::Negate | Self::Positive) } }
     impl super::Literal { pub(crate) fn as_string(&self) -> Option<&str> { match self { Self::String(value) => Some(value.as_ref()), Self::Null | Self::Bool(_) | Self::Number(_) | Self::Json(_) => None, } } pub(crate) fn as_number_text(&self) -> Option<&str> { match self { Self::Number(value) => Some(value.as_ref()), Self::Null | Self::Bool(_) | Self::String(_) | Self::Json(_) => None, } } }
     impl super::Expression { pub(crate) fn as_group(&self) -> Option<&Self> { match &self.kind { ExpressionKind::Group(expression) => Some(expression.as_ref()), _ => None, } } pub(crate) fn as_unary(&self) -> Option<(UnaryOperator, &Self)> { match &self.kind { ExpressionKind::Unary { operator, operand } => Some((*operator, operand.as_ref())), _ => None, } } }
     use super::*;
 
-    #[test] fn parses_null_literal() { let expression = parse_expression("null").unwrap(); assert_eq!(expression.kind(), &ExpressionKind::Literal(Literal::Null),); assert_eq!(expression.span(), Span::new(0, 4)); }
+    #[test] fn parses_null_literal() { let expression = parse_expression("null").unwrap(); assert_eq!(expression.kind(), &ExpressionKind::Literal(Literal::Null),); assert_eq!(expression.span, Span::new(0, 4)); }
 
     #[test] fn parses_boolean_literals() { let true_expression = parse_expression("true").unwrap(); let false_expression = parse_expression("false").unwrap(); assert_eq!(true_expression.as_literal().unwrap().as_bool(), Some(true),); assert_eq!( false_expression.as_literal().unwrap().as_bool(), Some(false), ); }
 
@@ -1656,11 +1315,11 @@ mod tests {
     #[test] fn parses_unary_not() { let expression = parse_expression("!active").unwrap(); let ExpressionKind::Unary { operator, operand } = expression.kind() else { panic!("expected unary expression"); }; assert_eq!(*operator, UnaryOperator::Not); assert_eq!(operand.as_field().unwrap().first(), "active",); }
 
     #[test] fn parses_unary_negation() { let expression = parse_expression("-age").unwrap(); let ExpressionKind::Unary { operator, operand } = expression.kind() else { panic!("expected unary expression"); }; assert_eq!(*operator, UnaryOperator::Negate); assert_eq!(operand.as_field().unwrap().first(), "age"); }
-    #[test] fn folds_signed_numeric_literals() { let negative = parse_expression("-18").unwrap(); assert_eq!(negative.as_literal().unwrap().as_number_text(), Some("-18")); assert_eq!(negative.span(), Span::new(0, 3)); let positive = parse_expression("+2.5").unwrap(); assert_eq!(positive.as_literal().unwrap().as_number_text(), Some("2.5")); let ExpressionKind::Binary { right, .. } = parse_expression("age > -1").unwrap().kind().clone() else { panic!("expected comparison"); }; assert_eq!(right.as_literal().unwrap().as_number_text(), Some("-1")); let ExpressionKind::Binary { operator, .. } = parse_expression("a - 1").unwrap().kind().clone() else { panic!("expected subtraction"); }; assert_eq!(operator, BinaryOperator::Subtract); }
+    #[test] fn folds_signed_numeric_literals() { let negative = parse_expression("-18").unwrap(); assert_eq!(negative.as_literal().unwrap().as_number_text(), Some("-18")); assert_eq!(negative.span, Span::new(0, 3)); let positive = parse_expression("+2.5").unwrap(); assert_eq!(positive.as_literal().unwrap().as_number_text(), Some("2.5")); let ExpressionKind::Binary { right, .. } = parse_expression("age > -1").unwrap().kind().clone() else { panic!("expected comparison"); }; assert_eq!(right.as_literal().unwrap().as_number_text(), Some("-1")); let ExpressionKind::Binary { operator, .. } = parse_expression("a - 1").unwrap().kind().clone() else { panic!("expected subtraction"); }; assert_eq!(operator, BinaryOperator::Subtract); }
 
     #[test] fn parses_comparison() { let expression = parse_expression("age >= 18").unwrap(); let ExpressionKind::Binary { left, operator, right, } = expression.kind() else { panic!("expected binary expression"); }; assert_eq!(*operator, BinaryOperator::GreaterThanOrEqual,); assert_eq!(left.as_field().unwrap().first(), "age",); assert_eq!(right.as_literal().unwrap().as_number_text(), Some("18"),); }
 
-    #[test] fn multiplication_has_higher_precedence_than_addition() { let expression = parse_expression("1 + 2 * 3").unwrap(); let ExpressionKind::Binary { left, operator, right, } = expression.kind() else { panic!("expected addition"); }; assert_eq!(*operator, BinaryOperator::Add); assert!(left.is_literal()); let ExpressionKind::Binary { operator, .. } = right.kind() else { panic!("expected multiplication"); }; assert_eq!(*operator, BinaryOperator::Multiply,); }
+    #[test] fn multiplication_has_higher_precedence_than_addition() { let expression = parse_expression("1 + 2 * 3").unwrap(); let ExpressionKind::Binary { left, operator, right, } = expression.kind() else { panic!("expected addition"); }; assert_eq!(*operator, BinaryOperator::Add); assert!(matches!(left.kind(), ExpressionKind::Literal(_))); let ExpressionKind::Binary { operator, .. } = right.kind() else { panic!("expected multiplication"); }; assert_eq!(*operator, BinaryOperator::Multiply,); }
 
     #[test] fn comparison_has_higher_precedence_than_and() { let expression = parse_expression("age >= 18 && active == true").unwrap(); let ExpressionKind::Binary { left, operator, right, } = expression.kind() else { panic!("expected boolean expression"); }; assert_eq!(*operator, BinaryOperator::And); assert!(matches!( left.kind(), ExpressionKind::Binary { operator: BinaryOperator::GreaterThanOrEqual, .. }, )); assert!(matches!( right.kind(), ExpressionKind::Binary { operator: BinaryOperator::Equal, .. }, )); }
 
@@ -1670,46 +1329,46 @@ mod tests {
 
     #[test] fn parentheses_override_precedence() { let expression = parse_expression("(1 + 2) * 3").unwrap(); let ExpressionKind::Binary { left, operator, .. } = expression.kind() else { panic!("expected multiplication"); }; assert_eq!(*operator, BinaryOperator::Multiply,); assert!(matches!(left.kind(), ExpressionKind::Group(_),)); }
 
-    #[test] fn preserves_group_span() { let expression = parse_expression("(age >= 18)").unwrap(); assert_eq!(expression.span(), Span::new(0, 11),); assert!(matches!(expression.kind(), ExpressionKind::Group(_),)); }
+    #[test] fn preserves_group_span() { let expression = parse_expression("(age >= 18)").unwrap(); assert_eq!(expression.span, Span::new(0, 11),); assert!(matches!(expression.kind(), ExpressionKind::Group(_),)); }
 
-    #[test] fn ignores_outer_whitespace() { let expression = parse_expression("  age >= 18  ").unwrap(); assert_eq!(expression.span(), Span::new(2, 11),); }
+    #[test] fn ignores_outer_whitespace() { let expression = parse_expression("  age >= 18  ").unwrap(); assert_eq!(expression.span, Span::new(2, 11),); }
 
-    #[test] fn rejects_empty_expression() { let error = parse_expression("   ").unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::EmptyExpression,); }
+    #[test] fn rejects_empty_expression() { let error = parse_expression("   ").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyExpression,); }
 
-    #[test] fn rejects_empty_group() { let error = parse_expression("()").unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::EmptyGroup,); }
+    #[test] fn rejects_empty_group() { let error = parse_expression("()").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyGroup,); }
 
-    #[test] fn rejects_missing_right_operand() { let error = parse_expression("age >").unwrap_err(); assert_eq!( error.kind(), &ExpressionErrorKind::UnexpectedEnd { expected: "expression", }, ); }
+    #[test] fn rejects_missing_right_operand() { let error = parse_expression("age >").unwrap_err(); assert_eq!( error.kind(), &ExpressionError::UnexpectedEnd { expected: "expression", }, ); }
 
-    #[test] fn rejects_missing_closing_parenthesis() { let error = parse_expression("(age > 18").unwrap_err(); assert_eq!( error.kind(), &ExpressionErrorKind::UnexpectedToken { found: Arc::from(""), expected: "')'", }, ); }
+    #[test] fn rejects_missing_closing_parenthesis() { let error = parse_expression("(age > 18").unwrap_err(); assert_eq!( error.kind(), &ExpressionError::UnexpectedToken { found: Arc::from(""), expected: "')'", }, ); }
 
-    #[test] fn rejects_single_equal() { let error = parse_expression("age = 18").unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::SingleEqual,); }
+    #[test] fn rejects_single_equal() { let error = parse_expression("age = 18").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SingleEqual,); }
 
-    #[test] fn rejects_single_ampersand() { let error = parse_expression("a & b").unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::SingleAmpersand,); }
+    #[test] fn rejects_single_ampersand() { let error = parse_expression("a & b").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SingleAmpersand,); }
 
-    #[test] fn rejects_pipeline_pipe_inside_expression() { let error = parse_expression("a | b").unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::SinglePipe,); }
+    #[test] fn rejects_pipeline_pipe_inside_expression() { let error = parse_expression("a | b").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SinglePipe,); }
 
-    #[test] fn rejects_unterminated_string() { let error = parse_expression(r#""hello"#).unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::UnterminatedString,); }
+    #[test] fn rejects_unterminated_string() { let error = parse_expression(r#""hello"#).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::UnterminatedString,); }
 
     #[test] fn decodes_unicode_escapes() { assert_eq!(parse_expression(r#""a\u0001b\ud83d\ude00""#).unwrap().as_literal().unwrap().as_string(), Some("a\u{1}b😀")); assert!(parse_expression(r#""\u12""#).is_err()); }
-    #[test] fn rejects_invalid_string_escape() { let error = parse_expression(r#""\q""#).unwrap_err(); assert_eq!( error.kind(), &ExpressionErrorKind::InvalidStringEscape { character: 'q' }, ); }
+    #[test] fn rejects_invalid_string_escape() { let error = parse_expression(r#""\q""#).unwrap_err(); assert_eq!( error.kind(), &ExpressionError::InvalidStringEscape { character: 'q' }, ); }
 
-    #[test] fn rejects_incomplete_exponent() { let error = parse_expression("1e+").unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::InvalidNumber,); }
+    #[test] fn rejects_incomplete_exponent() { let error = parse_expression("1e+").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::InvalidNumber,); }
 
-    #[test] fn rejects_trailing_expression() { let error = parse_expression("age 18").unwrap_err(); assert_eq!( error.kind(), &ExpressionErrorKind::UnexpectedToken { found: Arc::from("18"), expected: "end of expression", }, ); }
+    #[test] fn rejects_trailing_expression() { let error = parse_expression("age 18").unwrap_err(); assert_eq!( error.kind(), &ExpressionError::UnexpectedToken { found: Arc::from("18"), expected: "end of expression", }, ); }
 
     #[test] fn creates_field_path_directly() { let path = ExpressionFieldPath::new(["user", "address", "city"]).unwrap(); assert_eq!(path.to_string(), "user.address.city",); }
 
-    #[test] fn rejects_empty_direct_field_path() { let segments: [&str; 0] = []; let error = ExpressionFieldPath::new(segments).unwrap_err(); assert_eq!(error.kind(), &ExpressionErrorKind::EmptyFieldPath,); }
+    #[test] fn rejects_empty_direct_field_path() { let segments: [&str; 0] = []; let error = ExpressionFieldPath::new(segments).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyFieldPath,); }
 
-    #[test] fn rejects_empty_direct_field_segment() { let error = ExpressionFieldPath::new(["user", "", "name"]).unwrap_err(); assert_eq!( error.kind(), &ExpressionErrorKind::EmptyFieldSegment { index: 1 }, ); }
+    #[test] fn rejects_empty_direct_field_segment() { let error = ExpressionFieldPath::new(["user", "", "name"]).unwrap_err(); assert_eq!( error.kind(), &ExpressionError::EmptyFieldSegment { index: 1 }, ); }
 
     #[test] fn binary_operator_categories_are_correct() { assert!(BinaryOperator::And.is_boolean()); assert!(BinaryOperator::Equal.is_comparison()); assert!(BinaryOperator::Add.is_arithmetic()); assert!(!BinaryOperator::And.is_arithmetic()); assert!(!BinaryOperator::Equal.is_boolean()); assert!(!BinaryOperator::Add.is_comparison()); }
 
-    #[test] fn exposes_complete_structural_view() { let expression = parse_expression("(age + 1) >= 18").unwrap(); let ExpressionView::Binary { left, operator, right, } = expression.view() else { panic!("expected binary view"); }; assert_eq!(operator, BinaryOperator::GreaterThanOrEqual); assert!(left.is_group()); assert!(right.is_literal()); let ExpressionView::Binary { operator, .. } = left.ungrouped().view() else { panic!("expected grouped addition"); }; assert_eq!(operator, BinaryOperator::Add); }
+    #[test] fn exposes_complete_structural_view() { let expression = parse_expression("(age + 1) >= 18").unwrap(); let ExpressionView::Binary { left, operator, right, } = expression.view() else { panic!("expected binary view"); }; assert_eq!(operator, BinaryOperator::GreaterThanOrEqual); assert!(left.as_group().is_some()); assert!(matches!(right.kind(), ExpressionKind::Literal(_))); let ExpressionView::Binary { operator, .. } = left.ungrouped().view() else { panic!("expected grouped addition"); }; assert_eq!(operator, BinaryOperator::Add); }
 
-    #[test] fn unary_and_binary_accessors_are_consistent() { let unary = parse_expression("!active").unwrap(); let (operator, operand) = unary.as_unary().unwrap(); assert_eq!(operator, UnaryOperator::Not); assert_eq!(operand.as_field().unwrap().first(), "active"); let binary = parse_expression("age >= 18").unwrap(); let (left, operator, right) = binary.as_binary().unwrap(); assert_eq!(operator, BinaryOperator::GreaterThanOrEqual); assert!(left.is_field()); assert!(right.is_literal()); }
+    #[test] fn unary_and_binary_accessors_are_consistent() { let unary = parse_expression("!active").unwrap(); let (operator, operand) = unary.as_unary().unwrap(); assert_eq!(operator, UnaryOperator::Not); assert_eq!(operand.as_field().unwrap().first(), "active"); let binary = parse_expression("age >= 18").unwrap(); let (left, operator, right) = binary.as_binary().unwrap(); assert_eq!(operator, BinaryOperator::GreaterThanOrEqual); assert!(left.is_field()); assert!(matches!(right.kind(), ExpressionKind::Literal(_))); }
 
-    #[test] fn group_accessors_preserve_and_remove_parentheses() { let expression = parse_expression("((active))").unwrap(); assert!(expression.is_group()); assert!(expression.as_group().is_some()); assert!(expression.ungrouped().is_field()); }
+    #[test] fn group_accessors_preserve_and_remove_parentheses() { let expression = parse_expression("((active))").unwrap(); assert!(expression.as_group().is_some()); assert!(expression.ungrouped().is_field()); }
 
     #[test] fn operator_categories_cover_unary_semantics() { assert!(UnaryOperator::Not.is_boolean()); assert!(!UnaryOperator::Not.is_numeric()); assert!(UnaryOperator::Negate.is_numeric()); assert!(UnaryOperator::Positive.is_numeric()); }
 

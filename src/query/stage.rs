@@ -10,44 +10,26 @@ use std::{borrow::Borrow, fmt, sync::Arc};
 
 use super::execution_properties::{CardinalityEffect, Effect, Flow, Shape};
 
+crate::helpers::named! {
 /// What a stage form accepts after its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Arguments {
-    Forbidden,
-    Optional,
-    Required,
+    Forbidden => "forbidden",
+    Optional => "optional",
+    Required => "required",
+}
 }
 
-impl Arguments {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Forbidden => "forbidden",
-            Self::Optional => "optional",
-            Self::Required => "required",
-        }
-    }
-}
-
+crate::helpers::named! {
 /// Where a stage may appear in its pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Placement {
-    Anywhere,
+    Anywhere => "anywhere",
     /// First stage of the pipeline (`load`).
-    First,
+    First => "first",
     /// The only stage of the pipeline (`insert`).
-    Only,
+    Only => "only",
 }
-
-impl Placement {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Anywhere => "anywhere",
-            Self::First => "first",
-            Self::Only => "only",
-        }
-    }
 }
 
 /// One catalogue entry.
@@ -129,6 +111,7 @@ stage_definitions! {
     Union => "union" [], simple None, compound Forbidden, Anywhere, ReadOnly, GovernedBlocking, Expand, Linear, "Appends the rows of another pipeline.";
     Insert => "insert" [], simple Required, compound None, Only, Write, Specialized, Expand, Linear, "Inserts documents.";
     Set => "set" [], simple Required, compound None, Anywhere, Write, Specialized, Preserve, Linear, "Updates fields of the matching documents.";
+    Unset => "unset" [], simple Required, compound None, Anywhere, Write, Specialized, Preserve, Linear, "Removes fields of the matching documents.";
     Delete => "delete" [], simple Forbidden, compound None, Anywhere, Write, Specialized, Reduce, Linear, "Deletes the matching documents.";
     Into => "into" ["out"], simple Required, compound None, Anywhere, Write, Specialized, Preserve, Linear, "Writes the rows into a collection.";
     Load => "load" [], simple Required, compound Forbidden, First, Write, Specialized, Preserve, Linear, "Imports or upserts documents.";
@@ -179,7 +162,6 @@ impl StageName {
     pub fn as_str(&self) -> &str {
         self.0.as_ref()
     }
-
 }
 
 impl AsRef<str> for StageName {
@@ -209,23 +191,14 @@ impl fmt::Display for StageName {
     }
 }
 
-
+crate::helpers::described! {
 /// Why a stage name is invalid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageNameError {
-    EmptyName,
-    InvalidNameStart { character: char },
-    InvalidNameCharacter { index: usize, character: char },
+    EmptyName => "stage name must not be empty",
+    InvalidNameStart { character: char } => "stage name must start with an alphabetic character or '_', found {character:?}",
+    InvalidNameCharacter { index: usize, character: char } => "invalid character {character:?} at byte index {index} in stage name",
 }
-
-impl fmt::Display for StageNameError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyName => formatter.write_str("stage name must not be empty"),
-            Self::InvalidNameStart { character } => write!(formatter, "stage name must start with an alphabetic character or '_', found {character:?}"),
-            Self::InvalidNameCharacter { index, character } => write!(formatter, "invalid character {character:?} at byte index {index} in stage name"),
-        }
-    }
 }
 
 impl std::error::Error for StageNameError {}
@@ -249,7 +222,6 @@ fn validate_stage_name(name: &str) -> Result<(), StageNameError> {
 
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {

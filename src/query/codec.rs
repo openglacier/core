@@ -63,6 +63,14 @@ pub(crate) fn encode_value(output: &mut Vec<u8>, value: &Value) {
             output.push(8);
             encode_document(output, document);
         }
+        Value::Date(days) => {
+            output.push(9);
+            output.extend_from_slice(&days.to_be_bytes());
+        }
+        Value::Timestamp(millis) => {
+            output.push(10);
+            output.extend_from_slice(&millis.to_be_bytes());
+        }
     }
 }
 
@@ -96,7 +104,7 @@ pub(crate) fn encode_projected_ref(output: &mut Vec<u8>, value: &crate::storage:
 /// Reads what the `encode_*` functions wrote.
 pub(crate) struct Decoder<'a> {
     bytes: &'a [u8],
-    position: usize,
+    pub(crate) position: usize,
 }
 
 fn invalid(what: impl std::fmt::Display) -> ExecutionError {
@@ -180,6 +188,8 @@ impl<'a> Decoder<'a> {
             6 => Value::string(self.str()?),
             7 => Value::array((0..self.len()?).map(|_| self.value()).collect::<ExecutionResult<Vec<_>>>()?),
             8 => Value::object(self.document()?),
+            9 => Value::date(i64::from_be_bytes(self.array()?)),
+            10 => Value::timestamp(i64::from_be_bytes(self.array()?)),
             tag => return Err(invalid(format!("tag {tag}"))),
         })
     }

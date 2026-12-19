@@ -1,11 +1,11 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
-//! The native data worker (feature `native-import`): what `python -m glacierdb.data_worker` does, without Python.
+//! The data worker (feature `native-import`, which `data-import` needs).
 //! `ogd data-worker` reads one JSON request on stdin (`operation`: `analyze`, `import`/`transform`, `preview`; `file`;
 //! `mapping`; `batch`) and answers on stdout with the same JSON: the analysis, or the documents of an import (one line
 //! `{"documents": [...]}` per batch with `batch`, then the summary). It runs in a process of its own, under memory and
 //! processor limits (`ogd`), so that a file that breaks it never breaks the Core.
 //!
-//! Beyond the Python worker: workbooks are told by their content (xlsb and ods too), several tables per sheet, merged
+//! Beyond the former Python worker: workbooks are told by their content (xlsb and ods too), several tables per sheet, merged
 //! cells and group headers, empty rows and footer rows (« Total », notes) left out, a profile on 100,000 rows. See
 //! ideas/data-import-rust.md.
 mod convert;
@@ -171,14 +171,14 @@ fn formula_value(cell: &Cell) -> Value {
     }
 }
 
-/// The value of a formula expression converted as a mapped column would be (`transform`): a date as its month (epoch
-/// milliseconds of its first day) or its day, a text read under the field's format.
+/// The value of a formula expression converted as a mapped column would be (`transform`): a date as its month (its first
+/// day) or its day, a text read under the field's format.
 fn formula_typed(value: JsonValue, transform: Option<&str>, format: &Format) -> JsonValue {
     use crate::query::dates::{self, DateUnit};
     let millis = |value: &JsonValue| value.as_f64().filter(|value| value.is_finite()).map(|value| value as i64);
     match (transform.unwrap_or(""), &value) {
         (_, JsonValue::Null) | ("" | "string", _) => value,
-        ("month", JsonValue::Number(_)) => millis(&value).and_then(|value| dates::trunc(value, DateUnit::Month).ok()).map_or(JsonValue::Null, JsonValue::from),
+        ("month", JsonValue::Number(_)) => millis(&value).and_then(|value| dates::trunc(value, DateUnit::Month).ok()).map_or(JsonValue::Null, |value| dates::day_text(dates::day_of(value)).into()),
         ("date", JsonValue::Number(_)) => millis(&value).and_then(|value| dates::format(value, "%F").ok()).map_or(JsonValue::Null, JsonValue::from),
         ("datetime", JsonValue::Number(_)) => millis(&value).map_or(JsonValue::Null, |value| dates::to_iso(value).into()),
         ("number" | "decimal", JsonValue::Number(_)) => value,

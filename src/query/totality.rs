@@ -61,6 +61,8 @@ impl Kinds {
                 PhysicalKind::String => 8,
                 PhysicalKind::Array => 16,
                 PhysicalKind::Object => 32,
+                PhysicalKind::Date => 64,
+                PhysicalKind::Timestamp => 128,
             },
             number: None,
         }
@@ -222,6 +224,10 @@ pub fn total_kinds(expression: &Expression, field: &dyn Fn(&ExpressionFieldPath)
             let ranges = arguments.iter().map(|argument| total_kinds(argument, field)?.numbers()).collect::<Option<Vec<_>>>()?;
             (NumberRange::comparable(ranges[0], ranges[1]) && NumberRange::comparable(ranges[0], ranges[2])).then_some(Kinds::of(PhysicalKind::Bool))
         }
+        // Text tests on texts never fail.
+        ExpressionView::Call { function: "contains" | "starts_with" | "ends_with", arguments } if arguments.len() == 2 => {
+            arguments.iter().all(|argument| total_kinds(argument, field).is_some_and(|kinds| kinds.is(PhysicalKind::String))).then_some(Kinds::of(PhysicalKind::Bool))
+        }
         ExpressionView::Call { .. } => None,
     }
 }
@@ -241,7 +247,7 @@ mod tests {
         })
     }
 
-    #[test] fn fields_literals_and_string_predicates_are_total() { let boolean = Some(Kinds::of(PhysicalKind::Bool)); assert_eq!(kinds("code"), Some(Kinds::of(PhysicalKind::String))); assert_eq!(kinds("\"x\""), Some(Kinds::of(PhysicalKind::String))); assert_eq!(kinds("code == \"a\" and not flag"), boolean); assert_eq!(kinds("maybe != null or code < \"b\""), boolean); assert_eq!(kinds("code in [\"a\", \"b\"]"), boolean); assert_eq!(kinds("exists(other)"), boolean); assert_eq!(kinds("[code, flag]"), Some(Kinds::of(PhysicalKind::Array))); }
+    #[test] fn fields_literals_and_string_predicates_are_total() { let boolean = Some(Kinds::of(PhysicalKind::Bool)); assert_eq!(kinds("code"), Some(Kinds::of(PhysicalKind::String))); assert_eq!(kinds("\"x\""), Some(Kinds::of(PhysicalKind::String))); assert_eq!(kinds("code == \"a\" and not flag"), boolean); assert_eq!(kinds("maybe != null or code < \"b\""), boolean); assert_eq!(kinds("code in [\"a\", \"b\"]"), boolean); assert_eq!(kinds("exists(other)"), boolean); assert_eq!(kinds("[code, flag]"), Some(Kinds::of(PhysicalKind::Array))); assert_eq!(kinds("contains(code, \"go\") and not starts_with(code, \"x\") or ends_with(code, code)"), boolean); assert_eq!(kinds("contains(maybe, \"go\")"), None, "null is no text"); assert_eq!(kinds("contains(code, flag)"), None); assert_eq!(kinds("contains([code], \"go\")"), None); }
     fn bounded(text: &str, amount: crate::storage::FieldBounds) -> Option<Kinds> {
         let expression = crate::query::parse_expression(text).unwrap();
         let number = Kinds::of(PhysicalKind::Number);

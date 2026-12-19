@@ -36,19 +36,19 @@ use std::{
     fmt,
     fs::{File, OpenOptions},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
 };
 
 use super::{
-    CollectionId, DocumentId, DocumentVersion, FieldBounds, FieldFacts, FieldPath, GroupFacts, ProjectedBlock, BlockGate,
-    ProjectedValueRef, ScanDirection, ScanOptions, StorageError, StorageRead, StorageReadCapability, StorageResult, StorageSupport,
-    StoredDocument,
+    CollectionId, DocumentId, DocumentVersion, FieldBounds, FieldFacts, Routed, ScanDirection, ScanOptions, StorageError, StorageRead,
+    StorageReadCapability, StorageResult, StorageSupport, StoredDocument,
 };
 use crate::model::{Document, Value};
 
 /// Field holding the identifier of the document a history row is a version of.
 pub const HISTORY_DOC_ID_FIELD: &str = "_doc_id";
+
 /// Field holding the document version of a history row.
 pub const HISTORY_VERSION_FIELD: &str = "_version";
 /// Field holding the kind of a history row: `insert`, `replace`, `delete` or `baseline`.
@@ -72,7 +72,9 @@ pub struct CommitAuthor {
 thread_local! {
     static COMMIT_AUTHOR: RefCell<Option<CommitAuthor>> = const { RefCell::new(None) };
     static COMMIT_RECORD: RefCell<Option<CommitRecord>> = const { RefCell::new(None) };
-    static HISTORY_FLOOR: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    static HISTORY_FLOOR: std::cell::Cell<Option<HistoryBound>> = const { std::cell::Cell::new(None) };
+    static DEFAULT_AS_OF: RefCell<Option<AsOf>> = const { RefCell::new(None) };
+    static SNAPSHOTS: RefCell<Option<Arc<HashMap<String, u64>>>> = const { RefCell::new(None) };
 }
 
 /// Runs `body` with `author` as the author of the commits it makes on this
@@ -89,14 +91,51 @@ pub fn with_commit_author<R>(author: Option<CommitAuthor>, body: impl FnOnce() -
     body()
 }
 
-/// Runs `body` with temporal reads on this thread bound to the history kept since `floor` (Unix milliseconds,
-/// `None`: no bound): the daemon sets the retention of the Place a query reads ([`temporal_read`]).
-pub fn with_history_floor<R>(floor: Option<i64>, body: impl FnOnce() -> R) -> R {
-    struct Restore(Option<i64>);
+/// How long the history of a Place is kept, for the purge: what is past the time `Since` (Unix milliseconds;
+/// `i64::MAX`: nothing, its bytes leave the disk), or the last `Versions` of each document, the current one included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retention { Since(i64), Versions(u64) }
+
+/// The past a query may read ([`with_history_floor`]): from a time (`as of` an earlier time is refused, `history`
+/// leaves out the versions written before it), or from a generation, the first state the purge left whole when it
+/// keeps the last versions of each document (`as of` an earlier state is refused, `history` shows what is kept).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryBound { Since(i64), From(u64) }
+
+/// Runs `body` with temporal reads on this thread bound to `floor` (`None`: no bound): the daemon sets the retention
+/// of the Place a query reads ([`temporal_read`]).
+pub fn with_history_floor<R>(floor: Option<HistoryBound>, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<HistoryBound>);
     impl Drop for Restore {
         fn drop(&mut self) { HISTORY_FLOOR.set(self.0); }
     }
     let _restore = Restore(HISTORY_FLOOR.replace(floor));
+    body()
+}
+
+/// Runs `body` with every source of the queries on this thread that has neither `as of` nor `history`, and is not
+/// a system collection, read `as of` `point` (`None`: now): the point a Place is shown at (`context.asOf`).
+pub fn with_default_as_of<R>(point: Option<AsOf>, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<AsOf>);
+    impl Drop for Restore {
+        fn drop(&mut self) { DEFAULT_AS_OF.with(|current| *current.borrow_mut() = self.0.take()); }
+    }
+    let _restore = Restore(DEFAULT_AS_OF.with(|current| current.replace(point)));
+    body()
+}
+
+/// The point the queries on this thread read at by default ([`with_default_as_of`]).
+#[must_use]
+pub fn default_as_of() -> Option<AsOf> { DEFAULT_AS_OF.with(|current| current.borrow().clone()) }
+
+/// Runs `body` with `as of "name"` on this thread reading the snapshots of the Place a query reads, each the
+/// generation it kept (`None`: no Place, no snapshot). The daemon sets them with the floor ([`with_history_floor`]).
+pub fn with_snapshots<R>(snapshots: Option<Arc<HashMap<String, u64>>>, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Arc<HashMap<String, u64>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) { let previous = self.0.take(); SNAPSHOTS.with(|current| *current.borrow_mut() = previous); }
+    }
+    let _restore = Restore(SNAPSHOTS.with(|current| std::mem::replace(&mut *current.borrow_mut(), snapshots)));
     body()
 }
 
@@ -124,6 +163,21 @@ impl CommitRecord {
         }
     }
 
+    /// The record as a timeline file holds it (see [`TimelineFile`]).
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(32);
+        bytes.extend_from_slice(&self.generation.to_le_bytes());
+        bytes.extend_from_slice(&self.millis.to_le_bytes());
+        for part in [self.author.as_ref().map(|author| author.identity.as_ref()), self.author.as_ref().and_then(|author| author.device.as_deref())] {
+            let part = part.unwrap_or("").as_bytes();
+            let part = &part[..part.len().min(usize::from(u16::MAX))];
+            bytes.extend_from_slice(&(part.len() as u16).to_le_bytes());
+            bytes.extend_from_slice(part);
+        }
+        bytes
+    }
+
     /// Runs `body` with the time and author of `self` given to the commits it
     /// makes on this thread: a restored commit keeps its own.
     pub fn apply<R>(self, body: impl FnOnce() -> R) -> R {
@@ -137,13 +191,141 @@ impl CommitRecord {
     }
 }
 
+/// Whose documents a commit changed: the Place and the App instance they belong to (`_place`, `_app_instance`).
+pub type Owner = (Option<Arc<str>>, Option<Arc<str>>);
+
+/// The owner of `document`.
+#[must_use]
+pub fn owner_of(document: &Document) -> Owner {
+    let text = |field| match document.get(field) { Some(Value::String(text)) => Some(Arc::clone(text)), _ => None };
+    (text(crate::helpers::PLACE_SCOPE_FIELD), text(crate::helpers::APP_INSTANCE_SCOPE_FIELD))
+}
+
+/// The names of [`CommitChange::counts`]: documents added, changed, deleted.
+pub const CHANGE_OPS: [&str; 3] = ["insert", "replace", "delete"];
+
+/// What one commit did to the documents of one collection that one owner holds: how many it added, changed and
+/// deleted ([`CHANGE_OPS`]). What the Timeline shows, without reading the events again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitChange { pub generation: u64, pub collection: Arc<str>, pub owner: Owner, pub counts: [u64; 3] }
+
+/// The [`CommitChange`]s of a commit, summed by collection and owner as its changes are told.
+#[derive(Debug, Default)]
+pub struct ChangeCounts(BTreeMap<(Arc<str>, Owner), [u64; 3]>);
+
+impl ChangeCounts {
+    /// One document of `collection` that `owner` holds added (`op` 0), changed (1) or deleted (2).
+    pub fn add(&mut self, collection: &str, owner: Owner, op: usize) { self.add_many(collection, owner, op, 1); }
+    pub fn add_many(&mut self, collection: &str, owner: Owner, op: usize, count: u64) {
+        match self.0.get_mut(&(Arc::from(collection), owner.clone())) {
+            Some(counts) => counts[op] += count,
+            None => self.0.entry((Arc::from(collection), owner)).or_default()[op] += count,
+        }
+    }
+    /// Those of `other`, added.
+    pub fn merge(&mut self, other: Self) { other.0.into_iter().for_each(|((collection, owner), counts)| (0..3).for_each(|op| self.add_many(&collection, owner.clone(), op, counts[op]))); }
+    #[must_use]
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
+    /// The changes of commit `generation`.
+    #[must_use]
+    pub fn changes(self, generation: u64) -> Vec<CommitChange> { self.0.into_iter().map(|((collection, owner), counts)| CommitChange { generation, collection, owner, counts }).collect() }
+}
+
+/// Whether the changes of `collection` are told in `_commits`: not those of `_commits` itself, of `_activity`, whose
+/// past is not kept, nor of the caches of materialized views (`_cache.…` and their index `_cache`), rows computed
+/// again from others.
+#[must_use]
+pub fn summarized(collection: &str) -> bool {
+    collection != crate::helpers::COMMITS_COLLECTION && collection != crate::helpers::ACTIVITY_COLLECTION && collection != crate::view::CACHE_COLLECTION && !collection.starts_with(crate::view::CACHE_PREFIX)
+}
+
+/// The field of the document of `_commits` saying every commit after its value has its documents there.
+pub const COVERED_FIELD: &str = "covered";
+
+/// The documents of `_commits` telling what commit `record` changed (`changes`, all of its generation), one per
+/// collection and owner, and, with `covered`, the one saying every commit after it has its own.
+#[must_use]
+pub fn commit_documents(record: &CommitRecord, changes: Vec<CommitChange>, covered: Option<u64>) -> Vec<(DocumentId, Document)> {
+    let author = record.author.as_ref();
+    let mut documents = changes.into_iter().enumerate().map(|(index, change)| {
+        let mut document = Document::from_fields([
+            (HISTORY_GENERATION_FIELD, Value::unsigned(record.generation)),
+            (HISTORY_AT_FIELD, Value::string(crate::query::dates::to_iso(record.millis))),
+            (HISTORY_BY_FIELD, author.map_or(Value::Null, |author| Value::String(Arc::clone(&author.identity)))),
+            (HISTORY_BY_DEVICE_FIELD, author.and_then(|author| author.device.clone()).map_or(Value::Null, Value::String)),
+            ("collection", Value::String(change.collection)),
+        ]);
+        if let Some(place) = change.owner.0 { document.insert(crate::helpers::PLACE_SCOPE_FIELD, Value::String(place)); }
+        if let Some(app) = change.owner.1 { document.insert(crate::helpers::APP_INSTANCE_SCOPE_FIELD, Value::String(app)); }
+        CHANGE_OPS.iter().zip(change.counts).for_each(|(op, count)| { document.insert(*op, Value::unsigned(count)); });
+        (history_row_id(record.generation, index as u64), document)
+    }).collect::<Vec<_>>();
+    if let Some(covered) = covered { documents.push((DocumentId::synthetic(0x636f_7665_7265, covered + 1), Document::from_fields([(COVERED_FIELD, Value::unsigned(covered))]))); }
+    documents
+}
+
+/// The changes of the commits in `(after, upto]` read from their events, oldest first (see [`summarized`]): those
+/// of the commits made before the store wrote `_commits`.
+///
+/// # Errors
+///
+/// Fails when the history cannot be read.
+pub fn read_commit_changes(source: &dyn HistorySource, after: u64, upto: u64) -> StorageResult<Vec<CommitChange>> { summarize(source, after, upto) }
+
+/// The changes of the commits in `(after, upto]`, read from their events: a delete is its document's owner's, as its
+/// version before it holds it.
+fn summarize(source: &dyn HistorySource, after: u64, upto: u64) -> StorageResult<Vec<CommitChange>> {
+    let fields = [crate::helpers::PLACE_SCOPE_FIELD.to_owned(), crate::helpers::APP_INSTANCE_SCOPE_FIELD.to_owned()];
+    let mut by_commit = BTreeMap::<u64, ChangeCounts>::new();
+    for collection in source.collections()?.into_iter().filter(|collection| summarized(collection.as_str())) {
+        let mut deleted = HashSet::new();
+        source.events(&collection, after, upto, None, false, &mut |event| {
+            if event.op == HistoryOp::Delete { deleted.insert(event.id); }
+            Ok(true)
+        })?;
+        // The owner of each document deleted, as the events reach it.
+        let mut last = HashMap::<DocumentId, Owner>::new();
+        let remember = |last: &mut HashMap<DocumentId, Owner>, event: &HistoryEvent| match (event.op, &event.document) {
+            (HistoryOp::Put | HistoryOp::Baseline, Some(document)) if deleted.contains(&event.id) => { last.insert(event.id, owner_of(document)); }
+            (HistoryOp::Clear, _) => last.clear(),
+            _ => {}
+        };
+        if after > 0 && !deleted.is_empty() {
+            source.scoped_events(&collection, 0, after, Some(&deleted), true, &[], Some(&fields), &mut |event| { remember(&mut last, &event); Ok(true) })?;
+        }
+        source.scoped_events(&collection, after, upto, None, true, &[], Some(&fields), &mut |event| {
+            let change = match event.op {
+                HistoryOp::Put => Some((event.document.as_deref().map(owner_of).unwrap_or_default(), usize::from(event.version != DocumentVersion::INITIAL))),
+                HistoryOp::Delete => Some((last.remove(&event.id).unwrap_or_default(), 2)),
+                HistoryOp::Baseline | HistoryOp::Clear => None,
+            };
+            remember(&mut last, &event);
+            if let Some((owner, op)) = change { by_commit.entry(event.generation).or_default().add(collection.as_str(), owner, op); }
+            Ok(true)
+        })?;
+    }
+    Ok(by_commit.into_iter().flat_map(|(generation, counts)| counts.changes(generation)).collect())
+}
+
+/// Whether the Place a query reads keeps commit `generation`, made at `millis` ([`with_history_floor`]).
+#[must_use]
+pub fn kept_by_floor(generation: u64, millis: Option<i64>) -> bool {
+    match HISTORY_FLOOR.get() {
+        Some(HistoryBound::Since(floor)) => millis.is_some_and(|millis| millis >= floor),
+        Some(HistoryBound::From(first)) => generation >= first,
+        None => true,
+    }
+}
+
 /// Point in time of an `as of` read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AsOf {
     /// A commit generation.
     Generation(u64),
     /// Unix time in milliseconds: the last generation committed at or before it.
     Time(i64),
+    /// A snapshot of the Place read, by its name: the generation it kept ([`with_snapshots`]).
+    Snapshot(Arc<str>),
 }
 
 impl fmt::Display for AsOf {
@@ -151,6 +333,7 @@ impl fmt::Display for AsOf {
         match self {
             Self::Generation(generation) => write!(formatter, "generation {generation}"),
             Self::Time(millis) => formatter.write_str(&crate::query::dates::to_iso(*millis)),
+            Self::Snapshot(name) => write!(formatter, "snapshot {name:?}"),
         }
     }
 }
@@ -160,8 +343,12 @@ impl fmt::Display for AsOf {
 pub enum Temporal {
     /// Every collection as it was at one point in time.
     AsOf(AsOf),
-    /// Every stored version of one collection; other collections read current.
-    History { collection: CollectionId },
+    /// Every stored version of one collection; other collections read current. `scope`: the top-level fields and
+    /// texts every document read must hold (a Place read: the plan's scope filter, which stays), so the backend
+    /// leaves out the puts of other Places before decoding them; empty from the planner.
+    /// `fields`: the top-level fields the query reads (`None`: every one); the other fields of the stored
+    /// documents are not decoded, and the history's own (`_op`, `_generation`, …) not written in its rows.
+    History { collection: CollectionId, scope: Vec<(String, String)>, fields: Option<Vec<String>> },
 }
 
 /// Kind of a history event.
@@ -194,7 +381,7 @@ pub struct HistoryEvent {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Timeline {
     /// Sorted by generation.
-    entries: Vec<CommitRecord>,
+    pub(crate) entries: Vec<CommitRecord>,
 }
 
 impl Timeline {
@@ -213,14 +400,7 @@ impl Timeline {
         Self { entries: deduplicated }
     }
 
-    #[must_use]
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
-
-    /// The records, by generation.
-    #[must_use]
-    pub fn entries(&self) -> &[CommitRecord] { &self.entries }
-
-    fn record(&self, generation: u64) -> Option<&CommitRecord> {
+    pub fn record(&self, generation: u64) -> Option<&CommitRecord> {
         self.entries.binary_search_by_key(&generation, |entry| entry.generation).ok().map(|index| &self.entries[index])
     }
 
@@ -268,7 +448,6 @@ impl Timeline {
 /// ```
 #[derive(Debug)]
 pub struct TimelineFile {
-    path: PathBuf,
     file: Mutex<File>,
 }
 
@@ -281,23 +460,12 @@ impl TimelineFile {
     pub fn open(path: impl AsRef<Path>) -> StorageResult<Self> {
         let path = path.as_ref().to_owned();
         let file = OpenOptions::new().create(true).append(true).open(&path).map_err(|error| StorageError::backend(format!("history: open timeline {}: {error}", path.display())))?;
-        Ok(Self { path, file: Mutex::new(file) })
+        Ok(Self { file: Mutex::new(file) })
     }
-
-    #[must_use]
-    pub fn path(&self) -> &Path { &self.path }
 
     /// Appends one record; errors are ignored (the commit is already durable).
     pub fn append(&self, record: &CommitRecord) {
-        let mut bytes = Vec::with_capacity(32);
-        bytes.extend_from_slice(&record.generation.to_le_bytes());
-        bytes.extend_from_slice(&record.millis.to_le_bytes());
-        for part in [record.author.as_ref().map(|author| author.identity.as_ref()), record.author.as_ref().and_then(|author| author.device.as_deref())] {
-            let part = part.unwrap_or("").as_bytes();
-            let part = &part[..part.len().min(usize::from(u16::MAX))];
-            bytes.extend_from_slice(&(part.len() as u16).to_le_bytes());
-            bytes.extend_from_slice(part);
-        }
+        let bytes = record.encode();
         if let Ok(mut file) = self.file.lock() {
             let _ = file.write_all(&bytes);
         }
@@ -377,6 +545,15 @@ pub trait HistorySource {
         visitor: &mut dyn FnMut(HistoryEvent) -> StorageResult<bool>,
     ) -> StorageResult<()>;
 
+    /// [`Self::events`] with documents, where a put whose document does not hold each top-level field of `scope` as
+    /// that text may come without it (deletes come as they are): what a Place read keeps, without decoding the
+    /// documents of other Places. Such a put still comes: it keeps the positions of its generation. With `fields`,
+    /// documents may hold only these top-level fields (and those of `scope`).
+    fn scoped_events(&self, collection: &CollectionId, after: u64, upto: u64, ids: Option<&HashSet<DocumentId>>, documents: bool, scope: &[(String, String)], fields: Option<&[String]>, visitor: &mut dyn FnMut(HistoryEvent) -> StorageResult<bool>) -> StorageResult<()> {
+        let _ = (scope, fields);
+        self.events(collection, after, upto, ids, documents, visitor)
+    }
+
     /// Commit times recorded so far.
     fn timeline(&self) -> StorageResult<Timeline>;
 
@@ -435,6 +612,7 @@ impl TemporalCache {
                 generation
             }
             AsOf::Time(millis) => self.timeline(source)?.generation_at(millis)?.min(current),
+            AsOf::Snapshot(name) => return Err(StorageError::backend(format!("history: snapshot {name:?} was not resolved"))),
         };
         if generation < source.floor() {
             return Err(StorageError::backend(format!("history: this store keeps history from generation {}; {as_of} is earlier", source.floor())));
@@ -556,10 +734,6 @@ impl<'a> AsOfRead<'a> {
         Ok(Self { current, source, generation, cache })
     }
 
-    /// The generation read.
-    #[must_use]
-    pub const fn generation(&self) -> u64 { self.generation }
-
     /// How `collection` is read, computed once per query.
     fn at(&self, collection: &CollectionId) -> StorageResult<At> {
         let key = (collection.clone(), self.source.generation());
@@ -596,9 +770,6 @@ impl StorageRead for Merged<'_, '_> {
         self.view.current.get(collection, id)
     }
 
-    fn scan(&self, collection: &CollectionId, options: ScanOptions) -> StorageResult<Vec<StoredDocument>> {
-        crate::helpers::collect_scan(|visit| self.scan_each(collection, options, visit))
-    }
 
     fn scan_each(&self, collection: &CollectionId, options: ScanOptions, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
         let limit = options.limit().unwrap_or(usize::MAX);
@@ -666,21 +837,19 @@ impl StorageRead for Merged<'_, '_> {
     }
 }
 
-/// Dispatches one read: to the current snapshot when the collection did not
-/// change since the generation, to the merged reader otherwise.
-macro_rules! as_of_dispatch {
-    ($view:expr, $collection:expr, |$read:ident| $body:expr) => {{
-        match $view.at($collection)? {
-            At::Same => { let $read: &dyn StorageRead = $view.current.as_ref(); $body }
-            At::Merged(delta) => { let merged = Merged { view: $view, delta }; let $read: &dyn StorageRead = &merged; $body }
-            At::Native(native) => { let $read: &dyn StorageRead = native.as_ref(); $body }
-        }
-    }};
-}
-
 impl StorageRead for AsOfRead<'_> {
     fn support(&self, capability: StorageReadCapability) -> StorageSupport { self.current.support(capability) }
 
+    /// The current snapshot when the collection did not change since the generation, the merged reader otherwise.
+    fn route(&self, collection: &CollectionId) -> StorageResult<Option<Routed<'_>>> {
+        Ok(Some(match self.at(collection)? {
+            At::Same => Routed::Borrowed(self.current.as_ref()),
+            At::Merged(delta) => Routed::Owned(Box::new(Merged { view: self, delta })),
+            At::Native(native) => Routed::Shared(native),
+        }))
+    }
+
+    // Facts and samples of the current snapshot only, for a collection that did not change.
     fn top_level_fields(&self, collection: &CollectionId) -> StorageResult<Option<Vec<String>>> {
         if self.same(collection)? { self.current.top_level_fields(collection) } else { Ok(None) }
     }
@@ -693,60 +862,30 @@ impl StorageRead for AsOfRead<'_> {
         if self.same(collection)? { self.current.field_bounds(collection) } else { Ok(None) }
     }
 
-    fn visit_row_ids(&self, collection: &CollectionId, visitor: &mut dyn FnMut(DocumentId, DocumentVersion) -> StorageResult<bool>) -> StorageResult<()> {
-        as_of_dispatch!(self, collection, |read| read.visit_row_ids(collection, visitor))
-    }
-
-    fn get(&self, collection: &CollectionId, id: &DocumentId) -> StorageResult<Option<StoredDocument>> {
-        as_of_dispatch!(self, collection, |read| read.get(collection, id))
-    }
-
-    fn scan(&self, collection: &CollectionId, options: ScanOptions) -> StorageResult<Vec<StoredDocument>> {
-        as_of_dispatch!(self, collection, |read| read.scan(collection, options))
-    }
-
-    fn scan_each(&self, collection: &CollectionId, options: ScanOptions, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
-        as_of_dispatch!(self, collection, |read| read.scan_each(collection, options, visitor))
-    }
-
-    fn scan_projected_row_refs_unordered_each(&self, collection: &CollectionId, options: ScanOptions, fields: &[FieldPath], visitor: &mut dyn for<'r> FnMut(DocumentId, DocumentVersion, &[Option<ProjectedValueRef<'r>>]) -> StorageResult<bool>) -> StorageResult<()> {
-        as_of_dispatch!(self, collection, |read| read.scan_projected_row_refs_unordered_each(collection, options, fields, visitor))
-    }
-
-    fn supports_projected_blocks(&self) -> bool { self.current.supports_projected_blocks() }
-
     fn sample_row_ids(&self, collection: &CollectionId, count: usize, seed: u64) -> StorageResult<Option<(u64, Vec<(DocumentId, DocumentVersion)>)>> {
         if self.same(collection)? { self.current.sample_row_ids(collection, count, seed) } else { Ok(None) }
     }
 
-    fn scan_projected_blocks_each(&self, collection: &CollectionId, options: ScanOptions, fields: &[FieldPath], skip: &dyn Fn(&[Option<GroupFacts<'_>>]) -> bool, gate: Option<BlockGate<'_>>, visitor: &mut dyn for<'r> FnMut(&ProjectedBlock<'_, 'r>) -> StorageResult<bool>) -> StorageResult<()> {
-        match self.at(collection)? {
-            At::Same => self.current.scan_projected_blocks_each(collection, options, fields, skip, gate, visitor),
-            At::Merged(delta) => Merged { view: self, delta }.scan_projected_blocks_each(collection, options, fields, skip, gate, visitor),
-            At::Native(native) => native.scan_projected_blocks_each(collection, options, fields, skip, gate, visitor),
-        }
-    }
+    fn projected_blocks_in_order(&self, collection: &CollectionId) -> bool { self.same(collection).unwrap_or(false) && self.current.projected_blocks_in_order(collection) }
 
-    fn scan_projected_row_values_gated_unordered_each(&self, collection: &CollectionId, options: ScanOptions, fields: &[FieldPath], gate_field_count: usize, gate: &mut dyn FnMut(&[Option<Value>]) -> StorageResult<bool>, visitor: &mut dyn FnMut(DocumentId, DocumentVersion, &[Option<Value>]) -> StorageResult<bool>) -> StorageResult<()> {
-        as_of_dispatch!(self, collection, |read| read.scan_projected_row_values_gated_unordered_each(collection, options, fields, gate_field_count, gate, visitor))
-    }
+    fn changed(&self, _collection: &CollectionId) -> StorageResult<Option<u64>> { Ok(None) }
 
-    fn scan_projected_gated_each(&self, collection: &CollectionId, options: ScanOptions, fields: &[FieldPath], gate: &mut dyn FnMut(&[Option<Value>]) -> StorageResult<bool>, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
-        as_of_dispatch!(self, collection, |read| read.scan_projected_gated_each(collection, options, fields, gate, visitor))
-    }
+    fn scan_parts(&self, _collection: &CollectionId) -> usize { 1 }
 
-    fn count(&self, collection: &CollectionId) -> StorageResult<u64> {
-        as_of_dispatch!(self, collection, |read| read.count(collection))
-    }
+    fn supports_projected_blocks(&self) -> bool { self.current.supports_projected_blocks() }
 
-    fn collection_exists(&self, collection: &CollectionId) -> StorageResult<bool> {
-        as_of_dispatch!(self, collection, |read| read.collection_exists(collection))
-    }
+    fn get(&self, collection: &CollectionId, id: &DocumentId) -> StorageResult<Option<StoredDocument>> { self.route(collection)?.map_or(Ok(None), |read| read.get(collection, id)) }
 
-    fn collections(&self) -> StorageResult<Vec<CollectionId>> {
-        self.current.collections()
-    }
+    fn scan(&self, collection: &CollectionId, options: ScanOptions) -> StorageResult<Vec<StoredDocument>> { self.route(collection)?.map_or(Ok(Vec::new()), |read| read.scan(collection, options)) }
+
+    fn collection_exists(&self, collection: &CollectionId) -> StorageResult<bool> { self.route(collection)?.map_or(Ok(false), |read| read.collection_exists(collection)) }
+
+    fn collections(&self) -> StorageResult<Vec<CollectionId>> { self.current.collections() }
 }
+
+/// A put (or a row of the baseline) a scoped read ([`HistorySource::scoped_events`], always with documents) left
+/// without its document.
+fn skipped(event: &HistoryEvent) -> bool { matches!(event.op, HistoryOp::Put | HistoryOp::Baseline) && event.document.is_none() }
 
 /// Identifier of the `position`-th event of `generation` in a history view.
 #[must_use]
@@ -774,6 +913,10 @@ pub struct HistoryRead<'a> {
     /// Documents deleted at least once: their last version is kept while
     /// streaming so a delete row carries the document it removed.
     deleted: Mutex<Option<Arc<HashSet<DocumentId>>>>,
+    /// See [`Temporal::History`]: puts of documents outside it may be left out.
+    scope: Vec<(String, String)>,
+    /// See [`Temporal::History`]: the only fields of the documents decoded, and of the history's own put in its rows.
+    fields: Option<Vec<String>>,
 }
 
 impl fmt::Debug for HistoryRead<'_> {
@@ -790,7 +933,7 @@ impl<'a> HistoryRead<'a> {
     /// Fails when the source cannot read its timeline.
     pub fn new(current: Box<dyn StorageRead + 'a>, source: Box<dyn HistorySource + 'a>, collection: CollectionId) -> StorageResult<Self> {
         let timeline = source.timeline()?;
-        Ok(Self { current, source, collection, timeline, from: 0, deleted: Mutex::new(None) })
+        Ok(Self { current, source, collection, timeline, from: 0, deleted: Mutex::new(None), scope: Vec::new(), fields: None })
     }
 
     fn deleted(&self) -> StorageResult<Arc<HashSet<DocumentId>>> {
@@ -810,7 +953,20 @@ impl<'a> HistoryRead<'a> {
         Ok(ids)
     }
 
-    fn row(&self, event: &HistoryEvent, position: u64, removed: Option<&StoredDocument>) -> StorageResult<StoredDocument> {
+    /// The commit's own fields, once per generation: `_at`, `_by`, `_by_device`.
+    fn stamp(&self, generation: u64) -> [Value; 3] {
+        let author = self.timeline.author_of(generation);
+        [
+            self.timeline.time_of(generation).map_or(Value::Null, |millis| Value::string(crate::query::dates::to_iso(millis))),
+            author.map_or(Value::Null, |author| Value::String(Arc::clone(&author.identity))),
+            author.and_then(|author| author.device.clone()).map_or(Value::Null, Value::String),
+        ]
+    }
+
+    /// Whether the query reads the history field `name` (every one without [`Self::fields`]).
+    fn wants(&self, name: &str) -> bool { self.fields.as_ref().is_none_or(|fields| fields.iter().any(|field| field == name)) }
+
+    fn row(&self, event: &HistoryEvent, position: u64, removed: Option<&StoredDocument>, stamp: &[Value; 3]) -> StorageResult<StoredDocument> {
         let (op, version, base) = match event.op {
             HistoryOp::Put => (if event.version == DocumentVersion::INITIAL { "insert" } else { "replace" }, Some(event.version), event.document.as_deref()),
             HistoryOp::Baseline => ("baseline", Some(event.version), event.document.as_deref()),
@@ -818,14 +974,13 @@ impl<'a> HistoryRead<'a> {
             HistoryOp::Clear => ("clear", None, None),
         };
         let mut document = base.cloned().unwrap_or_default();
-        document.insert(HISTORY_DOC_ID_FIELD, Value::string(event.id.to_string()));
-        document.insert(HISTORY_VERSION_FIELD, version.map_or(Value::Null, |version| Value::unsigned(version.get())));
-        document.insert(HISTORY_OP_FIELD, Value::string(op));
-        document.insert(HISTORY_GENERATION_FIELD, Value::unsigned(event.generation));
-        document.insert(HISTORY_AT_FIELD, self.timeline.time_of(event.generation).map_or(Value::Null, |millis| Value::string(crate::query::dates::to_iso(millis))));
-        let author = self.timeline.author_of(event.generation);
-        document.insert(HISTORY_BY_FIELD, author.map_or(Value::Null, |author| Value::String(Arc::clone(&author.identity))));
-        document.insert(HISTORY_BY_DEVICE_FIELD, author.and_then(|author| author.device.clone()).map_or(Value::Null, Value::String));
+        if self.wants(HISTORY_DOC_ID_FIELD) { document.insert(HISTORY_DOC_ID_FIELD, Value::string(event.id.to_string())); }
+        if self.wants(HISTORY_VERSION_FIELD) { document.insert(HISTORY_VERSION_FIELD, version.map_or(Value::Null, |version| Value::unsigned(version.get()))); }
+        if self.wants(HISTORY_OP_FIELD) { document.insert(HISTORY_OP_FIELD, Value::string(op)); }
+        if self.wants(HISTORY_GENERATION_FIELD) { document.insert(HISTORY_GENERATION_FIELD, Value::unsigned(event.generation)); }
+        for (name, value) in [HISTORY_AT_FIELD, HISTORY_BY_FIELD, HISTORY_BY_DEVICE_FIELD].into_iter().zip(stamp) {
+            if self.wants(name) { document.insert(name, value.clone()); }
+        }
         StoredDocument::new(history_row_id(event.generation, position), DocumentVersion::INITIAL, Arc::new(document))
     }
 
@@ -836,22 +991,29 @@ impl<'a> HistoryRead<'a> {
         // Last version of each deleted document, as the stream reaches it.
         let mut last = HashMap::<DocumentId, StoredDocument>::new();
         if after > 0 && !deleted.is_empty() {
-            self.source.events(&self.collection, 0, after, Some(&deleted), true, &mut |event| {
-                remember(&mut last, &deleted, &event)?;
+            self.source.scoped_events(&self.collection, 0, after, Some(&deleted), true, &self.scope, self.fields.as_deref(), &mut |event| {
+                if !skipped(&event) {
+                    remember(&mut last, &deleted, &event)?;
+                }
                 Ok(true)
             })?;
         }
         let mut generation = u64::MAX;
         let mut position = 0u64;
-        self.source.events(&self.collection, after, upto, None, true, &mut |event| {
+        let mut stamp = [Value::Null, Value::Null, Value::Null];
+        self.source.scoped_events(&self.collection, after, upto, None, true, &self.scope, self.fields.as_deref(), &mut |event| {
             if event.generation == generation {
                 position += 1;
             } else {
                 generation = event.generation;
                 position = 0;
+                stamp = self.stamp(generation);
+            }
+            if skipped(&event) {
+                return Ok(true);
             }
             let removed = if event.op == HistoryOp::Delete { last.remove(&event.id) } else { None };
-            let row = self.row(&event, position, removed.as_ref())?;
+            let row = self.row(&event, position, removed.as_ref(), &stamp)?;
             remember(&mut last, &deleted, &event)?;
             visitor(row)
         })
@@ -876,24 +1038,42 @@ impl StorageRead for HistoryRead<'_> {
         if *collection != self.collection {
             return self.current.get(collection, id);
         }
-        let (generation, position) = history_row_position(id);
-        if generation == 0 || generation > self.source.generation() {
-            return Ok(None);
-        }
         let mut found = None;
-        self.stream(generation - 1, generation, &mut |row| {
-            if history_row_position(row.id()).1 == position {
-                found = Some(row);
-                return Ok(false);
-            }
-            Ok(true)
+        self.get_each(collection, std::slice::from_ref(id), &mut |_, row| {
+            found = row;
+            Ok(false)
         })?;
         Ok(found)
     }
 
-    fn scan(&self, collection: &CollectionId, options: ScanOptions) -> StorageResult<Vec<StoredDocument>> {
-        crate::helpers::collect_scan(|visit| self.scan_each(collection, options, visit))
+    /// One pass from the start of the history up to the last generation asked: a row is found by reading its
+    /// generation, and a delete row needs the version it removed, read before it (a pass from a generation would
+    /// first look for those of every document ever deleted).
+    fn get_each(&self, collection: &CollectionId, ids: &[DocumentId], visitor: &mut dyn FnMut(usize, Option<StoredDocument>) -> StorageResult<bool>) -> StorageResult<()> {
+        if *collection != self.collection {
+            return self.current.get_each(collection, ids, visitor);
+        }
+        let current = self.source.generation();
+        let mut wanted = HashMap::<DocumentId, Option<StoredDocument>>::new();
+        ids.iter().filter(|id| (1..=current).contains(&history_row_position(id).0)).for_each(|id| { wanted.insert(*id, None); });
+        if let Some(upto) = wanted.keys().map(|id| history_row_position(id).0).max() {
+            let mut left = wanted.len();
+            self.stream(0, upto, &mut |row| {
+                if let Some(slot) = wanted.get_mut(row.id()) {
+                    *slot = Some(row);
+                    left -= 1;
+                }
+                Ok(left > 0)
+            })?;
+        }
+        for (index, id) in ids.iter().enumerate() {
+            if !visitor(index, wanted.get(id).cloned().flatten())? {
+                break;
+            }
+        }
+        Ok(())
     }
+
 
     fn scan_each(&self, collection: &CollectionId, options: ScanOptions, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
         if *collection != self.collection {
@@ -969,9 +1149,6 @@ impl TemporalStorage {
     pub fn new(inner: Arc<dyn super::StorageEngine>, temporal: Temporal) -> Self {
         Self { inner, temporal, cache: Arc::new(TemporalCache::new()) }
     }
-
-    #[must_use]
-    pub const fn temporal(&self) -> &Temporal { &self.temporal }
 }
 
 impl fmt::Debug for TemporalStorage {
@@ -981,6 +1158,8 @@ impl fmt::Debug for TemporalStorage {
 }
 
 impl super::StorageEngine for TemporalStorage {
+    fn gets_cheaply(&self) -> bool { !matches!(self.temporal, Temporal::History { .. }) && self.inner.gets_cheaply() }
+
     fn read(&self) -> StorageResult<Box<dyn StorageRead + '_>> { self.inner.read_temporal(&self.temporal, &self.cache) }
 
     fn read_temporal(&self, temporal: &Temporal, cache: &Arc<TemporalCache>) -> StorageResult<Box<dyn StorageRead + '_>> { self.inner.read_temporal(temporal, cache) }
@@ -1003,30 +1182,48 @@ impl super::StorageEngine for TemporalStorage {
 ///
 /// Fails when the point in time cannot be resolved.
 ///
-/// Under a floor ([`with_history_floor`]), an `as of` whose state ended before the floor is refused (a time: the
-/// time asked; a generation: the commit after it), and `history` leaves out the versions written before it.
+/// Under a floor ([`with_history_floor`]) of a time, an `as of` whose state ended before it is refused (a time: the
+/// time asked; a generation: the commit after it), and `history` leaves out the versions written before it; under a
+/// floor of a generation, an `as of` of an earlier state is refused. A snapshot is read whatever the floor: the
+/// purge keeps what it needs.
 pub fn temporal_read<'a>(current: Box<dyn StorageRead + 'a>, source: Box<dyn HistorySource + 'a>, temporal: &Temporal, cache: &Arc<TemporalCache>) -> StorageResult<Box<dyn StorageRead + 'a>> {
     let floor = HISTORY_FLOOR.get();
     match temporal {
         Temporal::AsOf(as_of) => {
-            let view = AsOfRead::new(current, source, *as_of, Arc::clone(cache))?;
+            let (as_of, floor) = match as_of {
+                AsOf::Snapshot(name) => match SNAPSHOTS.with(|snapshots| snapshots.borrow().as_ref().and_then(|snapshots| snapshots.get(&**name).copied())) {
+                    Some(generation) => (AsOf::Generation(generation), None),
+                    None => return Err(StorageError::backend(format!("history: `as of {:?}` is neither a date (ISO-8601) nor a snapshot of this Place", &**name))),
+                },
+                as_of => (as_of.clone(), floor),
+            };
+            let as_of = &as_of;
+            let view = AsOfRead::new(current, source, as_of.clone(), Arc::clone(cache))?;
             if view.generation == view.source.generation() {
                 return Ok(view.current);
             }
-            if let Some(floor) = floor {
-                let ended = match as_of {
-                    AsOf::Time(millis) => Some(*millis),
-                    AsOf::Generation(generation) => view.source.timeline()?.time_of(generation + 1),
-                };
-                if ended.is_some_and(|ended| ended < floor) {
-                    return Err(StorageError::backend(format!("history: {as_of} is earlier than the history this Place keeps, which starts at {}", crate::query::dates::to_iso(floor))));
+            let earlier = |floor: i64| StorageError::backend(format!("history: {as_of} is earlier than the history this Place keeps, which starts at {}", crate::query::dates::to_iso(floor)));
+            match floor {
+                Some(HistoryBound::Since(floor)) => {
+                    let ended = match as_of {
+                        AsOf::Time(millis) => Some(*millis),
+                        AsOf::Generation(generation) => view.source.timeline()?.time_of(generation + 1),
+                        AsOf::Snapshot(_) => None,
+                    };
+                    if ended.is_some_and(|ended| ended < floor) { return Err(earlier(floor)); }
                 }
+                Some(HistoryBound::From(first)) if view.generation < first => return Err(earlier(view.source.timeline()?.time_of(first).unwrap_or(0))),
+                _ => {}
             }
             Ok(Box::new(view))
         }
-        Temporal::History { collection } => {
+        Temporal::History { collection, scope, fields } => {
             let mut view = HistoryRead::new(current, source, collection.clone())?;
-            view.from = floor.map_or(0, |floor| view.timeline.entries().iter().take_while(|entry| entry.millis < floor).last().map_or(0, |entry| entry.generation));
+            view.scope.clone_from(scope);
+            view.fields.clone_from(fields);
+            if let Some(HistoryBound::Since(floor)) = floor {
+                view.from = view.timeline.entries.iter().take_while(|entry| entry.millis < floor).last().map_or(0, |entry| entry.generation);
+            }
             Ok(Box::new(view))
         }
     }

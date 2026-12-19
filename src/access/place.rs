@@ -14,7 +14,7 @@ use crate::access::auth::Principal;
 /// The identifiers are transport data only. They MUST be validated against
 /// persisted Place membership and App instance ownership before they are used
 /// as an execution scope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestedExecutionContext {
     pub place_id: String,
@@ -23,6 +23,27 @@ pub struct RequestedExecutionContext {
     /// The Owner reads as a profile of the Place would (its Apps and filters).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_profile: Option<String>,
+    /// The point of the past the Place is read at (`query.execute` only, read-only): a generation, a date or a
+    /// snapshot name, as `as of` in OGML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<AsOfPoint>,
+}
+
+/// `context.asOf`: a commit generation, or a text, a date (ISO-8601) or else the name of a snapshot of the Place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AsOfPoint { Generation(u64), Text(String) }
+
+impl AsOfPoint {
+    /// The point as `as of` reads it.
+    #[must_use]
+    pub fn point(&self) -> crate::storage::history::AsOf {
+        use crate::storage::history::AsOf;
+        match self {
+            Self::Generation(generation) => AsOf::Generation(*generation),
+            Self::Text(text) => crate::query::dates::parse_iso(text).map_or_else(|_| AsOf::Snapshot(text.as_str().into()), AsOf::Time),
+        }
+    }
 }
 
 /// Trusted execution context built by og-core after validating a request.
@@ -121,15 +142,6 @@ impl PlaceAccess {
         }
     }
 
-    /// Administration is granted by the Owner role only, never by a public policy.
-    #[must_use]
-    pub const fn can_manage(self) -> bool {
-        match self {
-            Self::Role(role) => role.can_manage(),
-            Self::Public(_) => false,
-        }
-    }
-
     /// Stable label for diagnostics.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -141,25 +153,19 @@ impl PlaceAccess {
     }
 }
 
+crate::helpers::named! {
 /// Anonymous access exposed by a public Place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PublicAccess {
     /// Anonymous readers may inspect Place-scoped data but cannot mutate it.
-    Readonly,
+    Readonly => "readonly",
     /// Anonymous readers may read and mutate Place-scoped data.
-    Readwrite,
+    Readwrite => "readwrite",
+}
 }
 
 impl PublicAccess {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Readonly => "readonly",
-            Self::Readwrite => "readwrite",
-        }
-    }
-
     /// Parses the stable textual representation.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
@@ -176,28 +182,21 @@ impl PublicAccess {
     }
 }
 
+crate::helpers::named! {
 /// Human-facing access role inside one Place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaceRole {
     /// Full control, including App attachment and Place deletion.
-    Owner,
+    Owner => "owner",
     /// Read/write access within the Place.
-    Resident,
+    Resident => "resident",
     /// Read-only access within the Place.
-    Member,
+    Member => "member",
+}
 }
 
 impl PlaceRole {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Resident => "resident",
-            Self::Member => "member",
-        }
-    }
-
     /// Parses the stable textual representation used by Place access records.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
@@ -252,6 +251,7 @@ pub fn parse_sharing_permission(value: &str) -> Option<(&str, PlaceRole)> {
 
 #[cfg(test)]
 mod tests {
+    impl super::PlaceAccess { pub(crate) const fn can_manage(self) -> bool { match self { Self::Role(role) => role.can_manage(), Self::Public(_) => false, } } }
     use super::*;
 
     #[test] fn place_role_rights_are_monotonic() { assert!(PlaceRole::Owner.can_manage()); assert!(PlaceRole::Owner.can_write()); assert!(!PlaceRole::Resident.can_manage()); assert!(PlaceRole::Resident.can_write()); assert!(!PlaceRole::Member.can_manage()); assert!(!PlaceRole::Member.can_write()); }

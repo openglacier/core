@@ -65,7 +65,7 @@ pub(super) fn refresh() {
 
 fn documents(engine: &Engine, query: &str) -> Vec<JsonValue> {
     // A collection not created yet (no file, no policy) reads as empty.
-    query_documents(engine, 0, query).unwrap_or_default()
+    Cx::node(engine).documents(query).unwrap_or_default()
 }
 
 fn compute(engine: &Engine) -> Result<Usage, String> {
@@ -130,12 +130,14 @@ pub(super) fn start_usage_worker(engine: Arc<Engine>) {
     thread::Builder::new()
         .name("og-usage".to_owned())
         .spawn(move || loop {
+            let started = Instant::now();
             match compute(&engine) {
                 Ok(usage) => {
                     debug::log(DebugTopic::Storage, None, format!("usage computed in {} ms: {} Places", usage.duration_ms, usage.places.len()));
+                    super::activity::internal("internal.usage", started, None, serde_json::json!({"places": usage.places.len()}));
                     if let Ok(mut last) = LAST.write() { *last = Some(Arc::new(usage)); }
                 }
-                Err(error) => eprintln!("ogd: usage computation failed: {error}"),
+                Err(error) => { eprintln!("ogd: usage computation failed: {error}"); super::activity::internal("internal.usage", started, Some("usage.failed"), JsonValue::Null); }
             }
             if let Ok(wake) = WAKE.0.lock() {
                 if let Ok(mut wake) = WAKE.1.wait_timeout_while(wake, Duration::from_secs(interval), |wake| !*wake).map(|(wake, _)| wake) { *wake = false; }
@@ -170,7 +172,8 @@ fn header(usage: Option<&Usage>) -> JsonValue {
     })
 }
 
-pub(super) fn handle_usage_get(writer: &mut TcpStream, settings: &ConnectionSettings, engine: &Engine, principal: &Principal, Routed { id, input: UsageGetInput { all } }: Routed<UsageGetInput>) -> Handled {
+pub(super) fn handle_usage_get(writer: &mut Writer, settings: &ConnectionSettings, engine: &Engine, principal: &Principal, Routed { id, input: UsageGetInput { all } }: Routed<UsageGetInput>) -> Handled {
+    let cx = Cx { engine, id };
     let identity_id = require_identity(principal, id, "an authenticated identity is required to read usage")?.to_owned();
     let last = LAST.read().ok().and_then(|last| last.clone());
     let mut answer = header(last.as_deref());
@@ -179,7 +182,7 @@ pub(super) fn handle_usage_get(writer: &mut TcpStream, settings: &ConnectionSett
         return Ok(reply(writer, id, answer)?);
     };
     if all {
-        ensure_permission(settings, engine, principal, id, AuthorizationAction::PolicyManage, "_policies")?;
+        ensure_permission(settings, cx, principal, AuthorizationAction::PolicyManage, "_policies")?;
         answer["unattributed"] = usage.unattributed.json();
         answer["pools"] = usage.pools.iter().map(|(pool_id, (pool, owned))| {
             let mut value = owned_json(owned);
@@ -206,7 +209,7 @@ pub(super) fn handle_usage_get(writer: &mut TcpStream, settings: &ConnectionSett
         answer["places"] = usage.places.iter().map(|(place_id, place)| place_json(place_id, place)).collect();
         return Ok(reply(writer, id, answer)?);
     }
-    let policy_id = query_first(engine, id, quoted!("on _identities | where identityId == {} | limit 1", &identity_id))?.map(|identity| identity.string_field("policyId")).unwrap_or_default();
+    let policy_id = cx.first(quoted!("on _identities | where identityId == {} | limit 1", &identity_id))?.map(|identity| identity.string_field("policyId")).unwrap_or_default();
     let mut mine = usage.identities.get(&identity_id).map(|(_, owned)| owned_json(owned)).unwrap_or_else(|| owned_json(&Owned::default()));
     mine["identityId"] = identity_id.as_str().into();
     let policy = usage.policies.get(&policy_id).map(|(policy, _)| policy);
@@ -225,9 +228,9 @@ pub(super) fn handle_usage_get(writer: &mut TcpStream, settings: &ConnectionSett
 }
 
 /// The Owner of a Place: from the last result, else (a Place created since) from `_places`.
-fn owner_of(engine: &Engine, id: RequestId, usage: &Usage, place_id: &str) -> Result<Option<String>, Stop> {
+fn owner_of(cx: Cx<'_>, usage: &Usage, place_id: &str) -> Result<Option<String>, Stop> {
     if let Some((_, owner, _)) = usage.places.get(place_id) { return Ok(Some(owner.clone())); }
-    Ok(query_first(engine, id, quoted!("on _places | where placeId == {} | limit 1", place_id))?.map(|place| place.string_field("ownerIdentityId")))
+    Ok(cx.first(quoted!("on _places | where placeId == {} | limit 1", place_id))?.map(|place| place.string_field("ownerIdentityId")))
 }
 
 fn size(bytes: u64) -> String {
@@ -243,16 +246,16 @@ fn size(bytes: u64) -> String {
 /// Refuses to add documents or files to `place_id` once its Owner is past a storage limit, or, for
 /// `incoming` bytes announced in advance, when they would cross it. Without a computed usage (just
 /// started, or OGD_USAGE_INTERVAL=0), nothing is refused.
-pub(super) fn check_storage(engine: &Engine, id: RequestId, place_id: &str, incoming: u64) -> Result<(), Stop> {
+pub(super) fn check_storage(cx: Cx<'_>, place_id: &str, incoming: u64) -> Result<(), Stop> {
     let Some(usage) = LAST.read().ok().and_then(|last| last.clone()) else { return Ok(()) };
     if usage.headroom.is_empty() { return Ok(()); }
-    let Some(owner) = owner_of(engine, id, &usage, place_id)? else { return Ok(()) };
+    let Some(owner) = owner_of(cx, &usage, place_id)? else { return Ok(()) };
     let Some(headroom) = usage.headroom.get(&owner) else { return Ok(()) };
     if headroom.remaining <= 0 {
-        reject!(id, headroom.code, format!("storage limit reached for {}: {} used of {}; delete data or files first", headroom.scope, size(headroom.used), size(headroom.limit)));
+        reject!(cx.id, headroom.code, format!("storage limit reached for {}: {} used of {}; delete data or files first", headroom.scope, size(headroom.used), size(headroom.limit)));
     }
     if i128::from(incoming) > headroom.remaining {
-        reject!(id, headroom.code, format!("{} would exceed the storage limit of {}: {} used of {}", size(incoming), headroom.scope, size(headroom.used), size(headroom.limit)));
+        reject!(cx.id, headroom.code, format!("{} would exceed the storage limit of {}: {} used of {}", size(incoming), headroom.scope, size(headroom.used), size(headroom.limit)));
     }
     Ok(())
 }
@@ -269,64 +272,8 @@ pub(super) fn note_shrink(place_id: &str) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn usage_rolls_places_up_to_owner_policy_and_pool() {
-        let engine = Engine::new(Arc::new(crate::storage::MemoryStorage::new()) as Arc<dyn StorageEngine>);
-        for query in [
-            "on _pools | insert {\"poolId\":\"pool-1\",\"label\":\"Acme\",\"limits\":{\"storage\":1000},\"state\":\"active\"}",
-            "on _policies | insert {\"policyId\":\"policy-1\",\"poolId\":\"pool-1\",\"label\":\"Std\",\"state\":\"active\"}",
-            "on _identities | insert {\"identityId\":\"alice\",\"policyId\":\"policy-1\",\"state\":\"active\"}",
-            "on _identities | insert {\"identityId\":\"admin\",\"state\":\"active\"}",
-            "on _places | insert {\"placeId\":\"p1\",\"name\":\"One\",\"ownerIdentityId\":\"alice\",\"state\":\"active\"}",
-            "on _places | insert {\"placeId\":\"p2\",\"name\":\"Two\",\"ownerIdentityId\":\"admin\",\"state\":\"active\"}",
-            "on notes | insert {\"text\":\"hello\",\"_place\":\"p1\"}",
-            "on notes | insert {\"text\":\"a longer text in the second place\",\"_place\":\"p2\"}",
-            "on _files | insert {\"kind\":\"file\",\"size\":40,\"_place\":\"p1\"}",
-            "on _files | insert {\"kind\":\"directory\",\"_place\":\"p1\"}",
-            "on _file_versions | insert {\"size\":10,\"_place\":\"p1\"}",
-        ] {
-            query_run(&engine, 0, query).unwrap();
-        }
-        let usage = compute(&engine).unwrap();
-        let (_, _, p1) = &usage.places["p1"];
-        assert!(p1.database > 0);
-        assert_eq!(p1.files, 50);
-        let (_, alice) = &usage.identities["alice"];
-        assert_eq!((alice.places, alice.bytes.files), (1, 50));
-        assert_eq!(usage.policies["policy-1"].1.bytes.database, p1.database);
-        assert_eq!(usage.pools["pool-1"].1.bytes.database, p1.database);
-        // The admin has no policy: its Place counts for itself only.
-        assert_eq!(usage.identities["admin"].0, "");
-        assert_eq!(usage.pools["pool-1"].1.places, 1);
-        // System collections have no Place.
-        assert!(usage.unattributed.database > 0);
-    }
+    #[test] fn usage_rolls_places_up_to_owner_policy_and_pool() { let engine = Engine::new(Arc::new(crate::storage::MemoryStorage::new()) as Arc<dyn StorageEngine>); for query in ["on _pools | insert {\"poolId\":\"pool-1\",\"label\":\"Acme\",\"limits\":{\"storage\":1000},\"state\":\"active\"}", "on _policies | insert {\"policyId\":\"policy-1\",\"poolId\":\"pool-1\",\"label\":\"Std\",\"state\":\"active\"}", "on _identities | insert {\"identityId\":\"alice\",\"policyId\":\"policy-1\",\"state\":\"active\"}", "on _identities | insert {\"identityId\":\"admin\",\"state\":\"active\"}", "on _places | insert {\"placeId\":\"p1\",\"name\":\"One\",\"ownerIdentityId\":\"alice\",\"state\":\"active\"}", "on _places | insert {\"placeId\":\"p2\",\"name\":\"Two\",\"ownerIdentityId\":\"admin\",\"state\":\"active\"}", "on notes | insert {\"text\":\"hello\",\"_place\":\"p1\"}", "on notes | insert {\"text\":\"a longer text in the second place\",\"_place\":\"p2\"}", "on _files | insert {\"kind\":\"file\",\"size\":40,\"_place\":\"p1\"}", "on _files | insert {\"kind\":\"directory\",\"_place\":\"p1\"}", "on _file_versions | insert {\"size\":10,\"_place\":\"p1\"}"] { Cx::node(&engine).run(query).unwrap(); } let usage = compute(&engine).unwrap(); let (_, _, p1) = &usage.places["p1"]; assert!(p1.database > 0); assert_eq!(p1.files, 50); let (_, alice) = &usage.identities["alice"]; assert_eq!((alice.places, alice.bytes.files), (1, 50)); assert_eq!(usage.policies["policy-1"].1.bytes.database, p1.database); assert_eq!(usage.pools["pool-1"].1.bytes.database, p1.database); /* The admin has no policy: its Place counts for itself only. */ assert_eq!(usage.identities["admin"].0, ""); assert_eq!(usage.pools["pool-1"].1.places, 1); /* System collections have no Place. */ assert!(usage.unattributed.database > 0); }
 
-    #[test]
-    fn the_tightest_storage_limit_gives_the_headroom() {
-        let engine = Engine::new(Arc::new(crate::storage::MemoryStorage::new()) as Arc<dyn StorageEngine>);
-        for query in [
-            "on _pools | insert {\"poolId\":\"pool-1\",\"label\":\"Acme\",\"limits\":{\"storage\":100000000000},\"state\":\"active\"}",
-            "on _policies | insert {\"policyId\":\"policy-1\",\"poolId\":\"pool-1\",\"label\":\"Std\",\"perUser\":{\"storage\":40},\"state\":\"active\"}",
-            "on _policies | insert {\"policyId\":\"policy-2\",\"poolId\":\"pool-1\",\"label\":\"Free\",\"state\":\"active\"}",
-            "on _identities | insert {\"identityId\":\"alice\",\"policyId\":\"policy-1\",\"state\":\"active\"}",
-            "on _identities | insert {\"identityId\":\"bob\",\"policyId\":\"policy-2\",\"state\":\"active\"}",
-            "on _identities | insert {\"identityId\":\"admin\",\"state\":\"active\"}",
-            "on _places | insert {\"placeId\":\"p1\",\"name\":\"One\",\"ownerIdentityId\":\"alice\",\"state\":\"active\"}",
-            "on _files | insert {\"kind\":\"file\",\"size\":50,\"_place\":\"p1\"}",
-        ] {
-            query_run(&engine, 0, query).unwrap();
-        }
-        let usage = compute(&engine).unwrap();
-        // Alice: 50 bytes of files (and a little database) past her 40 per user.
-        let alice = &usage.headroom["alice"];
-        assert_eq!((alice.code, alice.limit), ("policy.user_storage_limit", 40));
-        assert!(alice.remaining < -10, "{alice:?}");
-        // Bob, with no Place, is under the pool's limit only.
-        let bob = &usage.headroom["bob"];
-        assert_eq!((bob.code, bob.limit, bob.used), ("pool.storage_limit", 100_000_000_000, usage.pools["pool-1"].1.bytes.database + 50));
-        // No policy, no limit.
-        assert!(!usage.headroom.contains_key("admin"));
-    }
+    #[test] fn the_tightest_storage_limit_gives_the_headroom() { let engine = Engine::new(Arc::new(crate::storage::MemoryStorage::new()) as Arc<dyn StorageEngine>); for query in ["on _pools | insert {\"poolId\":\"pool-1\",\"label\":\"Acme\",\"limits\":{\"storage\":100000000000},\"state\":\"active\"}", "on _policies | insert {\"policyId\":\"policy-1\",\"poolId\":\"pool-1\",\"label\":\"Std\",\"perUser\":{\"storage\":40},\"state\":\"active\"}", "on _policies | insert {\"policyId\":\"policy-2\",\"poolId\":\"pool-1\",\"label\":\"Free\",\"state\":\"active\"}", "on _identities | insert {\"identityId\":\"alice\",\"policyId\":\"policy-1\",\"state\":\"active\"}", "on _identities | insert {\"identityId\":\"bob\",\"policyId\":\"policy-2\",\"state\":\"active\"}", "on _identities | insert {\"identityId\":\"admin\",\"state\":\"active\"}", "on _places | insert {\"placeId\":\"p1\",\"name\":\"One\",\"ownerIdentityId\":\"alice\",\"state\":\"active\"}", "on _files | insert {\"kind\":\"file\",\"size\":50,\"_place\":\"p1\"}"] { Cx::node(&engine).run(query).unwrap(); } let usage = compute(&engine).unwrap(); /* Alice: 50 bytes of files (and a little database) past her 40 per user. */ let alice = &usage.headroom["alice"]; assert_eq!((alice.code, alice.limit), ("policy.user_storage_limit", 40)); assert!(alice.remaining < -10, "{alice:?}"); /* Bob, with no Place, is under the pool's limit only. */ let bob = &usage.headroom["bob"]; assert_eq!((bob.code, bob.limit, bob.used), ("pool.storage_limit", 100_000_000_000, usage.pools["pool-1"].1.bytes.database + 50)); /* No policy, no limit. */ assert!(!usage.headroom.contains_key("admin")); }
 
 }

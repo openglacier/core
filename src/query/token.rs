@@ -117,23 +117,6 @@ impl TokenKind {
         )
     }
 
-    /// Indique si le token est le mot-clé syntaxique `end`.
-    ///
-    /// Cette catégorie est distincte de [`TokenKind::End`], qui représente la
-    /// fin du flux de tokens.
-    #[must_use]
-    pub const fn is_end_keyword(self) -> bool {
-        matches!(self, Self::EndKeyword)
-    }
-
-    #[must_use]
-    pub const fn is_literal(self) -> bool {
-        matches!(
-            self,
-            Self::String | Self::Number | Self::True | Self::False | Self::Null
-        )
-    }
-
     #[must_use]
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -224,33 +207,13 @@ impl Token {
     }
 
     #[must_use]
-    pub fn is(self, kind: TokenKind) -> bool {
-        self.kind == kind
-    }
-
-    #[must_use]
     pub fn is_end(self) -> bool {
         self.kind == TokenKind::End
-    }
-
-    /// Indique si ce token est le mot-clé syntaxique `end`.
-    #[must_use]
-    pub fn is_end_keyword(self) -> bool {
-        self.kind == TokenKind::EndKeyword
     }
 
     #[must_use]
     pub fn lexeme(self, source: &str) -> Option<&str> {
         self.span.slice(source)
-    }
-
-    #[must_use]
-    pub fn identifier(self, source: &str) -> Option<&str> {
-        if self.kind == TokenKind::Identifier {
-            self.lexeme(source)
-        } else {
-            None
-        }
     }
 }
 
@@ -262,20 +225,19 @@ impl fmt::Display for Token {
 
 #[cfg(test)]
 mod tests {
+    impl super::Token { pub(crate) fn identifier(self, source: &str) -> Option<&str> { if self.kind == TokenKind::Identifier { self.lexeme(source) } else { None } } pub(crate) fn is(self, kind: TokenKind) -> bool { self.kind == kind } }
     use super::*;
 
     #[test] fn recognizes_keywords() { assert_eq!(TokenKind::from_keyword("from"), Some(TokenKind::From)); assert_eq!(TokenKind::from_keyword("where"), Some(TokenKind::Where)); assert_eq!(TokenKind::from_keyword("as"), Some(TokenKind::As)); assert_eq!(TokenKind::from_keyword("lookup"), Some(TokenKind::Lookup)); assert_eq!(TokenKind::from_keyword("join"), Some(TokenKind::Join)); assert_eq!(TokenKind::from_keyword("union"), Some(TokenKind::Union)); assert_eq!(TokenKind::from_keyword("load"), Some(TokenKind::Load)); assert_eq!(TokenKind::from_keyword("into"), Some(TokenKind::Into)); assert_eq!(TokenKind::from_keyword("with"), Some(TokenKind::With)); assert_eq!(TokenKind::from_keyword("chunk"), Some(TokenKind::Chunk)); assert_eq!(TokenKind::from_keyword("replace"), Some(TokenKind::Replace),); assert_eq!(TokenKind::from_keyword("update"), Some(TokenKind::Update)); assert_eq!(TokenKind::from_keyword("merge"), Some(TokenKind::Merge)); assert_eq!(TokenKind::from_keyword("end"), Some(TokenKind::EndKeyword),); assert_eq!(TokenKind::from_keyword("true"), Some(TokenKind::True)); assert_eq!(TokenKind::from_keyword("false"), Some(TokenKind::False)); assert_eq!(TokenKind::from_keyword("null"), Some(TokenKind::Null)); assert_eq!(TokenKind::from_keyword("and"), Some(TokenKind::And)); }
     #[test] fn keywords_are_case_sensitive() { assert_eq!(TokenKind::from_keyword("From"), None); assert_eq!(TokenKind::from_keyword("WHERE"), None); assert_eq!(TokenKind::from_keyword("True"), None); }
     #[test] fn unknown_word_is_not_keyword() { assert_eq!(TokenKind::from_keyword("users"), None); assert_eq!(TokenKind::from_keyword("country"), None); assert_eq!(TokenKind::from_keyword("enabled"), None); }
     #[test] fn classifies_keywords() { assert!(TokenKind::From.is_keyword()); assert!(TokenKind::Where.is_keyword()); assert!(TokenKind::Lookup.is_keyword()); assert!(TokenKind::Join.is_keyword()); assert!(TokenKind::Union.is_keyword()); assert!(TokenKind::Load.is_keyword()); assert!(TokenKind::EndKeyword.is_keyword()); assert!(TokenKind::True.is_keyword()); assert!(TokenKind::And.is_keyword()); assert!(!TokenKind::Identifier.is_keyword()); assert!(!TokenKind::Number.is_keyword()); assert!(!TokenKind::EqualEqual.is_keyword()); }
-    #[test] fn distinguishes_end_keyword_from_end_of_input() { assert!(TokenKind::EndKeyword.is_end_keyword()); assert!(!TokenKind::End.is_end_keyword()); assert_eq!(TokenKind::EndKeyword.display_name(), "`end`"); assert_eq!(TokenKind::End.display_name(), "end of input"); }
-    #[test] fn classifies_literals() { assert!(TokenKind::String.is_literal()); assert!(TokenKind::Number.is_literal()); assert!(TokenKind::True.is_literal()); assert!(TokenKind::False.is_literal()); assert!(TokenKind::Null.is_literal()); assert!(!TokenKind::Identifier.is_literal()); assert!(!TokenKind::From.is_literal()); }
+    #[test] fn distinguishes_end_keyword_from_end_of_input() { assert_eq!(TokenKind::EndKeyword.display_name(), "`end`"); assert_eq!(TokenKind::End.display_name(), "end of input"); }
     #[test] fn exposes_display_names() { assert_eq!(TokenKind::Identifier.display_name(), "identifier"); assert_eq!(TokenKind::String.display_name(), "string"); assert_eq!(TokenKind::From.display_name(), "`from`"); assert_eq!(TokenKind::Lookup.display_name(), "`lookup`"); assert_eq!(TokenKind::Join.display_name(), "`join`"); assert_eq!(TokenKind::Union.display_name(), "`union`"); assert_eq!(TokenKind::Load.display_name(), "`load`"); assert_eq!(TokenKind::EndKeyword.display_name(), "`end`"); assert_eq!(TokenKind::Pipe.display_name(), "`|`"); assert_eq!(TokenKind::Colon.display_name(), "`:`"); assert_eq!(TokenKind::LeftBrace.display_name(), "`{`"); assert_eq!(TokenKind::RightBrace.display_name(), "`}`"); assert_eq!(TokenKind::LeftBracket.display_name(), "`[`"); assert_eq!(TokenKind::RightBracket.display_name(), "`]`"); assert_eq!(TokenKind::EqualEqual.display_name(), "`==`"); assert_eq!(TokenKind::End.display_name(), "end of input"); }
-    #[test] fn structured_value_delimiters_are_not_literals() { assert!(!TokenKind::LeftBrace.is_literal()); assert!(!TokenKind::RightBrace.is_literal()); assert!(!TokenKind::LeftBracket.is_literal()); assert!(!TokenKind::RightBracket.is_literal()); assert!(!TokenKind::Colon.is_literal()); }
     #[test] fn displays_token_kind() { assert_eq!(TokenKind::Identifier.to_string(), "identifier"); assert_eq!(TokenKind::Where.to_string(), "`where`"); assert_eq!(TokenKind::GreaterEqual.to_string(), "`>=`"); }
     #[test] fn creates_token() { let token = Token::new(TokenKind::Identifier, Span::new(5, 10)); assert_eq!(token.kind(), TokenKind::Identifier); assert_eq!(token.span(), Span::new(5, 10)); assert!(token.is(TokenKind::Identifier)); assert!(!token.is(TokenKind::String)); assert!(!token.is_end()); }
-    #[test] fn creates_end_token() { let token = Token::end(10); assert_eq!(token.kind(), TokenKind::End); assert_eq!(token.span(), Span::at(10)); assert!(token.is_end()); assert!(!token.is_end_keyword()); }
-    #[test] fn creates_end_keyword_token() { let token = Token::new(TokenKind::EndKeyword, Span::new(2, 5)); assert_eq!(token.kind(), TokenKind::EndKeyword); assert!(!token.is_end()); assert!(token.is_end_keyword()); assert_eq!(token.lexeme("| end"), Some("end")); }
+    #[test] fn creates_end_token() { let token = Token::end(10); assert_eq!(token.kind(), TokenKind::End); assert_eq!(token.span(), Span::at(10)); assert!(token.is_end()); }
+    #[test] fn creates_end_keyword_token() { let token = Token::new(TokenKind::EndKeyword, Span::new(2, 5)); assert_eq!(token.kind(), TokenKind::EndKeyword); assert!(!token.is_end()); assert_eq!(token.lexeme("| end"), Some("end")); }
     #[test] fn retrieves_lexeme() { let source = "from users"; let token = Token::new(TokenKind::Identifier, Span::new(5, 10)); assert_eq!(token.lexeme(source), Some("users")); }
     #[test] fn retrieves_utf8_lexeme() { let source = "from employés"; let start = source.find("employés").unwrap(); let end = start + "employés".len(); let token = Token::new(TokenKind::Identifier, Span::new(start, end)); assert_eq!(token.lexeme(source), Some("employés")); }
     #[test] fn invalid_span_returns_no_lexeme() { let token = Token::new(TokenKind::Identifier, Span::new(0, 20)); assert_eq!(token.lexeme("users"), None); }

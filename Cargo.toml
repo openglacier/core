@@ -1,6 +1,6 @@
 [package]
 name = "openglacier-core"
-version = "2.0.5"
+version = "2.0.11"
 edition = "2021"
 description = "An event-first, schema-less document database engine and capability runtime"
 repository = "https://github.com/openglacier/core"
@@ -53,25 +53,28 @@ default = ["database", "auth", "cli", "search"]
 
 # Internal implementation features. These are not published OG capabilities.
 db-engine = []
-identity = ["dep:argon2", "dep:chacha20poly1305", "dep:ed25519-dalek", "dep:sha2"]
+identity = ["dep:argon2", "dep:chacha20poly1305", "dep:ed25519-dalek"]
 
 # Service capabilities. These control which operation families may be enabled at runtime.
 database = ["db-engine"]
 auth = ["db-engine", "identity"]
 files = ["db-engine"]
 events = ["db-engine"]
-data-import = []
-llm = ["dep:llama-cpp-2", "dep:encoding_rs", "dep:og-llama-common-chat"]
+data-import = ["native-import"]
+llm = ["dep:llama-cpp-2", "llama-cpp-2/common", "dep:encoding_rs", "dep:og-llama-common-chat"]
 agent = []
 # Search through all a Place holds (place.search, src/search/).
 search = ["db-engine"]
 # The text of PDF, spreadsheets and office documents in the search (src/search/extract.rs).
 search-documents = ["search", "dep:lopdf", "dep:calamine", "dep:zip"]
-# The native data worker (`ogd data-worker`, src/import/): reads CSV, text and Excel files for data.import without
-# Python. When compiled, it is the worker; OG_DATA_WORKER=python asks for the Python one instead.
-native-import = ["dep:calamine", "dep:encoding_rs", "dep:unicode-normalization", "dep:sha1"]
+# The data worker (`ogd data-worker`, src/import/): reads CSV, text and Excel files for data.import, which needs it.
+native-import = ["dep:calamine", "dep:zip", "dep:encoding_rs", "dep:unicode-normalization", "dep:sha1"]
 # SMTP/SMTPS submission through a remote server (mail.send), routed like any Place provider.
 mailsend = ["dep:rustls", "dep:webpki-roots"]
+# jemalloc as the allocator of the binaries, on Linux with glibc only (elsewhere the feature changes nothing): less
+# memory held under concurrent queries, less processor time at 8 threads and more (wip/OGCORE_PERF_R730.md). Its
+# options at run time: _RJEM_MALLOC_CONF, e.g. `background_thread:true,dirty_decay_ms:1000`.
+jemalloc = ["dep:tikv-jemallocator"]
 
 # Optional llama.cpp GPU backends. The runtime defaults to OGD_LLM_DEVICE=auto,
 # but a CUDA-capable binary still has to be built explicitly.
@@ -81,7 +84,7 @@ full-cuda = ["full", "cuda"]
 
 # Infrastructure capabilities.
 # The node channels to the Gateway: websockets of our own (src/daemon/websocket.rs), TLS by rustls.
-fabric = ["identity", "dep:sha2", "dep:sha1", "dep:rustls", "dep:webpki-roots"]
+fabric = ["identity", "dep:sha1", "dep:rustls", "dep:webpki-roots"]
 files-watch = ["files", "dep:notify"]
 cli = ["identity"]
 # The terminal workspace (src/cli/tui.rs), on the terminal layer of src/cli/term.rs (Unix).
@@ -111,14 +114,14 @@ serde = { version = "1", features = ["derive"] }
 rmp-serde = "1"
 zstd = { version = "0.14.3", default-features = false }
 lopdf = { version = "0.47", optional = true, default-features = false }
-calamine = { version = "0.38", optional = true, default-features = false }
+calamine = { version = "0.39", optional = true, default-features = false }
 zip = { version = "9.1", optional = true, default-features = false, features = ["deflate"] }
 serde_json = "1"
 ed25519-dalek = { version = "3", optional = true }
 argon2 = { version = "0.6", optional = true }
 chacha20poly1305 = { version = "0.11", optional = true }
 notify = { version = "8", optional = true }
-sha2 = { version = "0.11.1", optional = true }
+sha2 = "0.11.1"
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
 llama-cpp-2 = { version = "=0.1.156", optional = true }
@@ -134,7 +137,11 @@ og-llama-common-chat = {
 
 # mmap(2) of glacier segments, poll(2) for the node channel bridge (fabric), the terminal of ogcli (cli).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "event", "mm", "termios"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "mm", "termios"] }
+
+# The allocator of the `jemalloc` feature.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+tikv-jemallocator = { version = "0.7", optional = true }
 
 [dev-dependencies]
 proptest = "1"

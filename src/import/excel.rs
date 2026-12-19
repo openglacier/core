@@ -9,7 +9,8 @@
 //! - chart sheets are left out, hidden sheets come after the visible ones.
 use super::scalar::{column_names, header_row, Cell, Stamp, HEADER_FOLLOWING, HEADER_SCAN};
 use super::Table;
-use calamine::{Data, Dimensions, Reader, SheetType, SheetVisible, Sheets};
+use crate::zip_dates::Dated;
+use calamine::{Data, Dimensions, Ods, OdsError, Reader, SheetType, SheetVisible, Sheets, Xls, Xlsb, XlsbError, Xlsx};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -23,11 +24,15 @@ pub(crate) fn is_workbook(path: &Path) -> bool {
     File::open(path).and_then(|mut file| file.read_exact(&mut magic)).is_ok() && (magic == *b"PK\x03\x04" || magic == [0xD0, 0xCF, 0x11, 0xE0])
 }
 
-fn open(path: &Path) -> Result<Sheets<BufReader<File>>, String> {
+fn open(path: &Path) -> Result<Sheets<Dated<BufReader<File>>>, String> {
     let mut magic = [0u8; 4]; File::open(path).and_then(|mut file| file.read_exact(&mut magic)).map_err(|error| error.to_string())?;
-    if magic == [0xD0, 0xCF, 0x11, 0xE0] { return calamine::open_workbook(path).map(Sheets::Xls).map_err(|error| format!("cannot read the workbook: {error}")); }
-    calamine::open_workbook(path).map(Sheets::Xlsx).or_else(|_| calamine::open_workbook(path).map(Sheets::Xlsb)).or_else(|_| calamine::open_workbook(path).map(Sheets::Ods))
-        .map_err(|error| format!("cannot read the workbook: {error}"))
+    let refused = |error: &dyn std::fmt::Display| format!("cannot read the workbook: {error}");
+    let file = || -> Result<_, String> { File::open(path).and_then(|file| Dated::new(BufReader::new(file))).map_err(|error| error.to_string()) };
+    if magic == [0xD0, 0xCF, 0x11, 0xE0] { return Xls::new(file()?).map(Sheets::Xls).map_err(|error| refused(&error)); }
+    let xlsx = match Xlsx::new(file()?) { Ok(book) => return Ok(Sheets::Xlsx(book)), Err(error) => error };
+    // An xlsb or an ods lacks nothing of its format; else the reason told is that of the xlsx, not of the last format tried.
+    match Xlsb::new(file()?) { Ok(book) => return Ok(Sheets::Xlsb(book)), Err(XlsbError::FileNotFound(_)) => {} Err(error) => return Err(refused(&error)) }
+    match Ods::new(file()?) { Ok(book) => Ok(Sheets::Ods(book)), Err(OdsError::FileNotFound("mimetype")) => Err(refused(&xlsx)), Err(error) => Err(refused(&error)) }
 }
 
 fn cell(data: &Data) -> Cell {
@@ -207,5 +212,6 @@ mod tests {
     // Empty columns within one table, and a block without a header of its own below it, keep it one table.
     #[test] fn blocks_apart_are_tables_and_titles_are_not() { let sheet: &[&[&str]] = &[&["Rapport annuel"], &[], &["Client", "CA", "", "", "Mois", "Total"], &["A", "1", "", "", "2025-01", "4"], &["B", "2", "", "", "2025-02", "5"], &[], &[], &["Région", "Effectif"], &["Nord", "3"], &["Sud", "4"], &[], &["Source : interne"]]; assert_eq!(rects(sheet), [(0, 5, 0, 2), (2, 5, 4, 6), (7, 12, 0, 2)]); assert_eq!(rects(&[&["a", "", "", "b"], &["1", "", "", "2"], &["3", "", "", "4"], &[], &[], &["5", "", "", "6"]]), [(0, 6, 0, 4)]); assert_eq!(bands(&[true, false, true, false, false, true, true, false]), [(0, 3), (5, 7)]); }
     #[test] fn merged_cells_fill_the_header_and_group_headers_name_columns() { let sheet = grid(&[&["Client", "2025", "", "2026", ""], &["", "CA", "Marge", "CA", "Marge"], &["A", "1", "2", "3", "4"], &["", "5", "6", "7", "8"]]); let merges = [Dimensions::new((0, 0), (1, 0)), Dimensions::new((0, 1), (0, 2)), Dimensions::new((0, 3), (0, 4)), Dimensions::new((2, 0), (3, 0))]; let mut table = table(&sheet, Rect { top: 0, bottom: 4, left: 0, right: 5 }, &merges, false, "S".into(), false); assert_eq!((table.header, table.columns.clone()), (1, vec!["Client".to_owned(), "2025 / CA".into(), "2025 / Marge".into(), "2026 / CA".into(), "2026 / Marge".into()])); assert_eq!(table.rows.nth(1).unwrap().unwrap()[0], Cell::Text("A".into())); }
+    #[test] fn a_workbook_refused_tells_why_its_own_format_is() { let mut bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/import/workbook.xlsx")).unwrap(); let at = bytes.windows(4).position(|window| window == b"PK\x01\x02").unwrap(); let path = std::env::temp_dir().join(format!("og-import-refused-{}.xlsx", std::process::id())); for local in (0..at).filter(|index| bytes[*index..].starts_with(b"PK\x03\x04")).collect::<Vec<_>>() { bytes[local + 14] ^= 0xFF; } std::fs::write(&path, &bytes).unwrap(); let error = open(&path).map(|_| ()).unwrap_err(); std::fs::remove_file(&path).unwrap(); assert!(!error.contains("mimetype") && !error.contains("workbook.bin"), "{error}"); }
     #[test] fn excel_values_are_typed_as_openpyxl_gave_them() { assert_eq!([cell(&Data::Float(3.0)), cell(&Data::Float(2.5)), cell(&Data::Error(calamine::CellErrorType::NA)), cell(&Data::Empty)], [Cell::Int(3), Cell::Float(2.5), Cell::Missing, Cell::empty()]); let date = |value: f64| cell(&Data::DateTime(calamine::ExcelDateTime::new(value, calamine::ExcelDateTimeType::DateTime, false))); assert_eq!((date(45_658.5).normalized(), date(0.75).normalized(), date(60.0).normalized()), ("2025-01-01T12:00:00".into(), "18:00:00".into(), "1900-02-28T00:00:00".into())); }
 }

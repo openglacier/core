@@ -3,7 +3,7 @@
 
 use std::{
     error::Error,
-    fmt::{self, Display, Formatter},
+    fmt::{self, Formatter},
     fs::{self},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -73,29 +73,17 @@ struct EncryptedIdentityFile {
     ciphertext: String,
 }
 
+crate::helpers::described! {
 #[derive(Debug)]
 pub enum IdentityFileError {
-    Io(io::Error),
-    Json(serde_json::Error),
-    InvalidFormat(&'static str),
-    InvalidPassword,
-    WeakPassword,
-    Crypto,
-    RandomGenerationFailed
+    Io(error: io::Error) => "identity file I/O error: {error}",
+    Json(error: serde_json::Error) => "invalid identity file: {error}",
+    InvalidFormat(message: &'static str) => "invalid identity file: {message}",
+    InvalidPassword => "invalid identity password or corrupted file",
+    WeakPassword => "identity password must contain at least 12 bytes",
+    Crypto => "identity cryptography failed",
+    RandomGenerationFailed => "identity generation failed to generate random data",
 }
-
-impl Display for IdentityFileError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(f, "identity file I/O error: {error}"),
-            Self::Json(error) => write!(f, "invalid identity file: {error}"),
-            Self::InvalidFormat(message) => write!(f, "invalid identity file: {message}"),
-            Self::InvalidPassword => f.write_str("invalid identity password or corrupted file"),
-            Self::WeakPassword => f.write_str("identity password must contain at least 12 bytes"),
-            Self::Crypto => f.write_str("identity cryptography failed"),
-            Self::RandomGenerationFailed => f.write_str("identity generation failed to generate random data"),
-        }
-    }
 }
 
 impl Error for IdentityFileError {
@@ -174,13 +162,6 @@ pub fn stage( destination: &Path, credential: &IdentityCredential, password: &[u
 pub fn commit(staged: &Path, destination: &Path) -> Result<(), IdentityFileError> {
     fs::rename(staged, destination)?;
     Ok(())
-}
-
-pub fn copy_encrypted( source: &Path, destination: &Path, password: &[u8], ) -> Result<(), IdentityFileError> {
-    let bytes = fs::read(source)?;
-    // Export is password-gated: authenticate/decrypt the envelope before copying. the original ciphertext verbatim. The private key never leaves og-core.
-    decrypt_bytes(&bytes, password)?;
-    write_private(destination, &bytes)
 }
 
 pub fn encrypt_bytes( credential: &IdentityCredential, password: &[u8], ) -> Result<Vec<u8>, IdentityFileError> {
@@ -320,6 +301,5 @@ mod tests {
     use super::*;
 
     #[test] fn encrypted_identity_round_trips() { let identity = IdentityCredential::generate().unwrap(); let bytes = encrypt_bytes(&identity, b"correct horse battery staple").unwrap(); let decoded = decrypt_bytes(&bytes, b"correct horse battery staple").unwrap(); assert_eq!(decoded.identity_id, identity.identity_id); assert_eq!(decoded.device_id, identity.device_id); assert_eq!(decoded.public_key, identity.public_key); assert_eq!( decoded.sign_base64(b"challenge"), identity.sign_base64(b"challenge") ); }
-    #[test] fn encrypted_export_requires_correct_password() { let identity = IdentityCredential::generate().unwrap(); let unique = UuidV7Generator::new().next_id().to_string(); let source = std::env::temp_dir().join(format!("og-{unique}.ogid")); let destination = std::env::temp_dir().join(format!("og-{unique}-copy.ogid")); save(&source, &identity, b"correct horse battery staple").unwrap(); assert!(matches!( copy_encrypted(&source, &destination, b"wrong password"), Err(IdentityFileError::InvalidPassword) )); assert!(!destination.exists()); copy_encrypted(&source, &destination, b"correct horse battery staple").unwrap(); assert_eq!(fs::read(&source).unwrap(), fs::read(&destination).unwrap()); let _ = fs::remove_file(source); let _ = fs::remove_file(destination); }
     #[test] fn wrong_password_is_rejected() { let identity = IdentityCredential::generate().unwrap(); let bytes = encrypt_bytes(&identity, b"good password").unwrap(); assert!(matches!( decrypt_bytes(&bytes, b"bad password"), Err(IdentityFileError::InvalidPassword) )); }
 }

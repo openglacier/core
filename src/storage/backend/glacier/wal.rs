@@ -20,7 +20,7 @@ use std::{
 };
 
 use super::{
-    codec::{checksum, corrupt, decode_document, encode_document, put_bytes, put_u32, put_u64, put_u8, put_var, Reader},
+    codec::{checksum, corrupt, decode_document, encode_document, put_bytes, put_u32, put_u64, put_u8, put_var, decode_document_fields, document_holds, skip_document, Reader},
     segment::io_error,
 };
 use crate::{model::Document, storage::{CollectionId, DocumentId, DocumentVersion, StorageResult}};
@@ -127,7 +127,28 @@ pub(super) fn encode_record(generation: u64, entries: &[LogEntry]) -> StorageRes
 }
 
 /// Reads every complete record; returns them with the valid byte length.
-pub(super) fn replay(path: &Path) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u64)> {
+pub(super) fn replay(path: &Path) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u64)> { replay_only(path, None) }
+
+/// The records of an archived log holding entries of `collection`, with those entries only: the others are
+/// skipped without decoding their documents (a read of the past of one collection, [`super::history`]), and so are
+/// its puts whose document does not hold each top-level field of `scope` as that text (a Place read), which come
+/// with [`skipped`] in place of theirs: they keep the positions of their record.
+/// With `fields`, the documents kept hold only these top-level fields (the others read past undecoded).
+pub(super) fn replay_collection(path: &Path, collection: &CollectionId, scope: &[(String, String)], fields: Option<&[String]>) -> StorageResult<Vec<(u64, Vec<LogEntry>)>> {
+    Ok(replay_only(path, Some(Only { collection, scope, fields }))?.0.into_iter().filter(|(_, entries)| !entries.is_empty()).collect())
+}
+
+/// What a replay of one collection keeps: see [`replay_collection`].
+#[derive(Clone, Copy)]
+struct Only<'a> { collection: &'a CollectionId, scope: &'a [(String, String)], fields: Option<&'a [String]> }
+
+/// The document a scoped replay gives a put of another Place: one shared empty document, told by its address.
+pub(super) fn skipped() -> Arc<Document> {
+    static SKIPPED: std::sync::OnceLock<Arc<Document>> = std::sync::OnceLock::new();
+    Arc::clone(SKIPPED.get_or_init(|| Arc::new(Document::new())))
+}
+
+fn replay_only(path: &Path, only: Option<Only<'_>>) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u64)> {
     let mut bytes = Vec::new();
     match File::open(path) {
         Ok(mut file) => { file.read_to_end(&mut bytes).map_err(io_error("read wal", path))?; }
@@ -144,7 +165,7 @@ pub(super) fn replay(path: &Path) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u
         if checksum(payload) != expected {
             break;
         }
-        let Ok(record) = decode_record(payload) else { break };
+        let Ok(record) = decode_record(payload, only) else { break };
         records.push(record);
         at += HEADER_BYTES + len;
     }
@@ -184,25 +205,55 @@ fn later_record(bytes: &[u8], from: usize, after: u64) -> Option<(usize, u64)> {
             continue;
         }
         let expected = u64::from_le_bytes(bytes[at + 4..at + HEADER_BYTES].try_into().ok()?);
-        if checksum(payload) == expected && decode_record(payload).is_ok() {
+        if checksum(payload) == expected && decode_record(payload, None).is_ok() {
             return Some((at, generation));
         }
     }
     None
 }
 
-fn decode_record(payload: &[u8]) -> StorageResult<(u64, Vec<LogEntry>)> {
+/// One record; with `only`, the entries of that collection alone (and its puts within the scope), the others read
+/// past undecoded.
+fn decode_record(payload: &[u8], only: Option<Only<'_>>) -> StorageResult<(u64, Vec<LogEntry>)> {
     let mut reader = Reader::new(payload);
     let generation = reader.u64()?;
     let count = reader.len()?;
-    let mut entries = Vec::with_capacity(count.min(payload.len()));
+    let mut entries = Vec::with_capacity(if only.is_some() { 0 } else { count.min(payload.len()) });
     for _ in 0..count {
         let op = reader.u8()?;
-        let collection = CollectionId::parse(reader.str()?).map_err(|_| corrupt("wal collection"))?;
+        let name = reader.bytes()?;
+        if let Some(Only { collection, scope, .. }) = only {
+            let other = collection.as_str().as_bytes() != name;
+            if other || (op == OP_PUT && !scope.is_empty()) {
+                let mut at = reader;
+                at.take(16)?;
+                at.var()?;
+                if other || !document_holds(at, scope)? {
+                    let mut entry = Reader::new(&[]);
+                    std::mem::swap(&mut entry, &mut reader);
+                    let id = DocumentId::from_bytes(entry.take(16)?.try_into().map_err(|_| corrupt("wal id"))?);
+                    let version = DocumentVersion::new(entry.var()?);
+                    reader = entry;
+                    match op {
+                        OP_PUT => skip_document(&mut reader)?,
+                        OP_DELETE => {}
+                        _ => return Err(corrupt("wal op")),
+                    }
+                    if !other {
+                        entries.push(LogEntry::Put { collection: (*collection).clone(), id, version, document: skipped() });
+                    }
+                    continue;
+                }
+            }
+        }
+        let collection = CollectionId::parse(std::str::from_utf8(name).map_err(|_| corrupt("wal collection"))?).map_err(|_| corrupt("wal collection"))?;
         let id = DocumentId::from_bytes(reader.take(16)?.try_into().map_err(|_| corrupt("wal id"))?);
         let version = DocumentVersion::new(reader.var()?);
         entries.push(match op {
-            OP_PUT => LogEntry::Put { collection, id, version, document: Arc::new(decode_document(&mut reader)?) },
+            OP_PUT => LogEntry::Put { collection, id, version, document: Arc::new(match only.and_then(|only| only.fields) {
+                Some(fields) => decode_document_fields(&mut reader, fields)?,
+                None => decode_document(&mut reader)?,
+            }) },
             OP_DELETE => LogEntry::Delete { collection, id },
             _ => return Err(corrupt("wal op")),
         });
@@ -219,4 +270,16 @@ mod tests {
     use crate::Value;
 
     #[test] fn wal_replays_complete_records_and_cuts_a_torn_tail() { let dir = std::env::temp_dir().join(format!("og-g6-wal-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap(); let path = wal_path(&dir, 1); let collection = CollectionId::parse("users").unwrap(); let mut document = Document::new(); document.insert("name", Value::string("Ada")); let mut wal = Wal::open(&path, 0).unwrap(); wal.append(1, &[LogEntry::Put { collection: collection.clone(), id: DocumentId::synthetic(1, 1), version: DocumentVersion::INITIAL, document: Arc::new(document) }]).unwrap(); wal.append(2, &[LogEntry::Delete { collection, id: DocumentId::synthetic(1, 1) }]).unwrap(); let full = wal.bytes(); drop(wal); let mut file = OpenOptions::new().append(true).open(&path).unwrap(); file.write_all(&[9, 0, 0, 0, 1, 2]).unwrap(); drop(file); let (records, valid) = replay(&path).unwrap(); assert_eq!(valid, full); assert_eq!(records.iter().map(|record| record.0).collect::<Vec<_>>(), vec![1, 2]); assert!(matches!(&records[0].1[0], LogEntry::Put { document, .. } if document.get("name") == Some(&Value::string("Ada")))); std::fs::remove_dir_all(&dir).unwrap(); }
+}
+
+#[cfg(test)]
+mod filtered_tests {
+    use super::*;
+    use crate::Value;
+
+    /// The entries of one collection, the others read past undecoded: nested objects, arrays, numbers, floats, deletes.
+    #[test] fn a_collection_replay_keeps_its_entries_and_steps_over_the_others() { let dir = std::env::temp_dir().join(format!("og-g6-wal-only-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap(); let path = wal_path(&dir, 1); let (users, other) = (CollectionId::parse("users").unwrap(), CollectionId::parse("users_archive").unwrap()); let mut nested = Document::new(); nested.insert("deep", Value::array([Value::object(Document::from_fields([("f", Value::float(1.5).unwrap())])), Value::signed(-4), Value::string("x"), Value::Null])); nested.insert("at", Value::Timestamp(7)); let put = |collection: &CollectionId, n: u64, document: Document| LogEntry::Put { collection: collection.clone(), id: DocumentId::synthetic(1, n), version: DocumentVersion::INITIAL, document: Arc::new(document) }; let mut wal = Wal::open(&path, 0).unwrap(); wal.append(1, &[put(&other, 1, nested.clone()), put(&users, 2, Document::from_fields([("name", Value::string("Ada"))])), LogEntry::Delete { collection: other.clone(), id: DocumentId::synthetic(1, 1) }]).unwrap(); wal.append(2, &[put(&other, 3, nested.clone())]).unwrap(); wal.append(3, &[LogEntry::Delete { collection: users.clone(), id: DocumentId::synthetic(1, 2) }, put(&other, 4, nested)]).unwrap(); drop(wal); let only = replay_collection(&path, &users, &[], None).unwrap(); assert_eq!(only.iter().map(|(generation, entries)| (*generation, entries.len())).collect::<Vec<_>>(), [(1, 1), (3, 1)], "generation 2 holds none of users"); assert!(matches!(&only[0].1[0], LogEntry::Put { document, .. } if document.get("name") == Some(&Value::string("Ada")))); assert!(matches!(&only[1].1[0], LogEntry::Delete { .. })); let all = replay(&path).unwrap().0; assert_eq!(replay_collection(&path, &other, &[], None).unwrap().iter().map(|(_, entries)| entries.len()).sum::<usize>(), all.iter().flat_map(|(_, entries)| entries).filter(|entry| matches!(entry, LogEntry::Put { collection, .. } | LogEntry::Delete { collection, .. } if *collection == other)).count()); std::fs::remove_dir_all(&dir).unwrap(); }
+
+    /// Within a scope, the puts of other Places are read past (a Place read), deletes kept.
+    #[test] fn a_scoped_replay_keeps_the_puts_of_its_place() { let dir = std::env::temp_dir().join(format!("og-g6-wal-scope-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap(); let path = wal_path(&dir, 1); let users = CollectionId::parse("users").unwrap(); let put = |n: u64, document: Document| LogEntry::Put { collection: users.clone(), id: DocumentId::synthetic(1, n), version: DocumentVersion::INITIAL, document: Arc::new(document) }; let at = |place: Value| Document::from_fields([("deep", Value::array([Value::Null, Value::signed(-1)])), ("_place", place), ("name", Value::string("x"))]); let mut wal = Wal::open(&path, 0).unwrap(); wal.append(1, &[put(1, at(Value::string("p1"))), put(2, at(Value::string("p2"))), put(3, at(Value::signed(1))), put(4, Document::from_fields([("name", Value::string("none"))])), LogEntry::Delete { collection: users.clone(), id: DocumentId::synthetic(1, 2) }]).unwrap(); drop(wal); let scope = [("_place".to_owned(), "p1".to_owned())]; let kept = replay_collection(&path, &users, &scope, None).unwrap(); assert_eq!(kept[0].1.len(), 5, "every entry keeps its position"); let skipped = skipped(); let read = kept[0].1.iter().filter(|entry| !matches!(entry, LogEntry::Put { document, .. } if Arc::ptr_eq(document, &skipped))).collect::<Vec<_>>(); assert_eq!(read.len(), 2); assert!(matches!(read[0], LogEntry::Put { id, document, .. } if *id == DocumentId::synthetic(1, 1) && document.get("name").is_some())); assert!(matches!(read[1], LogEntry::Delete { .. })); assert!(matches!(&kept[0].1[1], LogEntry::Put { id, .. } if *id == DocumentId::synthetic(1, 2))); assert_eq!(replay_collection(&path, &users, &[], None).unwrap()[0].1.len(), 5); std::fs::remove_dir_all(&dir).unwrap(); }
 }

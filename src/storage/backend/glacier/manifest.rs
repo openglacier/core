@@ -14,7 +14,8 @@ use super::{
 use crate::{model::FieldName, storage::{CollectionId, StorageError, StorageResult}};
 
 const MAGIC: [u8; 8] = *b"OG6MANI1";
-const VERSION: u8 = 1;
+/// 2: eight facts per field, with dates and timestamps.
+const VERSION: u8 = 2;
 pub(super) const MANIFEST: &str = "MANIFEST";
 const MANIFEST_TMP: &str = "MANIFEST.tmp";
 
@@ -33,6 +34,12 @@ impl DeadRows {
     #[must_use]
     pub(super) fn contains(&self, row: u64) -> bool {
         self.words.get((row / 64) as usize).is_some_and(|word| word & (1 << (row % 64)) != 0)
+    }
+
+    /// Whether some row of `rows` rows from `first` is dead.
+    #[must_use]
+    pub(super) fn any_in(&self, first: u64, rows: u64) -> bool {
+        self.count > 0 && (first..first + rows).any(|row| self.contains(row))
     }
 
     /// Marks a row; returns `false` when it was already dead.
@@ -173,7 +180,7 @@ impl Manifest {
                 "Glacier manifest version {version} was written by a newer ogd (this one reads up to {VERSION}): upgrade ogd or restore a backup"
             )));
         }
-        if version != VERSION {
+        if version == 0 {
             return Err(corrupt("manifest version"));
         }
         let generation = reader.u64()?;
@@ -214,7 +221,7 @@ impl Manifest {
             for _ in 0..field_count {
                 let field = FieldName::from(reader.str()?);
                 let mut counts = [0u64; FACTS];
-                for count in &mut counts {
+                for count in &mut counts[..if version >= 2 { FACTS } else { 6 }] {
                     *count = reader.var()?;
                 }
                 facts.insert(field, counts);
@@ -256,30 +263,7 @@ pub(super) fn sync_dir(dir: &Path) -> StorageResult<()> {
 mod tests {
     use super::*;
 
-    #[test] fn manifest_round_trips() { let dir = std::env::temp_dir().join(format!("og-g6-manifest-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap(); let mut dead = DeadRows::with_rows(1000); assert!(dead.insert(3)); assert!(!dead.insert(3)); assert!(dead.insert(999)); let mut facts = BTreeMap::new(); facts.insert(FieldName::from("a"), [1, 2, 3, 4, 5, 6]); let manifest = Manifest { generation: 7, next_file: 9, wal_sequence: 4, collections: vec![ManifestCollection { name: CollectionId::parse("ana").unwrap(), segments: vec![ManifestSegment { number: 1, dead: Some(Arc::new(dead.clone())) }, ManifestSegment { number: 2, dead: None }], facts }] }; manifest.store(&dir).unwrap(); let loaded = Manifest::load(&dir).unwrap().unwrap(); assert_eq!((loaded.generation, loaded.next_file, loaded.wal_sequence), (7, 9, 4)); assert_eq!(loaded.collections[0].segments[0].dead.as_deref(), Some(&dead)); assert!(loaded.collections[0].segments[1].dead.is_none()); assert_eq!(loaded.collections[0].facts[&FieldName::from("a")], [1, 2, 3, 4, 5, 6]); std::fs::remove_dir_all(&dir).unwrap(); }
+    #[test] fn manifest_round_trips() { let dir = std::env::temp_dir().join(format!("og-g6-manifest-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap(); let mut dead = DeadRows::with_rows(1000); assert!(dead.insert(3)); assert!(!dead.insert(3)); assert!(dead.insert(999)); let mut facts = BTreeMap::new(); facts.insert(FieldName::from("a"), [1, 2, 3, 4, 5, 6, 7, 8]); let manifest = Manifest { generation: 7, next_file: 9, wal_sequence: 4, collections: vec![ManifestCollection { name: CollectionId::parse("ana").unwrap(), segments: vec![ManifestSegment { number: 1, dead: Some(Arc::new(dead.clone())) }, ManifestSegment { number: 2, dead: None }], facts }] }; manifest.store(&dir).unwrap(); let loaded = Manifest::load(&dir).unwrap().unwrap(); assert_eq!((loaded.generation, loaded.next_file, loaded.wal_sequence), (7, 9, 4)); assert_eq!(loaded.collections[0].segments[0].dead.as_deref(), Some(&dead)); assert!(loaded.collections[0].segments[1].dead.is_none()); assert_eq!(loaded.collections[0].facts[&FieldName::from("a")], [1, 2, 3, 4, 5, 6, 7, 8]); std::fs::remove_dir_all(&dir).unwrap(); }
 
-    #[test] fn another_or_a_newer_format_is_said_as_such_not_as_damage() {
-        let encoded = Manifest { generation: 1, next_file: 1, wal_sequence: 1, collections: Vec::new() }.encode();
-        let message = |bytes: &[u8]| { let Err(error) = Manifest::decode(bytes) else { panic!("refused") }; error.to_string() };
-        let mut other = encoded.clone();
-        other[2] = b'7';
-        assert!(message(&other).contains("format 7: this ogd reads format 6 only"), "{}", message(&other));
-        let mut newer = encoded.clone();
-        newer[16] = VERSION + 1;
-        let sum = checksum(&newer[16..]);
-        newer[8..16].copy_from_slice(&sum.to_le_bytes());
-        assert!(message(&newer).contains("written by a newer ogd"), "{}", message(&newer));
-        let mut damaged = encoded;
-        damaged[0] = b'X';
-        assert!(message(&damaged).contains("corrupt data: manifest magic"));
-        let dir = std::env::temp_dir().join(format!("og-g6-format5-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = dir.join("data.og");
-        std::fs::write(&store, b"OGGLACR\0rest of a format 5 store").unwrap();
-        let Err(refused) = super::super::GlacierBackend::open(&store) else { panic!("refused") };
-        let refused = refused.to_string();
-        assert!(refused.contains("Glacier store of format 5 (ogd 1.x)"), "{refused}");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+    #[test] fn another_or_a_newer_format_is_said_as_such_not_as_damage() { let encoded = Manifest { generation: 1, next_file: 1, wal_sequence: 1, collections: Vec::new() }.encode(); let message = |bytes: &[u8]| { let Err(error) = Manifest::decode(bytes) else { panic!("refused") }; error.to_string() }; let mut other = encoded.clone(); other[2] = b'7'; assert!(message(&other).contains("format 7: this ogd reads format 6 only"), "{}", message(&other)); let mut newer = encoded.clone(); newer[16] = VERSION + 1; let sum = checksum(&newer[16..]); newer[8..16].copy_from_slice(&sum.to_le_bytes()); assert!(message(&newer).contains("written by a newer ogd"), "{}", message(&newer)); let mut damaged = encoded; damaged[0] = b'X'; assert!(message(&damaged).contains("corrupt data: manifest magic")); let dir = std::env::temp_dir().join(format!("og-g6-format5-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(&dir).unwrap(); let store = dir.join("data.og"); std::fs::write(&store, b"OGGLACR\0rest of a format 5 store").unwrap(); let Err(refused) = super::super::GlacierBackend::open(&store) else { panic!("refused") }; let refused = refused.to_string(); assert!(refused.contains("Glacier store of format 5 (ogd 1.x)"), "{refused}"); std::fs::remove_dir_all(&dir).unwrap(); }
 }

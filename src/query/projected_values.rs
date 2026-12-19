@@ -26,8 +26,8 @@ pub enum AccessVector {
 /// Fields are deduplicated while preserving first-use order.
 #[derive(Clone, Debug)]
 pub struct ProjectedValueLayout {
-    expression_fields: Arc<[ExpressionFieldPath]>,
-    storage_fields: Arc<[FieldPath]>,
+    pub(crate) expression_fields: Arc<[ExpressionFieldPath]>,
+    pub(crate) storage_fields: Arc<[FieldPath]>,
 }
 
 impl ProjectedValueLayout {
@@ -54,18 +54,6 @@ impl ProjectedValueLayout {
             expression_fields: Arc::from(expression_fields),
             storage_fields: Arc::from(storage_fields),
         })
-    }
-
-    /// Query-level fields in slot order.
-    #[must_use]
-    pub fn fields(&self) -> &[ExpressionFieldPath] {
-        &self.expression_fields
-    }
-
-    /// Storage-level fields in the same slot order.
-    #[must_use]
-    pub fn storage_fields(&self) -> &[FieldPath] {
-        &self.storage_fields
     }
 
     /// Returns the slot occupied by one query field.
@@ -111,11 +99,10 @@ enum ProjectedValueStage {
 /// fallback.
 #[derive(Clone, Debug)]
 pub struct ProjectedValuePipeline {
-    layout: ProjectedValueLayout,
+    pub(crate) layout: ProjectedValueLayout,
     stages: Arc<[ProjectedValueStage]>,
-    gate_field_count: usize,
-    hydration_projection: Option<Arc<[ExpressionFieldPath]>>,
-    projection_reuse: ProjectionReuse,
+    pub(crate) gate_field_count: usize,
+    pub(crate) projection_reuse: ProjectionReuse,
 }
 
 impl ProjectedValuePipeline {
@@ -188,7 +175,6 @@ impl ProjectedValuePipeline {
         let layout = ProjectedValueLayout::new(source_fields)?;
 
         let mut stages = Vec::with_capacity(operators.len());
-        let mut hydration_projection = None;
         for operator in operators {
             match operator {
                 PhysicalOperator::Filter { predicate } => {
@@ -196,12 +182,7 @@ impl ProjectedValuePipeline {
                         predicate, &layout,
                     )?));
                 }
-                PhysicalOperator::Select { fields } => {
-                    // Projection constrains visibility during compilation while the
-                    // source scan still requests only fields needed downstream. Keep
-                    // the user-visible projection so late hydration can reproduce the
-                    // normal Document pipeline exactly.
-                    hydration_projection = Some(Arc::clone(fields));
+                PhysicalOperator::Select { .. } => {
                     stages.push(ProjectedValueStage::Select);
                 }
                 _ => unreachable!("projected-value compatibility was checked above"),
@@ -212,35 +193,8 @@ impl ProjectedValuePipeline {
             layout,
             stages: Arc::from(stages),
             gate_field_count,
-            hydration_projection,
             projection_reuse,
         }))
-    }
-
-    /// Shared slot layout requested from storage.
-    #[must_use]
-    pub const fn layout(&self) -> &ProjectedValueLayout {
-        &self.layout
-    }
-
-    /// Number of leading slots required to decide whether a row continues.
-    #[must_use]
-    pub const fn gate_field_count(&self) -> usize {
-        self.gate_field_count
-    }
-
-    /// Whether every source-facing stage declares immutable source
-    /// projections reusable across executions.
-    #[must_use]
-    pub const fn projection_reuse(&self) -> ProjectionReuse {
-        self.projection_reuse
-    }
-
-    /// Projection that must be re-applied after late hydration, when a projected
-    /// `select` appeared before the blocking consumer.
-    #[must_use]
-    pub fn hydration_projection(&self) -> Option<&[ExpressionFieldPath]> {
-        self.hydration_projection.as_deref()
     }
 
     /// Applies every compatible stage to one projected row.
@@ -259,14 +213,13 @@ impl ProjectedValuePipeline {
         let mut evaluate = evaluate;
         for stage in self.stages.iter() {
             if let ProjectedValueStage::Filter(predicate) = stage {
-                if !evaluate(predicate.expression(), &row)? {
+                if !evaluate(&predicate.expression, &row)? {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
     }
-
 }
 
 /// One predicate compiled against a [`ProjectedValueLayout`].
@@ -297,13 +250,6 @@ impl ProjectedPredicate {
         }
         Ok(Self { expression: expression.clone() })
     }
-
-    /// Original expression evaluated by the normal query runtime.
-    #[must_use]
-    pub const fn expression(&self) -> &Expression {
-        &self.expression
-    }
-
 }
 
 fn collect_expression_fields(expression: &Expression, fields: &mut Vec<ExpressionFieldPath>) {
@@ -323,24 +269,12 @@ impl<'a> ProjectedValueRow<'a> {
         layout: &'a ProjectedValueLayout,
         values: &'a [Option<crate::Value>],
     ) -> ExecutionResult<Self> {
-        if values.len() != layout.fields().len() {
+        if values.len() != layout.expression_fields.len() {
             return Err(ExecutionError::evaluation(
                 "projected-value row does not match its field layout",
             ));
         }
         Ok(Self { layout, values })
-    }
-
-    /// Raw values in stable slot order.
-    #[must_use]
-    pub const fn values(&self) -> &'a [Option<crate::Value>] {
-        self.values
-    }
-
-    /// Reads one slot directly.
-    #[must_use]
-    pub fn slot(&self, index: usize) -> Option<&'a crate::Value> {
-        self.values.get(index).and_then(Option::as_ref)
     }
 
     /// Reads one field without materializing a document.
@@ -436,7 +370,7 @@ enum SlotStage {
 /// read, and top-level fields they write, one row in and one row out.
 #[derive(Clone, Debug)]
 pub struct SlotProgram {
-    fields: Arc<[ExpressionFieldPath]>,
+    pub(crate) fields: Arc<[ExpressionFieldPath]>,
     stages: Arc<[SlotStage]>,
 }
 
@@ -469,7 +403,7 @@ impl SlotProgram {
             match operator {
                 PhysicalOperator::Filter { predicate } => stages.push(SlotStage::Filter(predicate.clone())),
                 PhysicalOperator::Custom { writes: false, compiled: Some(stage), .. } if stage.runs_on_slots() || (expanding && stage.expands_on_slots()) => {
-                    for field in stage.writes().iter() {
+                    for field in stage.writes.iter() {
                         if field.first() == "_id" {
                             return None;
                         }
@@ -483,12 +417,6 @@ impl SlotProgram {
             }
         }
         Some(Self { fields: Arc::from(fields), stages: Arc::from(stages) })
-    }
-
-    /// Fields held by the slots of a row, in slot order.
-    #[must_use]
-    pub fn fields(&self) -> &[ExpressionFieldPath] {
-        &self.fields
     }
 
     /// Slot count of a row: the source fields first, then written fields.
@@ -622,7 +550,7 @@ pub fn document_of_fields(fields: &[ExpressionFieldPath], values: &[Option<Value
     }
     for (field, value) in fields.iter().zip(values) {
         if let Some(value) = value.as_ref().filter(|_| field.len() > 1 && !fields.iter().any(|top| top.len() == 1 && top.first() == field.first())) {
-            super::runtime_materializer::insert_path(&mut document, field.segments(), value.clone());
+            super::runtime_materializer::insert_path(&mut document, &field.segments, value.clone());
         }
     }
     document
@@ -632,12 +560,12 @@ pub fn document_of_fields(fields: &[ExpressionFieldPath], values: &[Option<Value
 mod tests {
     use super::*;
 
-    #[test] fn layout_deduplicates_fields_and_resolves_slots() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let layout = ProjectedValueLayout::new([period.clone(), revenue.clone(), period.clone()]).unwrap(); assert_eq!(layout.fields(), &[period.clone(), revenue.clone()]); assert_eq!(layout.slot(&period), Some(0)); assert_eq!(layout.slot(&revenue), Some(1)); }
+    #[test] fn layout_deduplicates_fields_and_resolves_slots() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let layout = ProjectedValueLayout::new([period.clone(), revenue.clone(), period.clone()]).unwrap(); assert_eq!(&layout.expression_fields[..], &[period.clone(), revenue.clone()]); assert_eq!(layout.slot(&period), Some(0)); assert_eq!(layout.slot(&revenue), Some(1)); }
     #[test] fn projected_row_reads_values_by_field() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let layout = ProjectedValueLayout::new([period.clone()]).unwrap(); let values = [Some(crate::Value::string("12-2025"))]; let row = ProjectedValueRow::new(&layout, &values).unwrap(); assert_eq!(row.get(&period), Some(&crate::Value::string("12-2025"))); }
-    #[test] fn projected_pipeline_unions_filter_and_downstream_fields() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let predicate = crate::query::parse_expression(r#"tPeriode == "12-2025""#).unwrap(); let operators = [PhysicalOperator::Filter { predicate }]; let pipeline = ProjectedValuePipeline::compile(&operators, [revenue.clone()]) .unwrap() .unwrap(); assert_eq!(pipeline.layout().slot(&period), Some(0)); assert_eq!(pipeline.layout().slot(&revenue), Some(1)); assert_eq!(pipeline.projection_reuse(), ProjectionReuse::Reusable); }
-    #[test] fn projected_pipeline_accepts_select_as_slot_visibility_boundary() { let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let operators = [PhysicalOperator::Select { fields: Arc::from([revenue.clone()]), }]; let pipeline = ProjectedValuePipeline::compile(&operators, [revenue.clone()]) .unwrap() .unwrap(); assert_eq!(pipeline.layout().slot(&revenue), Some(0)); }
-    #[test] fn projected_pipeline_composes_filter_before_select() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let predicate = crate::query::parse_expression(r#"tPeriode == "12-2025""#).unwrap(); let operators = [ PhysicalOperator::Filter { predicate }, PhysicalOperator::Select { fields: Arc::from([revenue.clone()]), }, ]; let pipeline = ProjectedValuePipeline::compile(&operators, [revenue.clone()]) .unwrap() .unwrap(); assert!(pipeline.layout().slot(&period).is_some()); assert!(pipeline.layout().slot(&revenue).is_some()); }
-    #[test] fn projected_pipeline_select_does_not_force_unused_fields() { let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let operators = [PhysicalOperator::Select { fields: Arc::from([revenue]), }]; let pipeline = ProjectedValuePipeline::compile(&operators, std::iter::empty::<ExpressionFieldPath>()) .unwrap() .unwrap(); assert!(pipeline.layout().fields().is_empty()); assert_eq!(pipeline.gate_field_count(), 0); }
+    #[test] fn projected_pipeline_unions_filter_and_downstream_fields() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let predicate = crate::query::parse_expression(r#"tPeriode == "12-2025""#).unwrap(); let operators = [PhysicalOperator::Filter { predicate }]; let pipeline = ProjectedValuePipeline::compile(&operators, [revenue.clone()]) .unwrap() .unwrap(); assert_eq!(pipeline.layout.slot(&period), Some(0)); assert_eq!(pipeline.layout.slot(&revenue), Some(1)); assert_eq!(pipeline.projection_reuse, ProjectionReuse::Reusable); }
+    #[test] fn projected_pipeline_accepts_select_as_slot_visibility_boundary() { let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let operators = [PhysicalOperator::Select { fields: Arc::from([revenue.clone()]), }]; let pipeline = ProjectedValuePipeline::compile(&operators, [revenue.clone()]) .unwrap() .unwrap(); assert_eq!(pipeline.layout.slot(&revenue), Some(0)); }
+    #[test] fn projected_pipeline_composes_filter_before_select() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let predicate = crate::query::parse_expression(r#"tPeriode == "12-2025""#).unwrap(); let operators = [ PhysicalOperator::Filter { predicate }, PhysicalOperator::Select { fields: Arc::from([revenue.clone()]), }, ]; let pipeline = ProjectedValuePipeline::compile(&operators, [revenue.clone()]) .unwrap() .unwrap(); assert!(pipeline.layout.slot(&period).is_some()); assert!(pipeline.layout.slot(&revenue).is_some()); }
+    #[test] fn projected_pipeline_select_does_not_force_unused_fields() { let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let operators = [PhysicalOperator::Select { fields: Arc::from([revenue]), }]; let pipeline = ProjectedValuePipeline::compile(&operators, std::iter::empty::<ExpressionFieldPath>()) .unwrap() .unwrap(); assert!(pipeline.layout.expression_fields.is_empty()); assert_eq!(pipeline.gate_field_count, 0); }
     #[test] fn projected_pipeline_rejects_downstream_field_removed_by_select() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let operators = [PhysicalOperator::Select { fields: Arc::from([period]), }]; assert!(ProjectedValuePipeline::compile(&operators, [revenue]) .unwrap() .is_none()); }
     #[test] fn predicate_compiles_against_projected_layout() { let period = ExpressionFieldPath::new(["tPeriode"]).unwrap(); let revenue = ExpressionFieldPath::new(["CAFacture"]).unwrap(); let layout = ProjectedValueLayout::new([period.clone(), revenue.clone()]).unwrap(); let values = [ Some(crate::Value::string("12-2025")), Some(crate::Value::float(12.5).unwrap()), ]; let row = ProjectedValueRow::new(&layout, &values).unwrap(); assert_eq!( row.resolve_field(&period), SemanticValue::Present(crate::Value::string("12-2025")) ); }
 }

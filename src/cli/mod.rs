@@ -15,10 +15,10 @@ use std::{
 use crate::{
     access::identity_file::{self, IdentityCredential},
     helpers::decode_base64,
-    operation::{ operation_by_name, OperationRequest, TransportKind, AUTH_BEGIN, AUTH_COMPLETE, AUTH_ENROLL_BEGIN, AUTH_ENROLL_COMPLETE, QUERY_EXECUTE, },
+    operation::{ operation_by_name, TransportKind, AUTH_BEGIN, AUTH_COMPLETE, AUTH_ENROLL_BEGIN, AUTH_ENROLL_COMPLETE, COLLECTION_LOAD, QUERY_EXECUTE, },
     protocol::{
-        decode_stream_response, encode_message, ensure_payload_size, MessageKind, RequestId,
-        StreamResponse, LENGTH_PREFIX_BYTES, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
+        decode_stream_response, ensure_payload_size, MessageKind, RequestId,
+        StreamResponse, LENGTH_PREFIX_BYTES, MAX_RESPONSE_BYTES,
     },
 };
 use serde_json::{json, Map, Value};
@@ -187,11 +187,7 @@ fn execute_background_line( config: &Config, line: &str, mut emit: impl FnMut(St
 fn execute_line(config: &Config, client: &mut Client, line: &str, collect: bool, emit: &mut Emit<'_>) -> Result<ExitCode> {
     if let Some(arguments) = line.strip_prefix("import").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
         let arguments = import::parse_args(arguments)?;
-        let summary = import::run(
-            &arguments,
-            |query| client.query_rows(query, &Map::new(), |_| Ok(()))?.map_err(|message| io::Error::other(message).into()),
-            |progress| emit(progress, true),
-        )?;
+        let summary = import::run(&arguments, client, |progress| emit(progress, true))?;
         emit(render_json(&summary, if config.output == Output::Pretty { Output::Pretty } else { Output::Compact })?, false)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -294,13 +290,14 @@ impl Client {
     }
 
     fn send(&mut self, op: &str, data: Value) -> Result<u64> {
+        self.send_data(op, &data)
+    }
+
+    /// Sends `op` with `data` encoded as it is (no JSON value in between).
+    fn send_data(&mut self, op: &str, data: &dyn import::erased::Data) -> Result<u64> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        let message = encode_message(
-            &OperationRequest::new(id, op, data),
-            MessageKind::Request,
-            MAX_REQUEST_BYTES,
-        )?;
+        let message = data.encode(id, op)?;
         self.stream.get_mut().write_all(&message)?;
         Ok(id)
     }
@@ -323,7 +320,17 @@ impl Client {
     }
 
     fn operation(&mut self, op: &str, data: Value) -> Result<Value> {
-        let expected = self.send(op, data)?;
+        self.operation_data(op, &data)
+    }
+
+    /// [`Self::operation`] with `data` encoded as it is.
+    fn operation_data(&mut self, op: &str, data: &dyn import::erased::Data) -> Result<Value> {
+        let expected = self.send_data(op, data)?;
+        self.reply(expected)
+    }
+
+    /// The data of the reply to request `expected`, or its error.
+    fn reply(&mut self, expected: u64) -> Result<Value> {
         let mut message = Vec::new();
         self.receive(&mut message)?;
         let response: Value = rmp_serde::from_slice(&message)?;
@@ -431,6 +438,11 @@ impl Client {
         )?;
         Ok(())
     }
+}
+
+impl import::Channel for Client {
+    fn send(&mut self, batch: &dyn import::erased::Data) -> Result<u64> { self.send_data(COLLECTION_LOAD, batch) }
+    fn receive(&mut self, id: u64) -> Result<Value> { self.reply(id) }
 }
 
 fn check_id(expected: u64, id: Option<&Value>) -> Result<()> {
@@ -700,11 +712,12 @@ fn print_repl_help() {
     println!(
         "REPL:\n\
     .OPERATION [JSON]  Execute an ogd operation\n\
-    import FILE [COLLECTION] [--sep C] [--text]\n\
-                       Load a CSV/TSV file (header = field names; the collection\n\
-                       defaults to the file name). Cells are typed: integers, floats,\n\
-                       true/false, empty = null, text; --text keeps every cell as text.\n\
-                       Each request of about 7 MiB is committed on its own.\n\
+    import FILE [COLLECTION] [--sep C] [--text] [--escaped] [--names a,b,…|@FILE]\n\
+                       Load a CSV/TSV file (header = field names unless --names; the\n\
+                       collection defaults to the file name). Columns are typed as a\n\
+                       whole: integers, floats, true/false or text (empty = null, the\n\
+                       empty text in a text column); --text keeps every column as text;\n\
+                       --escaped reads backslash-escaped TSV. Commits once, at the end.\n\
     format table|pretty|compact|quiet\n\
                        Result display (also --table, --compact, -q)\n\
     Tab                Complete commands, stages, collections, fields and paths\n\

@@ -122,6 +122,8 @@ pub struct PlaceUpdateInput {
     /// The Place's profiles, all of them (a profile still given to a member stays).
     pub profiles: Option<Vec<PlaceProfile>>,
     pub tile_size: Option<String>,
+    /// The shelf entries (App instances, folders) spread over two columns, at every size.
+    pub wide: Option<Vec<String>>,
     pub updated_at: Option<u64>,
 }
 }
@@ -233,6 +235,13 @@ pub struct PlacePublicSetInput {
     /// `null` makes the Place private again.
     pub public_access: Option<PublicAccess>,
 }
+/// `snapshot.create`, `snapshot.delete`: a state of a Place kept by its `name` (`as of "name"`), whatever its pool
+/// keeps of the history; `snapshot.list` takes only `placeId`.
+pub struct SnapshotInput {
+    pub place_id: String,
+    #[serde(default)]
+    pub name: String,
+}
 pub struct AppCreateInput {
     pub app_id: String,
     /// Optional Place context. When present, the Place owner may create the App
@@ -339,6 +348,11 @@ pub struct DataImportInput {
     /// The data worker's warnings, given back by the resume that ends a
     /// batched import.
     pub warnings: Option<serde_json::Value>,
+    /// A file opened rather than imported: its rows go to the temporary table
+    /// `<table>.open` of the Place, owned by `targetInstanceId` (the Files
+    /// instance), replaced by each opening and dropped a week after it.
+    #[serde(default)]
+    pub temporary: bool,
 }
 pub struct DataWorkerRunInput {
     pub place_id: String,
@@ -379,6 +393,197 @@ fn default_algorithm() -> String {
 fn default_public_key_encoding() -> String {
     "spki-der".to_owned()
 }
+
+/// One batch of a load bound to the connection (`collection.load`): rows
+/// given column by column, `{field: [cell, …]}`, every array as long as the
+/// others (`null`: the field holds null). Batch 0 starts the load into
+/// `collection` (in `context`, as a scoped write), the next ones are numbered
+/// in order, and the batch with `end` commits every batch at once. Nothing is
+/// visible before; once a batch fails, the load is over: a client may send a
+/// batch before the reply to the one before.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionLoadInput {
+    pub collection: String,
+    pub context: Option<RequestedExecutionContext>,
+    #[serde(default)]
+    pub batch: u64,
+    #[serde(default)]
+    pub columns: LoadColumns,
+    #[serde(default)]
+    pub end: bool,
+    /// Columns of dates (`"date"`) or timestamps (`"timestamp"`): each cell
+    /// an ISO-8601 text or an integer, days since 1970-01-01 or epoch
+    /// milliseconds; `null` stays `null`.
+    #[serde(default)]
+    pub types: std::collections::BTreeMap<String, String>,
+}
+
+impl OperationPayload for CollectionLoadInput {
+    fn validate(&mut self, operation: &str) -> Result<()> {
+        reject_if(operation, self.collection.trim().is_empty(), "collection must not be empty")?;
+        let rows = self.columns.rows();
+        reject_if(operation, self.columns.0.iter().any(|(_, cells)| cells.len() != rows), "columns must be arrays of one length")?;
+        for (name, kind) in std::mem::take(&mut self.types) {
+            let date = match kind.as_str() { "date" => true, "timestamp" => false, _ => return reject_if(operation, true, "types must be \"date\" or \"timestamp\"") };
+            let Some((_, column)) = self.columns.0.iter_mut().find(|(field, _)| field.as_str() == name) else { continue };
+            // Integers are days or milliseconds as they are; other cells are read as values.
+            if let crate::storage::LoadCells::Signed(cells) = column {
+                let cells = std::mem::take(cells);
+                *column = if date { crate::storage::LoadCells::Date(cells) } else { crate::storage::LoadCells::Timestamp(cells) };
+                continue;
+            }
+            let mut cells = std::mem::take(column).into_values();
+            for cell in cells.iter_mut().flatten() {
+                let instant = match cell {
+                    crate::Value::Null => continue,
+                    crate::Value::String(text) => crate::query::dates::parse_iso(text).ok().map(|millis| if date { crate::query::dates::day_of(millis) } else { millis }),
+                    crate::Value::Number(number) => number.to_i64(),
+                    _ => None,
+                };
+                let Some(instant) = instant else { return Err(invalid_payload(operation, format!("{name}: {} is not a {kind}", crate::helpers::value_to_json(cell)))) };
+                *cell = if date { crate::Value::Date(instant) } else { crate::Value::Timestamp(instant) };
+            }
+            *column = crate::storage::LoadCells::Values(cells);
+        }
+        Ok(())
+    }
+}
+
+/// The columns of a `collection.load` batch, decoded straight into values
+/// (no JSON value between the wire and them); `null` is a null value.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadColumns(pub Vec<(crate::FieldName, crate::storage::LoadCells)>);
+
+// Values hold no NaN.
+impl Eq for LoadColumns {}
+
+impl LoadColumns {
+    /// The rows of the batch: the length of its first column.
+    #[must_use]
+    pub fn rows(&self) -> usize { self.0.first().map_or(0, |(_, cells)| cells.len()) }
+
+    /// The cells of one column from the bytes of its MessagePack array, as [`Deserialize`] reads them: the columns of a
+    /// batch are decoded each on a thread of its own ([`crate::operation::OperationRouter::route_wire`]).
+    /// A column of one type (integers, floats, booleans or texts, and nulls) is read straight into its cells side
+    /// by side; any other as values.
+    pub(crate) fn decode_cells(bytes: &[u8]) -> std::result::Result<crate::storage::LoadCells, rmp_serde::decode::Error> {
+        if let Some(cells) = typed_cells(bytes) { return Ok(cells) }
+        serde::de::DeserializeSeed::deserialize(Cells, &mut rmp_serde::Deserializer::from_read_ref(bytes)).map(crate::storage::LoadCells::Values)
+    }
+}
+
+/// The cells of a MessagePack array of one type and nulls, read by hand; `None` for any other array (several
+/// types, an integer past `i64`, a float not finite, a text not UTF-8, arrays and maps), read as values.
+fn typed_cells<'a>(bytes: &'a [u8]) -> Option<crate::storage::LoadCells> {
+    use crate::storage::LoadCells;
+    enum Raw<'t> { Nil, Int(i64), Float(f64), Bool(bool), Text(&'t str) }
+    let int = |at: usize, width: usize| -> Option<u64> { let mut word = [0u8; 8]; word[8 - width..].copy_from_slice(bytes.get(at..at + width)?); Some(u64::from_be_bytes(word)) };
+    let (count, mut at) = match *bytes.first()? { tag @ 0x90..=0x9f => (usize::from(tag & 0x0f), 1), 0xdc => (usize::try_from(int(1, 2)?).ok()?, 3), 0xdd => (usize::try_from(int(1, 4)?).ok()?, 5), _ => return None };
+    let mut next = || -> Option<Raw<'a>> {
+        let tag = *bytes.get(at)?;
+        let (raw, size) = match tag {
+            0x00..=0x7f => (Raw::Int(i64::from(tag)), 1),
+            0xe0..=0xff => (Raw::Int(i64::from(tag as i8)), 1),
+            0xc0 => (Raw::Nil, 1),
+            0xc2 | 0xc3 => (Raw::Bool(tag == 0xc3), 1),
+            0xcc => (Raw::Int(i64::try_from(int(at + 1, 1)?).ok()?), 2),
+            0xcd => (Raw::Int(i64::try_from(int(at + 1, 2)?).ok()?), 3),
+            0xce => (Raw::Int(i64::try_from(int(at + 1, 4)?).ok()?), 5),
+            0xcf => (Raw::Int(i64::try_from(int(at + 1, 8)?).ok()?), 9),
+            0xd0 => (Raw::Int(i64::from(int(at + 1, 1)? as u8 as i8)), 2),
+            0xd1 => (Raw::Int(i64::from(int(at + 1, 2)? as u16 as i16)), 3),
+            0xd2 => (Raw::Int(i64::from(int(at + 1, 4)? as u32 as i32)), 5),
+            0xd3 => (Raw::Int(int(at + 1, 8)? as i64), 9),
+            0xca => (Raw::Float(f64::from(f32::from_bits(int(at + 1, 4)? as u32))), 5),
+            0xcb => (Raw::Float(f64::from_bits(int(at + 1, 8)?)), 9),
+            0xa0..=0xbf | 0xd9 | 0xda | 0xdb => {
+                let (head, len) = match tag { 0xd9 => (2, int(at + 1, 1)?), 0xda => (3, int(at + 1, 2)?), 0xdb => (5, int(at + 1, 4)?), _ => (1, u64::from(tag & 0x1f)) };
+                let len = usize::try_from(len).ok()?;
+                (Raw::Text(std::str::from_utf8(bytes.get(at + head..at + head + len)?).ok()?), head + len)
+            }
+            _ => return None,
+        };
+        at += size;
+        Some(raw)
+    };
+    let mut cells = Vec::with_capacity(count.min(bytes.len()));
+    for _ in 0..count { cells.push(next()?); }
+    Some(match cells.iter().find(|raw| !matches!(raw, Raw::Nil)) {
+        None | Some(Raw::Int(_)) => LoadCells::Signed(cells.into_iter().map(|raw| match raw { Raw::Nil => Some(None), Raw::Int(value) => Some(Some(value)), _ => None }).collect::<Option<_>>()?),
+        Some(Raw::Float(_)) => LoadCells::Float(cells.into_iter().map(|raw| match raw { Raw::Nil => Some(None), Raw::Float(value) if value.is_finite() => Some(Some(crate::helpers::normalize_zero(value))), _ => None }).collect::<Option<_>>()?),
+        Some(Raw::Bool(_)) => LoadCells::Bool(cells.into_iter().map(|raw| match raw { Raw::Nil => Some(None), Raw::Bool(value) => Some(Some(value)), _ => None }).collect::<Option<_>>()?),
+        Some(Raw::Text(_)) => {
+            let mut text = String::with_capacity(bytes.len());
+            let cells = cells.into_iter().map(|raw| match raw {
+                Raw::Nil => Some(None),
+                Raw::Text(cell) => { let start = u32::try_from(text.len()).ok()?; text.push_str(cell); Some(Some((start, u32::try_from(text.len()).ok()?))) }
+                _ => None,
+            }).collect::<Option<_>>()?;
+            LoadCells::Text { text, cells }
+        }
+        Some(Raw::Nil) => return None,
+    })
+}
+
+/// The cells of a column, and one cell, decoded straight into values.
+struct Cells;
+struct Cell;
+
+impl<'de> Deserialize<'de> for LoadColumns {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::{MapAccess, Visitor};
+        struct Columns;
+        impl<'de> Visitor<'de> for Columns {
+            type Value = LoadColumns;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("a map of field names to arrays of values") }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<LoadColumns, A::Error> {
+                let mut columns = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some(name) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    columns.push((crate::FieldName::from(name.as_ref()), crate::storage::LoadCells::Values(map.next_value_seed(Cells)?)));
+                }
+                Ok(LoadColumns(columns))
+            }
+        }
+        deserializer.deserialize_map(Columns)
+    }
+}
+
+const _: () = {
+    use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+    impl<'de> DeserializeSeed<'de> for Cells {
+        type Value = Vec<Option<crate::Value>>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error> { deserializer.deserialize_any(self) }
+    }
+    impl<'de> Visitor<'de> for Cells {
+        type Value = Vec<Option<crate::Value>>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("an array of values") }
+        fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> std::result::Result<Self::Value, E> { LoadColumns::decode_cells(bytes).map(crate::storage::LoadCells::into_values).map_err(E::custom) }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error> {
+            let mut cells = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(cell) = seq.next_element_seed(Cell)? { cells.push(Some(cell)); }
+            Ok(cells)
+        }
+    }
+    impl<'de> DeserializeSeed<'de> for Cell {
+        type Value = crate::Value;
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error> { deserializer.deserialize_any(self) }
+    }
+    impl<'de> Visitor<'de> for Cell {
+        type Value = crate::Value;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("a value") }
+        fn visit_bool<E>(self, value: bool) -> std::result::Result<crate::Value, E> { Ok(crate::Value::Bool(value)) }
+        fn visit_i64<E>(self, value: i64) -> std::result::Result<crate::Value, E> { Ok(crate::Value::signed(value)) }
+        fn visit_u64<E>(self, value: u64) -> std::result::Result<crate::Value, E> { Ok(i64::try_from(value).map_or_else(|_| crate::Value::unsigned(value), crate::Value::signed)) }
+        fn visit_f64<E: serde::de::Error>(self, value: f64) -> std::result::Result<crate::Value, E> { crate::Value::float(value).map_err(E::custom) }
+        fn visit_str<E>(self, value: &str) -> std::result::Result<crate::Value, E> { Ok(crate::Value::string(value)) }
+        fn visit_unit<E>(self) -> std::result::Result<crate::Value, E> { Ok(crate::Value::Null) }
+        fn visit_none<E>(self) -> std::result::Result<crate::Value, E> { Ok(crate::Value::Null) }
+        // Arrays and objects are rare in a load: read as JSON, then as values.
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> std::result::Result<crate::Value, A::Error> { crate::helpers::json_to_value(&serde_json::Value::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))?).map_err(A::Error::custom) }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<crate::Value, A::Error> { crate::helpers::json_to_value(&serde_json::Value::deserialize(serde::de::value::MapAccessDeserializer::new(map))?).map_err(A::Error::custom) }
+    }
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -520,7 +725,10 @@ pub struct MachineAccessReportInput {
     pub message: Option<String>,
 }
 /// A pool: one client company, the totals its policies share (`limits`: `users`, `storage`, `places`) and
-/// `historyDays`, the days of history (`as of`, `history`) its Places read: absent, all the history kept; 0, none.
+/// either `historyDays`, the days of history (`as of`, `history`) its Places read (0: none), or `historyVersions`, the
+/// last versions of each document they keep, the current one included (at least 1); neither: all the history kept.
+/// Of their files, the same way: `fileVersionDays` or `fileVersions`, and `trashDays`, the days an entry stays in the
+/// trash; applied by `storage.compact`.
 /// A section left out is not changed by `pool.update`; `{}` clears it.
 pub struct PoolCreateInput {
     pub label: String,
@@ -724,24 +932,15 @@ pub struct LlmMessageInput {
     pub tool_call_id: Option<String>,
 }
 
+crate::helpers::named! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum LlmToolChoice {
     #[default]
-    Auto,
-    None,
-    Required,
+    Auto => "auto",
+    None => "none",
+    Required => "required",
 }
-
-impl LlmToolChoice {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::None => "none",
-            Self::Required => "required",
-        }
-    }
 }
 
 inputs! {
@@ -760,6 +959,21 @@ pub struct LlmGenerateInput {
     /// rules of a Place, read again by its next requests. Without it the cache lives for the tool turns of one run.
     #[serde(default)]
     pub keep_cache: bool,
+    /// A prefix cache the requests starting alike share (the Agent's rules and tools, no data of a Place): while
+    /// `cacheKey` holds none yet, the request starts from it and keeps its whole prompt under `cacheKey`; when it holds
+    /// none either, the start of the system turn is kept under it, captured as `keepCache` captures it.
+    pub cache_seed: Option<String>,
+    /// Runs after every interactive request and gives its slot back to one between two tokens (Sushi, a cache warmed).
+    #[serde(default)]
+    pub background: bool,
+    /// Also gives the answer as it is written, `draft` partials, before the end tells whether it is a tool call: shown
+    /// meanwhile, replaced by the answer or the call.
+    #[serde(default)]
+    pub drafts: bool,
+    /// Only puts in the prefix cache the start its next requests share (`keepCache` under `cacheKey`, or `cacheSeed`),
+    /// generating nothing; a start already kept costs nothing (Ask opened, a node started).
+    #[serde(default)]
+    pub warm: bool,
     /// GBNF grammar the answer follows (root rule `root`), checked before the run: the App generation sends one built
     /// from the catalog of the Place (wip/APP_MODELE_SEMANTIQUE.md, step 8).
     pub grammar: Option<String>,
@@ -771,6 +985,10 @@ pub struct LlmGenerateInput {
 }
 pub struct LlmCancelInput {
     pub run_id: u64,
+}
+/// `query.cancel`: a read sent earlier on the same connection, by its id.
+pub struct QueryCancelInput {
+    pub request_id: crate::protocol::RequestId,
 }
 /// `llm.embed`: one text or a list of texts (at most 256), normalised to unit length unless `normalize: false`.
 pub struct LlmEmbedInput {
@@ -796,12 +1014,22 @@ pub struct AgentRunInput {
     pub context: RequestedExecutionContext,
     pub max_steps: Option<u32>,
     pub max_tokens: Option<u32>,
+    /// Its generations run in the background (`llm.generate` `background`): Sushi, not Ask.
+    #[serde(default)]
+    pub background: bool,
 }
 /// A request on the data of a Place turned into an App (`agent.app`, wip/APP_MODELE_SEMANTIQUE.md step 9). A follow-up
 /// sends the previous request with the action and the intent the previous answer returned.
 pub struct AgentAppInput {
     pub context: RequestedExecutionContext,
+    #[serde(default)]
     pub request: String,
+    /// Only reads the model of the Place, for the request to come (Ask opened): no request, no LLM.
+    #[serde(default)]
+    pub prepare: bool,
+    /// Its generations run in the background (`llm.generate` `background`).
+    #[serde(default)]
+    pub background: bool,
     pub lang: Option<String>,
     pub previous: Option<AgentAppPrevious>,
 }
@@ -812,6 +1040,7 @@ pub struct AgentAppPrevious {
 }
 /// One message submitted through the `mail` provider of a Place (or the system default).
 /// Mailboxes are `address` or `Display Name <address>`.
+#[derive(Default)]
 pub struct MailSendInput {
     pub context: RequestedExecutionContext,
     #[serde(default)]
@@ -855,6 +1084,41 @@ pub struct CollectionsListInput {
     pub stats: bool,
     pub place_id: Option<String>,
     pub app_instance_id: Option<String>,
+}
+}
+
+inputs! {
+/// `collections.describe`: the profile of one collection's fields, in a Place (and App instance) or og-core's own.
+pub struct CollectionsDescribeInput {
+    pub collection: String,
+    pub place_id: Option<String>,
+    pub app_instance_id: Option<String>,
+}
+/// `place.links`: the links between the collections of a Place (and App instance), those between `collections` and
+/// touching `from` and `to`.
+pub struct PlaceLinksInput {
+    pub place_id: String,
+    pub app_instance_id: Option<String>,
+    pub collections: Option<Vec<String>>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+/// One end of a relation: a field of a collection.
+pub struct LinkEndInput {
+    pub collection: String,
+    pub field: String,
+}
+/// `place.links.set`: saves the relation of a Place from a field to another, with the text that names it.
+pub struct PlaceLinksSetInput {
+    pub place_id: String,
+    pub from: LinkEndInput,
+    pub to: LinkEndInput,
+    pub label: Option<String>,
+}
+/// `place.links.remove`: removes a relation the Place saved.
+pub struct PlaceLinksRemoveInput {
+    pub place_id: String,
+    pub link_id: String,
 }
 }
 
@@ -958,7 +1222,7 @@ macro_rules! valid_payload {
     )+};
 }
 
-valid_payload!(UncheckedInput, EmptyInput, EventsSubscribeInput);
+valid_payload!(UncheckedInput, EmptyInput, EventsSubscribeInput, QueryCancelInput);
 
 impl OperationPayload for LlmEmbedInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
@@ -1048,13 +1312,47 @@ impl OperationPayload for AgentAppInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         non_empty(operation, "context.placeId", &self.context.place_id)?;
         if let Some(app_instance_id) = self.context.app_instance_id.as_ref() { non_empty(operation, "context.appInstanceId", app_instance_id)?; }
-        non_empty(operation, "request", self.request.trim())?;
+        if !self.prepare { non_empty(operation, "request", self.request.trim())?; }
         reject_if(operation, self.request.len() > 4000, "request must be at most 4000 bytes")?;
         reject_if(operation, !matches!(self.lang.as_deref(), None | Some("fr" | "en")), "lang must be fr or en")?;
         if let Some(previous) = self.previous.as_ref() {
             reject_if(operation, previous.request.len() > 4000 || previous.intent.as_ref().is_some_and(|intent| intent.len() > 4000), "previous request and intent must be at most 4000 bytes")?;
         }
         Ok(())
+    }
+}
+
+impl OperationPayload for PlaceLinksInput {
+    fn validate(&mut self, operation: &str) -> Result<()> {
+        non_empty(operation, "placeId", &self.place_id)?;
+        for name in [&self.from, &self.to].into_iter().flatten().chain(self.collections.iter().flatten()) { reject_if(operation, !plain_collection(name), "collections, from and to must name collections that are not system ones")?; }
+        Ok(())
+    }
+}
+
+fn plain_collection(name: &str) -> bool { crate::storage::CollectionId::parse(name).is_ok() && !name.starts_with('_') }
+
+impl OperationPayload for PlaceLinksSetInput {
+    fn validate(&mut self, operation: &str) -> Result<()> {
+        non_empty(operation, "placeId", &self.place_id)?;
+        for end in [&self.from, &self.to] { reject_if(operation, !plain_collection(&end.collection) || !crate::view::is_name(&end.field), "from and to must name a field of a collection that is not a system one")?; }
+        reject_if(operation, self.from == self.to, "a link joins two different fields")?;
+        self.label = self.label.as_deref().map(str::trim).filter(|label| !label.is_empty()).map(str::to_owned);
+        reject_if(operation, self.label.as_ref().is_some_and(|label| label.chars().count() > 200), "label must hold at most 200 characters")
+    }
+}
+
+impl OperationPayload for PlaceLinksRemoveInput {
+    fn validate(&mut self, operation: &str) -> Result<()> {
+        non_empty(operation, "placeId", &self.place_id)?;
+        non_empty(operation, "linkId", &self.link_id)
+    }
+}
+
+impl OperationPayload for CollectionsDescribeInput {
+    fn validate(&mut self, operation: &str) -> Result<()> {
+        reject_if(operation, crate::storage::CollectionId::parse(&self.collection).is_err() || self.collection.starts_with('_'), "collection must name a collection that is not a system one")?;
+        CollectionsListInput { stats: false, place_id: self.place_id.clone(), app_instance_id: self.app_instance_id.clone() }.validate(operation)
     }
 }
 
@@ -1194,6 +1492,7 @@ validate_fields!(FabricResourceRemoveInput => identity_id: "identityId", device_
 
 validate_fields!(PlaceAccessRemoveInput => place_id: "placeId", identity_id: "identityId");
 validate_fields!(PlacePublicSetInput => place_id: "placeId");
+validate_fields!(SnapshotInput => place_id: "placeId");
 validate_fields!(AppIdInput => app_id: "appId");
 validate_fields!(AppDeleteInput => app_id: "appId");
 validate_fields!(AppInstanceCreateInput => place_id: "placeId", app_id: "appId");
@@ -1217,11 +1516,11 @@ impl OperationPayload for PlaceUpdateInput {
         if let Some(color_scheme) = self.color_scheme.as_mut() {
             *color_scheme = color_scheme.trim().to_ascii_lowercase();
             match color_scheme.as_str() {
-                "glacier" | "sage" | "amber" | "graphite" => {}
+                "glacier" | "sage" | "amber" | "graphite" | "voima" => {}
                 _ => {
                     return Err(invalid_payload(
                         operation,
-                        "colorScheme must be glacier, sage, amber or graphite",
+                        "colorScheme must be glacier, sage, amber, graphite or voima",
                     ))
                 }
             }
@@ -1237,6 +1536,10 @@ impl OperationPayload for PlaceUpdateInput {
                     ))
                 }
             }
+        }
+        if let Some(wide) = self.wide.as_mut() {
+            let mut seen = std::collections::HashSet::new();
+            wide.retain(|value| !value.trim().is_empty() && seen.insert(value.clone()));
         }
         if let Some(order) = self.app_order.as_mut() {
             order.retain(|value| !value.trim().is_empty());
@@ -1591,5 +1894,6 @@ mod tests {
 
     fn generate(extra: serde_json::Value) -> Result<LlmGenerateInput> { let mut body = serde_json::json!({"messages": [{"role": "user", "content": "x"}]}); body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); let mut input: LlmGenerateInput = serde_json::from_value(body).unwrap(); input.validate("llm.generate").map(|()| input) }
 
+    #[test] fn load_types_turn_cells_into_dates_and_timestamps() { let load = |types: serde_json::Value| { let mut input = serde_json::from_value::<CollectionLoadInput>(serde_json::json!({"collection": "c", "columns": {"d": ["2013-07-15", 15_902, null], "t": [1_373_891_696_000_i64, "1970-01-01T00:00:01Z", null]}, "types": types})).unwrap(); input.validate("collection.load").map(|()| input.columns.0) }; let columns = load(serde_json::json!({"d": "date", "t": "timestamp"})).unwrap(); assert_eq!(columns[0].1.clone().into_values(), [Some(crate::Value::date(15_901)), Some(crate::Value::date(15_902)), Some(crate::Value::Null)]); assert_eq!(columns[1].1.clone().into_values(), [Some(crate::Value::timestamp(1_373_891_696_000)), Some(crate::Value::timestamp(1_000)), Some(crate::Value::Null)]); assert!(load(serde_json::json!({"t": "date", "d": "week"})).is_err()); assert!(load(serde_json::json!({"x": "date"})).is_ok()); }
     #[test] fn generate_takes_a_grammar_greedy_sampling_reasoning_and_a_kept_cache() { let input = generate(serde_json::json!({"grammar": "root ::= \"a\"", "greedy": true, "thinking": false, "cacheKey": "intent:p", "keepCache": true})).unwrap(); assert_eq!((input.greedy, input.thinking, input.keep_cache), (true, Some(false), true)); assert!(generate(serde_json::json!({"keepCache": true})).is_err()); assert!(generate(serde_json::json!({"grammar": "  "})).is_err()); assert!(generate(serde_json::json!({"grammar": "root ::= \"a\"", "tools": [{"name": "t", "description": "", "parameters": {}}]})).is_err()); }
 }

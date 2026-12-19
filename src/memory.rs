@@ -2,61 +2,36 @@
 //! To not be confused with the memory backend.
 //! It provides a shared governor, RAII reservations and diagnostics that later patches can wire into caches and physical operators.
 #![cfg_attr(rustfmt, rustfmt_skip)]
-use std::{ cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, hash::BuildHasher, fmt, sync::{ atomic::{AtomicU64, AtomicUsize, Ordering}, Arc, Mutex, OnceLock, }, time::{Duration, Instant}, };
+use std::{ cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, hash::BuildHasher, sync::{ atomic::{AtomicU64, AtomicUsize, Ordering}, Arc, Mutex, OnceLock, }, time::{Duration, Instant}, };
 
 pub use crate::error::{MemoryReservationError, ProcessMemoryPressureError, QueryAdmissionError};
 
+crate::helpers::named! {
 /// Logical consumer of governed memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum MemoryClass {
     /// Revocable index cache.
-    PageCache,
+    PageCache => "page_cache",
     /// Memory owned by query execution operators.
-    Query,
+    Query => "query",
     /// Import parsing and batching buffers.
-    Import,
+    Import => "import",
     /// Protocol and socket buffers.
-    Network,
+    Network => "network",
     /// Index observation, construction and maintenance.
-    Indexing,
+    Indexing => "indexing",
     /// Logical and physical planning caches.
-    Planner,
+    Planner => "planner",
     /// Rows of repeated Place reads (`engine/results.rs`).
-    Results,
+    Results => "results",
+}
 }
 
 impl MemoryClass {
-    /// Stable diagnostic name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PageCache => "page_cache",
-            Self::Query => "query",
-            Self::Import => "import",
-            Self::Network => "network",
-            Self::Indexing => "indexing",
-            Self::Planner => "planner",
-            Self::Results => "results",
-        }
-    }
-
+    /// Its slot in per-class tables: its declaration order.
     const fn index(self) -> usize {
-        match self {
-            Self::PageCache => 0,
-            Self::Query => 1,
-            Self::Import => 2,
-            Self::Network => 3,
-            Self::Indexing => 4,
-            Self::Planner => 5,
-            Self::Results => 6,
-        }
-    }
-}
-
-impl fmt::Display for MemoryClass {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
+        self as usize
     }
 }
 
@@ -75,26 +50,10 @@ const MEMORY_CLASSES: [MemoryClass; MEMORY_CLASS_COUNT] = [
     MemoryClass::Results,
 ];
 
+crate::helpers::named! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
-pub enum MemoryEventKind { Reserved, Released, Rejected, }
-
-impl MemoryEventKind {
-    /// Stable diagnostic name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Reserved => "reserved",
-            Self::Released => "released",
-            Self::Rejected => "rejected",
-        }
-    }
-}
-
-impl fmt::Display for MemoryEventKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
+pub enum MemoryEventKind { Reserved => "reserved", Released => "released", Rejected => "rejected", }
 }
 
 /// One bounded diagnostic event emitted by the governor.
@@ -231,32 +190,21 @@ impl ProcessMemorySnapshot {
     }
 }
 
+crate::helpers::named! {
 /// Automatically selected memory operating profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryProfile {
-    Mib256,
-    Gib1,
-    Gib8,
-    Gib16,
-    Gib32,
-    Custom,
-    Unlimited,
+    Mib256 => "256m",
+    Gib1 => "1g",
+    Gib8 => "8g",
+    Gib16 => "16g",
+    Gib32 => "32g",
+    Custom => "custom",
+    Unlimited => "unlimited",
+}
 }
 
 impl MemoryProfile {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Mib256 => "256m",
-            Self::Gib1 => "1g",
-            Self::Gib8 => "8g",
-            Self::Gib16 => "16g",
-            Self::Gib32 => "32g",
-            Self::Custom => "custom",
-            Self::Unlimited => "unlimited",
-        }
-    }
-
     #[must_use]
     pub const fn canonical_limit_bytes(self) -> Option<usize> {
         const MIB: usize = 1024 * 1024;
@@ -289,6 +237,8 @@ pub struct MemoryProfileConfig {
     pub managed_budget_bytes: Option<usize>,
     pub planner_cache_bytes: usize,
     pub result_cache_bytes: usize,
+    /// Decompressed texts a store keeps for its scans and reads, beside the operations.
+    pub text_cache_bytes: usize,
     pub operation_budget_bytes: usize,
     pub query_budget_bytes: usize,
     pub import_budget_bytes: usize,
@@ -350,6 +300,7 @@ impl MemoryProfileConfig {
             managed_budget_bytes: Some(managed),
             planner_cache_bytes: scale(template.planner).min(managed / 8).max(MIB),
             result_cache_bytes: scale(template.results).min(managed / 16).max(MIB),
+            text_cache_bytes: managed / 4,
             operation_budget_bytes: operations,
             query_budget_bytes: scale(template.query).min(operations),
             import_budget_bytes: scale(template.import).min(operations),
@@ -394,6 +345,7 @@ impl MemoryProfileConfig {
             managed_budget_bytes: None,
             planner_cache_bytes: 8 * MIB,
             result_cache_bytes: 128 * MIB,
+            text_cache_bytes: available / 8,
             operation_budget_bytes: operation_budget.max(query_budget),
             query_budget_bytes: query_budget,
             import_budget_bytes: import_budget,
@@ -401,22 +353,14 @@ impl MemoryProfileConfig {
     }
 }
 
+crate::helpers::named! {
 /// Kind of concurrently admitted operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkloadClass {
-    Streaming,
-    Query,
-    Import,
+    Streaming => "streaming",
+    Query => "query",
+    Import => "import",
 }
-impl WorkloadClass {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Streaming => "streaming",
-            Self::Query => "query",
-            Self::Import => "import",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -544,14 +488,6 @@ impl MemoryGovernor {
         Self::new_inner(None, DEFAULT_MEMORY_EVENT_CAPACITY)
     }
 
-    /// Creates a governor with a strict byte limit.
-    ///
-    /// A zero-byte governor is valid and rejects every non-empty reservation.
-    #[must_use]
-    pub fn with_limit(limit_bytes: usize) -> Self {
-        Self::new_inner(Some(limit_bytes), DEFAULT_MEMORY_EVENT_CAPACITY)
-    }
-
     /// Creates a process governor with an automatically calibrated profile.
     #[must_use]
     pub fn with_process_limit(limit_bytes: usize) -> Self {
@@ -570,6 +506,7 @@ impl MemoryGovernor {
                 managed_budget_bytes: Some(limit),
                 planner_cache_bytes: 8 * 1024 * 1024,
                 result_cache_bytes: 8 * 1024 * 1024,
+                text_cache_bytes: limit / 4,
                 operation_budget_bytes: limit,
                 query_budget_bytes: limit,
                 import_budget_bytes: limit,
@@ -603,12 +540,6 @@ impl MemoryGovernor {
                 events: Mutex::new(MemoryEventLog::new(event_capacity)),
             }),
         }
-    }
-
-    /// Configured hard limit, or `None` when unlimited.
-    #[must_use]
-    pub fn limit_bytes(&self) -> Option<usize> {
-        self.inner.process_limit_bytes
     }
 
     #[must_use]
@@ -674,21 +605,6 @@ impl MemoryGovernor {
         }
     }
 
-    /// Bytes left under the governor limit (`None` without a limit), without
-    /// reading process metrics: [`Self::snapshot`] reads `/proc`, whose cost
-    /// grows with the pages mapped by the process.
-    #[must_use]
-    pub fn available_bytes(&self) -> Option<usize> {
-        let current_bytes = self.inner.current_bytes.load(Ordering::Acquire);
-        self.inner.limit_bytes.map(|limit| limit.saturating_sub(current_bytes))
-    }
-
-    /// Returns current Linux process memory metrics when `/proc` is available.
-    #[must_use]
-    pub fn process_memory_snapshot(&self) -> Option<ProcessMemorySnapshot> {
-        process_memory_snapshot(self.inner.current_bytes.load(Ordering::Acquire))
-    }
-
     /// Returns the current process-pressure state derived from the configured
     /// process limit. The soft threshold is 90% of the hard limit.
     ///
@@ -747,12 +663,14 @@ impl MemoryGovernor {
             if id != 0 {
                 QUERY_PEAK.set(0);
                 SLOT.set(Some((Arc::clone(&self.inner), id, class)));
-                return Ok(QueryMemoryPermit { inner: Arc::clone(&self.inner), id, class, key, bytes });
+                RUNNING.fetch_add(1, Ordering::Relaxed);
+                return Ok(QueryMemoryPermit { inner: Arc::clone(&self.inner), id, key, bytes });
             }
-            let now = Instant::now();
-            if now >= deadline {
+            // A cancelled query leaves the queue at its next look ([`crate::cancel`]).
+            let (now, cancelled) = (Instant::now(), crate::cancel::raised());
+            if now >= deadline || cancelled {
                 state.waiting.retain(|waiter| !Arc::ptr_eq(&waiter.grant, &grant));
-                state.rejected = state.rejected.saturating_add(1);
+                state.rejected = state.rejected.saturating_add(u64::from(!cancelled));
                 return Err(QueryAdmissionError { class, running_operations: state.light + state.records.len(), query_slots: self.inner.slots.load(Ordering::Relaxed), active_heavy_operations: state.records.len() });
             }
             drop(state);
@@ -837,6 +755,20 @@ impl MemoryGovernor {
             dropped_events: events.dropped,
             capacity: events.capacity,
         }
+    }
+
+    /// Returns current Linux process memory metrics when `/proc` is available.
+    #[must_use]
+    pub fn process_memory_snapshot(&self) -> Option<ProcessMemorySnapshot> {
+        process_memory_snapshot(self.inner.current_bytes.load(Ordering::Acquire))
+    }
+
+    /// Creates a governor with a strict byte limit.
+    ///
+    /// A zero-byte governor is valid and rejects every non-empty reservation.
+    #[must_use]
+    pub fn with_limit(limit_bytes: usize) -> Self {
+        Self::new_inner(Some(limit_bytes), DEFAULT_MEMORY_EVENT_CAPACITY)
     }
 }
 
@@ -945,20 +877,9 @@ pub enum ProcessMemoryPressure {
 pub struct QueryMemoryPermit {
     inner: Arc<MemoryGovernorInner>,
     id: u64,
-    class: WorkloadClass,
     key: Option<u64>,
     /// Query bytes committed for the operation at admission.
     bytes: usize,
-}
-impl QueryMemoryPermit {
-    #[must_use]
-    pub const fn id(&self) -> u64 {
-        self.id
-    }
-    #[must_use]
-    pub const fn class(&self) -> WorkloadClass {
-        self.class
-    }
 }
 /// Runs `wait`, which blocks without computing (a sync of the log, another writer's), with the query slot of the
 /// operation running on this thread lent to the queue: slots bound the operations that compute at once. The
@@ -987,6 +908,7 @@ pub fn without_slot<T>(wait: impl FnOnce() -> T) -> T {
 
 impl Drop for QueryMemoryPermit {
     fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::Relaxed);
         SLOT.take();
         let peak = QUERY_PEAK.take();
         let mut state = lock_unpoisoned(&self.inner.admission);
@@ -1025,12 +947,6 @@ impl MemoryReservation {
         }
     }
 
-    /// Reserved class.
-    #[must_use]
-    pub const fn class(&self) -> MemoryClass {
-        self.class
-    }
-
     /// Number of bytes represented by this reservation.
     #[must_use]
     pub const fn bytes(&self) -> usize {
@@ -1051,11 +967,6 @@ impl MemoryReservation {
         self.bytes += bytes;
         self.released = false;
         Ok(())
-    }
-
-    /// Releases the reservation before the end of its lexical scope.
-    pub fn release(mut self) {
-        self.release_inner();
     }
 
     /// Returns part of this reservation to the governor while keeping the
@@ -1109,70 +1020,92 @@ impl Drop for MemoryReservation {
 
 /// Memory of the blocking stages of one query.
 ///
-/// Stages reserve what their state holds, as it grows, instead of the whole
-/// query budget upfront: concurrent queries then share the governed memory
-/// by what they use. Together, the stages of a query never hold more than
-/// the profile's query budget.
+/// Stages reserve what their state holds, as it grows, instead of a budget
+/// upfront: concurrent queries then share the governed memory by what they
+/// use. A query alone may take all the memory of the operations
+/// ([`MemoryProfileConfig::operation_budget_bytes`]): the governor grants a
+/// reservation only while the operations together stay under it. The stages
+/// of a scan's workers share the query's.
 #[derive(Debug)]
 pub struct QueryMemory {
     governor: MemoryGovernor,
-    limit: usize,
-    held: Cell<usize>,
+    pub(crate) limit: usize,
+    held: AtomicUsize,
 }
 
 impl QueryMemory {
     #[must_use]
     pub fn new(governor: &MemoryGovernor) -> Self {
-        Self::with_limit(governor, governor.profile().query_budget_bytes)
+        Self::with_limit(governor, governor.profile().operation_budget_bytes)
     }
 
     #[must_use]
     pub fn with_limit(governor: &MemoryGovernor, limit: usize) -> Self {
-        Self { governor: governor.clone(), limit, held: Cell::new(0) }
+        Self { governor: governor.clone(), limit, held: AtomicUsize::new(0) }
     }
 
     /// Memory of one more stage, holding nothing yet.
     #[must_use]
     pub fn stage(&self) -> StageMemory<'_> {
-        StageMemory { query: self, reservation: RefCell::new(MemoryReservation::empty(Arc::clone(&self.governor.inner), MemoryClass::Query)) }
+        StageMemory { query: self, reservation: Mutex::new(MemoryReservation::empty(Arc::clone(&self.governor.inner), MemoryClass::Query)), reserved: AtomicUsize::new(0) }
     }
 
     /// Bytes reserved by the stages alive.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.held.get()
+        self.held.load(Ordering::Relaxed)
     }
 }
 
 /// Memory of one blocking stage of a query, see [`QueryMemory`].
 #[derive(Debug)]
 pub struct StageMemory<'q> {
-    query: &'q QueryMemory,
-    reservation: RefCell<MemoryReservation>,
+    pub(crate) query: &'q QueryMemory,
+    reservation: Mutex<MemoryReservation>,
+    /// The reservation's bytes, read without its lock: a stage asked again and again whether it fits bytes it
+    /// holds already (a group creating its groups) answers at once. Written under the lock.
+    reserved: AtomicUsize,
 }
 
-impl StageMemory<'_> {
+impl<'q> StageMemory<'q> {
     /// Smallest growth step: a stage reserves at least this much more at once.
     const STEP_BYTES: usize = 256 * 1024;
+
+    /// What a stage holds before it spills, even when the other stages of its
+    /// query took the query's memory: a sixteenth of it, at most this.
+    const FLOOR_BYTES: usize = 8 << 20;
+
+    /// Whether a stage that spills sorted runs should spill its `bytes` of
+    /// state now: when it may not hold them ([`Self::fits`]), but never under
+    /// its floor, so a stage starved by the stages beside it (a `group` after
+    /// a `distinct` whose keys fill the query) spills runs of that size rather
+    /// than one per row.
+    pub fn spills(&self, bytes: usize) -> bool {
+        bytes > Self::FLOOR_BYTES.min(self.query.limit / 16) && !self.fits(bytes)
+    }
 
     /// Whether the stage may hold `bytes` in all, reserving them when it holds
     /// less. Growth doubles the reservation (at least [`Self::STEP_BYTES`]),
     /// or takes only what is needed when the governor cannot grant more.
     pub fn fits(&self, bytes: usize) -> bool {
-        let held = self.reservation.borrow().bytes();
+        if bytes <= self.reserved.load(Ordering::Relaxed) {
+            return true;
+        }
+        let mut reservation = lock_unpoisoned(&self.reservation);
+        let held = reservation.bytes();
         if bytes <= held {
             return true;
         }
-        let others = self.query.held.get() - held;
+        let others = self.query.held.load(Ordering::Relaxed).saturating_sub(held);
         let room = self.query.limit.saturating_sub(others);
         if bytes > room {
             return false;
         }
         let wanted = bytes.max(held.saturating_mul(2)).max(Self::STEP_BYTES).min(room);
-        let mut reservation = self.reservation.borrow_mut();
         let grown = reservation.try_grow(wanted - held).is_ok() || reservation.try_grow(bytes - held).is_ok();
-        self.query.held.set(others + reservation.bytes());
-        QUERY_PEAK.set(QUERY_PEAK.get().max(self.query.held.get()));
+        let total = self.query.held.fetch_add(reservation.bytes() - held, Ordering::Relaxed) + reservation.bytes() - held;
+        self.reserved.store(reservation.bytes(), Ordering::Relaxed);
+        QUERY_PEAK.set(QUERY_PEAK.get().max(total));
         grown
     }
 
@@ -1191,29 +1124,40 @@ impl StageMemory<'_> {
     /// Most the stage could hold, if the governor grants it.
     #[must_use]
     pub fn limit(&self) -> usize {
-        let held = self.reservation.borrow().bytes();
-        self.query.limit.saturating_sub(self.query.held.get() - held)
+        let held = self.held_bytes();
+        self.query.limit.saturating_sub(self.query.held.load(Ordering::Relaxed).saturating_sub(held))
     }
 
     /// Bytes reserved by the stage.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.reservation.borrow().bytes()
+        self.reserved.load(Ordering::Relaxed)
+    }
+
+    /// Returns what the stage holds beyond `bytes`, once it no longer grows: the room its growth took by
+    /// doubling ([`Self::fits`]).
+    pub fn trim(&self, bytes: usize) {
+        let mut reservation = lock_unpoisoned(&self.reservation);
+        let excess = reservation.bytes().saturating_sub(bytes);
+        let released = reservation.shrink_by(excess);
+        self.reserved.store(reservation.bytes(), Ordering::Relaxed);
+        self.query.held.fetch_sub(released, Ordering::Relaxed);
     }
 
     /// Returns what the stage holds, once its state is gone (spilled).
     pub fn release(&self) {
-        let mut reservation = self.reservation.borrow_mut();
+        let mut reservation = lock_unpoisoned(&self.reservation);
         let held = reservation.bytes();
         reservation.shrink_by(held);
-        self.query.held.set(self.query.held.get() - held);
+        self.reserved.store(0, Ordering::Relaxed);
+        self.query.held.fetch_sub(held, Ordering::Relaxed);
     }
 }
 
 impl Drop for StageMemory<'_> {
     fn drop(&mut self) {
-        let held = self.reservation.get_mut().bytes();
-        self.query.held.set(self.query.held.get() - held);
+        let held = self.reservation.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).bytes();
+        self.query.held.fetch_sub(held, Ordering::Relaxed);
     }
 }
 
@@ -1288,6 +1232,13 @@ fn process_memory_snapshot(governed_bytes: usize) -> Option<ProcessMemorySnapsho
 }
 
 static ALLOCATOR: OnceLock<Allocator> = OnceLock::new();
+/// Operations admitted and running, every governor's ([`MemoryGovernor::admit`]).
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The operations admitted and running now (none outside a daemon): they share the threads ([`crate::helpers::threads_now`]).
+#[must_use]
+pub fn running_operations() -> usize {
+    RUNNING.load(Ordering::Relaxed)
+}
 static FREE_MEMORY_RELEASED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// How the binary steers its allocator (glibc keeps what each thread freed
@@ -1358,6 +1309,8 @@ mod tests {
 
     #[test] fn stage_memory_grows_on_demand_within_the_query_limit() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_limit(64 * mib); let query = QueryMemory::with_limit(&governor, 10 * mib); let first = query.stage(); assert_eq!(governor.reserved_bytes(), 0); assert!(first.fits(1)); assert_eq!(first.held_bytes(), mib / 4); assert!(first.fits(9 * mib)); assert_eq!(first.held_bytes(), 9 * mib); assert!(!first.fits(11 * mib)); let second = query.stage(); assert!(!second.fits(2 * mib)); assert_eq!(query.held_bytes(), 9 * mib); drop(first); assert!(second.fits(2 * mib)); assert_eq!(governor.reserved_bytes(), 2 * mib); drop(second); assert_eq!((governor.reserved_bytes(), query.held_bytes()), (0, 0)); }
 
+    #[test] fn a_stage_trimmed_returns_the_room_its_doubling_took() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_limit(64 * mib); let query = QueryMemory::with_limit(&governor, 32 * mib); let stage = query.stage(); assert!(stage.fits(4 * mib)); assert!(stage.fits(5 * mib)); assert_eq!(stage.held_bytes(), 8 * mib); stage.trim(5 * mib); assert_eq!((stage.held_bytes(), query.held_bytes(), governor.reserved_bytes()), (5 * mib, 5 * mib, 5 * mib)); stage.trim(6 * mib); assert_eq!(stage.held_bytes(), 5 * mib); assert!(stage.fits(5 * mib)); }
+    #[test] fn a_starved_stage_spills_only_past_its_floor() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_limit(256 * mib); let query = QueryMemory::with_limit(&governor, 64 * mib); let first = query.stage(); assert!(first.fits(64 * mib)); let starved = query.stage(); assert!(!starved.fits(mib)); assert!(!starved.spills(4 * mib), "a sixteenth of the query is always held"); assert!(starved.spills(4 * mib + 1)); drop(first); assert!(!starved.spills(32 * mib)); }
     #[test] fn stage_memory_takes_what_the_governor_has_left() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_limit(6 * mib); let query = QueryMemory::with_limit(&governor, 100 * mib); let stage = query.stage(); assert!(stage.fits(5 * mib)); assert!(stage.fits(5 * mib + 1)); assert_eq!(stage.held_bytes(), 5 * mib + 1); assert!(!stage.fits(7 * mib)); assert_eq!(governor.reserved_bytes(), 5 * mib + 1); }
 
     #[test] fn query_reservations_stay_within_the_operation_envelope() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_process_limit(256 * mib); let envelope = governor.profile().operation_budget_bytes; let _held = governor.reserve(MemoryClass::Query, envelope - mib).unwrap(); assert!(governor.reserve(MemoryClass::Query, 2 * mib).is_err()); assert!(governor.reserve(MemoryClass::Planner, 2 * mib).is_ok()); let mut grown = governor.reserve(MemoryClass::Query, mib / 2).unwrap(); assert!(grown.try_grow(mib).is_err()); assert_eq!(grown.bytes(), mib / 2); assert!(governor.admit(WorkloadClass::Query, "").is_err()); }
@@ -1379,10 +1332,11 @@ mod tests {
     #[test] fn arbitrary_limits_use_the_nearest_profile_and_keep_the_exact_limit() { let mib = 1024 * 1024; let gib = 1024 * mib; let profile_512m = MemoryProfileConfig::for_limit(512 * mib); assert_eq!(profile_512m.profile, MemoryProfile::Mib256); assert_eq!(profile_512m.process_limit_bytes, Some(512 * mib)); assert_eq!(profile_512m.runtime_reserve_bytes, 96 * mib); let profile_850m = MemoryProfileConfig::for_limit(850 * mib); assert_eq!(profile_850m.profile, MemoryProfile::Gib1); assert_eq!(profile_850m.process_limit_bytes, Some(850 * mib)); let profile_1500m = MemoryProfileConfig::for_limit(1536 * mib); assert_eq!(profile_1500m.profile, MemoryProfile::Gib1); assert_eq!(profile_1500m.process_limit_bytes, Some(1536 * mib)); let profile_2g = MemoryProfileConfig::for_limit(2 * gib); assert_eq!(profile_2g.profile, MemoryProfile::Gib1); assert_eq!(profile_2g.process_limit_bytes, Some(2 * gib)); }
     #[test] fn a_heavy_operation_waits_for_the_bytes_its_past_runs_held() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_process_limit(256 * mib); let query = QueryMemory::new(&governor); let run = |text| { let _permit = governor.admit(WorkloadClass::Query, text).unwrap(); let stage = query.stage(); assert!(stage.fits(60 * mib)); }; run("big"); let _held = governor.admit(WorkloadClass::Query, "other").unwrap(); let stage = query.stage(); assert!(stage.fits(60 * mib)); assert!(governor.admit(WorkloadClass::Query, "big").is_err()); assert!(governor.admit(WorkloadClass::Import, "").is_ok()); assert_eq!(governor.query_memory_snapshot().rejected_operations, 1); }
     #[test] fn a_reservation_may_wait_for_others_to_release() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_limit(10 * mib); let _first = governor.admit(WorkloadClass::Streaming, "").unwrap(); let held = governor.reserve(MemoryClass::Network, 8 * mib).unwrap(); assert!(governor.reserve_waiting(MemoryClass::Network, 4 * mib).is_err()); let waiter = { let governor = governor.clone(); std::thread::spawn(move || { let _second = governor.admit(WorkloadClass::Streaming, "").unwrap(); governor.reserve_waiting(MemoryClass::Network, 4 * mib).map(|reservation| reservation.bytes()) }) }; std::thread::sleep(Duration::from_millis(50)); drop(held); assert_eq!(waiter.join().unwrap().unwrap(), 4 * mib); }
-    #[test] fn a_stage_that_cannot_spill_waits_for_memory_others_release() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_process_limit(256 * mib); let _first = governor.admit(WorkloadClass::Streaming, "").unwrap(); let query = QueryMemory::new(&governor); let stage = query.stage(); assert!(stage.fits(80 * mib)); let waiter = { let governor = governor.clone(); std::thread::spawn(move || { let _second = governor.admit(WorkloadClass::Streaming, "").unwrap(); let query = QueryMemory::new(&governor); let held = query.stage().holds(50 * mib); held }) }; std::thread::sleep(Duration::from_millis(50)); assert!(!query.stage().holds(mib)); drop(stage); assert!(waiter.join().unwrap()); }
+    #[test] fn a_stage_that_cannot_spill_waits_for_memory_others_release() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_process_limit(256 * mib); let _first = governor.admit(WorkloadClass::Streaming, "").unwrap(); let query = QueryMemory::new(&governor); let stage = query.stage(); assert!(stage.fits(80 * mib)); let waiter = { let governor = governor.clone(); std::thread::spawn(move || { let _second = governor.admit(WorkloadClass::Streaming, "").unwrap(); let query = QueryMemory::new(&governor); let held = query.stage().holds(50 * mib); held }) }; std::thread::sleep(Duration::from_millis(50)); assert!(query.stage().holds(mib), "a query grows past the profile's query budget while the operations have room"); drop(stage); assert!(waiter.join().unwrap()); }
     #[test] fn a_queued_operation_runs_when_a_slot_frees() { let governor = MemoryGovernor::unlimited(); governor.set_query_slots(1, 1, Duration::from_secs(5)); let held = governor.admit(WorkloadClass::Query, "").unwrap(); let waiter = { let governor = governor.clone(); std::thread::spawn(move || governor.admit(WorkloadClass::Query, "").is_ok()) }; std::thread::sleep(Duration::from_millis(20)); assert_eq!(governor.query_memory_snapshot().waiting_operations, 1); drop(held); assert!(waiter.join().unwrap()); assert_eq!(governor.query_memory_snapshot().running_operations, 0); }
     #[test] fn a_queued_operation_is_rejected_after_the_wait_and_leaves_the_queue() { let governor = MemoryGovernor::unlimited(); governor.set_query_slots(1, 1, Duration::from_millis(30)); let _held = governor.admit(WorkloadClass::Streaming, "").unwrap(); assert!(governor.admit(WorkloadClass::Streaming, "").is_err()); let snapshot = governor.query_memory_snapshot(); assert_eq!((snapshot.waiting_operations, snapshot.rejected_operations, snapshot.running_operations), (0, 1, 1)); }
     #[test] fn a_waiting_heavy_operation_does_not_hold_back_streaming_ones() { let governor = MemoryGovernor::with_process_limit(256 * 1024 * 1024); governor.set_query_slots(1, 4, Duration::from_secs(5)); let query = governor.admit(WorkloadClass::Query, "").unwrap(); let heavy = { let governor = governor.clone(); std::thread::spawn(move || governor.admit(WorkloadClass::Import, "").is_ok()) }; std::thread::sleep(Duration::from_millis(20)); assert!(governor.admit(WorkloadClass::Streaming, "").is_ok()); assert_eq!(governor.query_memory_snapshot().waiting_operations, 1); drop(query); assert!(heavy.join().unwrap()); }
+    #[test] fn running_operations_share_the_threads() { let governor = MemoryGovernor::unlimited(); governor.set_query_slots(4, 4, Duration::from_secs(5)); let (first, second) = (governor.admit(WorkloadClass::Query, "a").unwrap(), governor.admit(WorkloadClass::Query, "b").unwrap()); assert!(running_operations() >= 2); assert!(crate::helpers::threads_now() <= (crate::helpers::max_threads() / 2).max(1)); drop((first, second)); }
     #[test] fn light_operations_have_their_own_slots() { let governor = MemoryGovernor::unlimited(); governor.set_query_slots(1, 1, Duration::from_millis(30)); let _heavy = governor.admit(WorkloadClass::Query, "").unwrap(); let light = governor.admit(WorkloadClass::Streaming, "").unwrap(); assert!(governor.admit(WorkloadClass::Query, "").is_err() && governor.admit(WorkloadClass::Streaming, "").is_err()); drop(light); assert!(governor.admit(WorkloadClass::Streaming, "").is_ok()); assert_eq!(governor.query_memory_snapshot().running_operations, 1); }
     #[test] fn admission_is_released_on_drop() { let governor = MemoryGovernor::with_process_limit(1024 * 1024 * 1024); { let _permit = governor.admit(WorkloadClass::Query, "").unwrap(); assert_eq!((governor.query_memory_snapshot().active_heavy_operations, governor.running_operations()), (1, 1)); } assert_eq!((governor.query_memory_snapshot().active_heavy_operations, governor.running_operations()), (0, 0)); }
     #[test] fn effective_profile_label_distinguishes_scaled_profiles() { const MIB: usize = 1024 * 1024; let scaled = MemoryProfileConfig::for_limit(2 * 1024 * MIB); assert_eq!(scaled.profile, MemoryProfile::Gib1); assert!(scaled.is_scaled()); assert_eq!(scaled.effective_profile_label(), "custom (base: 1g)"); let canonical = MemoryProfileConfig::for_limit(1024 * MIB); assert!(!canonical.is_scaled()); assert_eq!(canonical.effective_profile_label(), "1g"); }

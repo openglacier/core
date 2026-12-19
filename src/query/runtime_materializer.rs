@@ -19,6 +19,7 @@ use crate::{
 };
 
 use super::Stage;
+use super::total::Total;
 use super::codec::{encode_bytes, encode_document, encode_len, encode_projected_ref, encode_value, encode_varint, Decoder};
 use super::{
     apply_assignments, evaluate_predicate, executor::{compare_sort_values, PreparedInsertDocument}, plan_values::InsertDocument,
@@ -60,11 +61,6 @@ impl NearSpec {
             query: Arc::from(query),
             query_norm,
         })
-    }
-
-    #[must_use]
-    pub(crate) const fn field(&self) -> &ExpressionFieldPath {
-        &self.field
     }
 
     pub(crate) fn distance_value(&self, value: &Value) -> ExecutionResult<f64> {
@@ -155,8 +151,8 @@ impl QueryRuntime {
         apply_assignments(assignments, document)
     }
 
-    pub fn prepare_streaming_load( &self, collection: &CollectionId, storage: &dyn StorageRead, mode: PhysicalLoadMode, chunks: &[Arc<str>], ) -> ExecutionResult<Vec<StreamingLoadMutation>> {
-        self.streaming_load.materialize(collection, storage, mode, chunks)
+    pub fn prepare_streaming_load( &self, collection: &CollectionId, storage: &dyn StorageRead, mode: PhysicalLoadMode, chunks: &[Arc<str>], dates: &[Arc<str>], ) -> ExecutionResult<Vec<StreamingLoadMutation>> {
+        self.streaming_load.materialize(collection, storage, mode, chunks, dates)
     }
 
     pub fn apply_load(&self, _target: &str, document: &Document) -> ExecutionResult<Arc<Document>> {
@@ -173,10 +169,6 @@ impl QueryRuntime {
 
     pub fn distinct_key( &self, fields: &[ExpressionFieldPath], document: &Document, ) -> ExecutionResult<Arc<[u8]>> {
         self.materializer.materialize_distinct_key(fields, document)
-    }
-
-    pub fn write_distinct_key( &self, fields: &[ExpressionFieldPath], document: &Document, key: &mut Vec<u8>, ) -> ExecutionResult<()> {
-        self.materializer.write_distinct_key(fields, document, key)
     }
 
     /// [`RuntimeMaterializer::write_bounded_distinct_key`].
@@ -207,7 +199,7 @@ struct StreamingLoadMaterializer {
 }
 
 impl StreamingLoadMaterializer {
-    fn materialize( &self, collection: &CollectionId, storage: &dyn StorageRead, mode: PhysicalLoadMode, chunks: &[Arc<str>], ) -> ExecutionResult<Vec<StreamingLoadMutation>> {
+    fn materialize( &self, collection: &CollectionId, storage: &dyn StorageRead, mode: PhysicalLoadMode, chunks: &[Arc<str>], dates: &[Arc<str>], ) -> ExecutionResult<Vec<StreamingLoadMutation>> {
         let mut mutations = Vec::new();
         let mut seen = BTreeSet::new();
 
@@ -242,7 +234,7 @@ impl StreamingLoadMaterializer {
                     generated_ids.as_mut().and_then(Iterator::next)
                 };
                 let generated = generated_id.is_some();
-                let (id, incoming) = self.materialize_row(object, generated_id)?;
+                let (id, incoming) = self.materialize_row(object, generated_id, dates)?;
 
                 // IDs reserved by this materializer are fresh by construction. Avoid the
                 // duplicate-set insertion and storage existence lookup on the hot path for
@@ -306,7 +298,7 @@ impl StreamingLoadMaterializer {
         Ok(mutations)
     }
 
-    fn materialize_row( &self, object: &serde_json::Map<String, serde_json::Value>, generated_id: Option<DocumentId>, ) -> ExecutionResult<(DocumentId, Document)> {
+    fn materialize_row( &self, object: &serde_json::Map<String, serde_json::Value>, generated_id: Option<DocumentId>, dates: &[Arc<str>], ) -> ExecutionResult<(DocumentId, Document)> {
         let id = match object.get("_id") {
             Some(serde_json::Value::String(value)) => {
                 DocumentId::parse(value).map_err(|error| {
@@ -324,8 +316,14 @@ impl StreamingLoadMaterializer {
 
         let mut document = Document::new();
         for (name, value) in object {
+            // A declared date (or month) is a `YYYY-MM-DD` text, or epoch milliseconds as the imports of a month wrote them.
+            let date = match value {
+                serde_json::Value::String(text) if dates.iter().any(|date| **date == **name) => crate::query::dates::typed(text).filter(|value| matches!(value, Value::Date(_))),
+                serde_json::Value::Number(number) if dates.iter().any(|date| **date == **name) => number.as_i64().filter(|millis| *millis >= crate::query::dates::EPOCH_MILLIS_FLOOR).map(|millis| Value::date(crate::query::dates::day_of(millis))),
+                _ => None,
+            };
             if name != "_id" {
-                document.insert(name.as_str(), json_to_value(value).map_err(ExecutionError::mutation)?);
+                document.insert(name.as_str(), date.map_or_else(|| json_to_value(value).map_err(ExecutionError::mutation), Ok)?);
             }
         }
         Ok((id, document))
@@ -333,13 +331,6 @@ impl StreamingLoadMaterializer {
 }
 
 impl RuntimeMaterializer {
-    /// Creates the default materializer.
-    #[must_use]
-    #[inline]
-    pub const fn new() -> Self {
-        Self
-    }
-
     /// Applies the standard read-only document transformation stages.
     ///
     /// The stage is compiled from its text for this one call; plans hold a
@@ -359,7 +350,7 @@ impl RuntimeMaterializer {
     /// execution error.
     pub fn materialize_sort_comparison( &self, keys: &[SortKey], left: &Document, right: &Document, ) -> ExecutionResult<Ordering> {
         for key in keys {
-            let ordering = compare_sort_values(path_value(left, key.field()), path_value(right, key.field()), key)?;
+            let ordering = compare_sort_values(path_value(left, &key.field), path_value(right, &key.field), key)?;
             if ordering != Ordering::Equal {
                 return Ok(ordering);
             }
@@ -407,28 +398,6 @@ impl RuntimeMaterializer {
                     }
                     None => key.push(0),
                 }
-            }
-        }
-        Ok(())
-    }
-
-    /// Encodes the full-document equality key of the document holding the
-    /// present values, byte-for-byte as [`Self::write_distinct_key`] does for
-    /// it. `fields` are every top-level field in name order (the document's
-    /// own order) and `indexes` maps them into `values`.
-    pub fn write_projected_ref_document_key( &self, fields: &[ExpressionFieldPath], values: &[Option<crate::storage::ProjectedValueRef<'_>>], indexes: &[usize], key: &mut Vec<u8>, ) -> ExecutionResult<()> {
-        if fields.len() != indexes.len() || indexes.iter().any(|index| *index >= values.len()) {
-            return Err(ExecutionError::evaluation(
-                "projected document distinct slots do not match the source layout",
-            ));
-        }
-        key.clear();
-        key.push(0);
-        encode_len(key, indexes.iter().filter(|index| values[**index].is_some()).count());
-        for (field, index) in fields.iter().zip(indexes) {
-            if let Some(value) = &values[*index] {
-                encode_bytes(key, field.first().as_bytes());
-                encode_projected_ref(key, value);
             }
         }
         Ok(())
@@ -575,7 +544,7 @@ fn resolve_batch_keys(table: &mut super::keys::KeyTable, columns: &[Option<&supe
             Some(&index) if index != u32::MAX => index,
             _ => {
                 values.clear();
-                values.extend((0..columns.len()).map(|field| table.value(key, field).map(ProjectedValueRef::borrowed)));
+                values.extend((0..columns.len()).map(|field| table.value(key, field).map(ProjectedValueRef::from_cow)));
                 let index = resolve(&values) as u32;
                 if key as usize >= resolved.len() {
                     resolved.resize(key as usize + 1, u32::MAX);
@@ -620,12 +589,12 @@ impl IncrementalPivotAccumulator for DefaultIncrementalPivotAccumulator {
                 slot => {
                     let name = if measures == 1 { label } else { label + 1 + measure.output_name().len() };
                     self.bytes = self.bytes.saturating_add(PIVOT_ENTRY_BYTES + name * 2);
-                    slot.insert(MeasureState::new(measure.aggregate()))
+                    slot.insert(MeasureState::new(measure.aggregate))
                 }
             };
             let before = cell.retained_bytes();
             // Pivot cells skip missing values, except `count`, which counts rows.
-            if measure.aggregate() == PivotAggregate::Count {
+            if measure.aggregate == PivotAggregate::Count {
                 cell.push(Some(&Value::Bool(true)))?;
             } else if value.is_some() {
                 cell.push_ref(value.as_ref())?;
@@ -767,7 +736,7 @@ impl DefaultIncrementalPivotAccumulator {
     fn fold_batch(&mut self, groups: &[u32], indexes: &[u32], values: &[Option<&super::Column>], selection: &[u32]) -> ExecutionResult<()> {
         use super::Tag;
         let measures = self.specification.values().len();
-        let aggregates = self.specification.values().iter().map(|measure| (measure.aggregate(), measure.output_name().len())).collect::<Vec<_>>();
+        let aggregates = self.specification.values().iter().map(|measure| (measure.aggregate, measure.output_name().len())).collect::<Vec<_>>();
         for (index, (aggregate, name_length)) in aggregates.into_iter().enumerate() {
             let column = values.get(index).copied().flatten();
             for (position, &row) in selection.iter().enumerate() {
@@ -794,13 +763,8 @@ impl DefaultIncrementalPivotAccumulator {
                 let row = row as usize;
                 match (&*cell, column.tag(row)) {
                     (_, Tag::Missing) => {}
-                    (MeasureState::Sum { .. } | MeasureState::Avg { .. }, tag) => {
-                        let number = match tag {
-                            Tag::Signed => Number::Signed(column.bits(row) as i64),
-                            Tag::Unsigned => Number::Unsigned(column.bits(row)),
-                            Tag::Float => Number::Float(f64::from_bits(column.bits(row))),
-                            _ => continue,
-                        };
+                    (MeasureState::Sum { .. } | MeasureState::Avg { .. }, _) => {
+                        let Some(number) = column.number(row) else { continue };
                         cell.push_number(number)?;
                     }
                     _ => {
@@ -818,7 +782,7 @@ impl DefaultIncrementalPivotAccumulator {
     fn push_with<'a>(&mut self, get: impl Fn(&ExpressionFieldPath) -> Option<&'a Value>) -> ExecutionResult<()> {
         let refs = |paths: &[ExpressionFieldPath]| paths.iter().map(|path| get(path).map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
         let (rows, columns) = (refs(self.specification.rows()), refs(self.specification.columns()));
-        let values = self.specification.values().iter().map(|value| get(value.field()).map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
+        let values = self.specification.values().iter().map(|value| get(&value.field).map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
         self.push_refs(&rows, &columns, &values)
     }
 
@@ -959,6 +923,7 @@ fn compare_extreme_values(left: &Value, right: &Value) -> ExecutionResult<std::c
             .ok_or_else(|| ExecutionError::evaluation("min/max cannot compare non-finite numbers")),
         (Value::String(left), Value::String(right)) => Ok(left.cmp(right)),
         (Value::Bool(left), Value::Bool(right)) => Ok(left.cmp(right)),
+        (Value::Date(_) | Value::Timestamp(_), Value::Date(_) | Value::Timestamp(_)) => Ok(left.instant().cmp(&right.instant())),
         _ => Err(ExecutionError::evaluation(format!(
             "min/max requires comparable values of the same scalar type, found {left:?} and {right:?}"
         ))),
@@ -1002,22 +967,30 @@ struct GroupMeasure {
     source: Option<ExpressionFieldPath>,
     /// Order field of `first … by` and `last … by`.
     order: Option<ExpressionFieldPath>,
-    alias: String,
+    /// Shared by every row the group gives.
+    alias: Arc<str>,
 }
+
+const _: () = assert!(std::mem::size_of::<MeasureState>() == 32);
 
 /// Running state of one `group` measure or `pivot` cell.
 #[derive(Clone, Debug)]
 pub(super) enum MeasureState {
-    /// `integer` stays exact while every term is an integer and the total fits in i64.
-    Sum { seen: bool, integer: Option<i64>, total: f64 },
-    Avg { count: u64, total: f64 },
-    /// Smallest (`minimum`) or largest non-null value.
-    Extreme { minimum: bool, value: Option<Value> },
-    /// Value of the first row, or of the latest row when `last`.
-    Pick { last: bool, value: Option<Value> },
-    /// The pair `[order, value]` of smallest order, or of largest when
-    /// `last` ([`Self::push_ordered`]); a pushed value is such a pair.
-    Ordered { last: bool, value: Option<Value> },
+    /// `total` stays exact while it can ([`Total`]), whatever the order of the rows; null before a number.
+    Sum { total: Total },
+    /// The average divides its exact `total`, as a sum's.
+    Avg { count: u64, total: Total },
+    /// Smallest or largest non-null value. Each kind of measure is its own variant, without a flag beside
+    /// its value: a state holds 32 bytes.
+    Min { value: Option<Value> },
+    Max { value: Option<Value> },
+    /// Value of the first row, or of the latest row.
+    First { value: Option<Value> },
+    Last { value: Option<Value> },
+    /// The pair `[order, value]` of smallest order, or of largest for `LastBy` ([`Self::push_ordered`]); a
+    /// pushed value is such a pair.
+    FirstBy { value: Option<Value> },
+    LastBy { value: Option<Value> },
     Count(u64),
     /// Every value neither missing nor null, in input order.
     List(Vec<Value>),
@@ -1026,15 +999,15 @@ pub(super) enum MeasureState {
 impl MeasureState {
     pub(super) const fn new(aggregate: PivotAggregate) -> Self {
         match aggregate {
-            PivotAggregate::Sum => Self::Sum { seen: false, integer: Some(0), total: 0.0 },
-            PivotAggregate::Average => Self::Avg { count: 0, total: 0.0 },
-            PivotAggregate::Minimum => Self::Extreme { minimum: true, value: None },
-            PivotAggregate::Maximum => Self::Extreme { minimum: false, value: None },
-            PivotAggregate::First => Self::Pick { last: false, value: None },
-            PivotAggregate::Last => Self::Pick { last: true, value: None },
+            PivotAggregate::Sum => Self::Sum { total: Total::ZERO },
+            PivotAggregate::Average => Self::Avg { count: 0, total: Total::ZERO },
+            PivotAggregate::Minimum => Self::Min { value: None },
+            PivotAggregate::Maximum => Self::Max { value: None },
+            PivotAggregate::First => Self::First { value: None },
+            PivotAggregate::Last => Self::Last { value: None },
             PivotAggregate::Count => Self::Count(0),
-            PivotAggregate::FirstBy => Self::Ordered { last: false, value: None },
-            PivotAggregate::LastBy => Self::Ordered { last: true, value: None },
+            PivotAggregate::FirstBy => Self::FirstBy { value: None },
+            PivotAggregate::LastBy => Self::LastBy { value: None },
             PivotAggregate::List => Self::List(Vec::new()),
         }
     }
@@ -1042,7 +1015,7 @@ impl MeasureState {
     /// Bytes retained beyond the fixed overhead of the state.
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Extreme { value, .. } | Self::Pick { value, .. } | Self::Ordered { value, .. } => optional_value_bytes(value),
+            Self::Min { value } | Self::Max { value } | Self::First { value } | Self::Last { value } | Self::FirstBy { value } | Self::LastBy { value } => optional_value_bytes(value),
             Self::Sum { .. } | Self::Avg { .. } | Self::Count(_) => 0,
             Self::List(values) => values.iter().map(|value| 16 + optional_value_bytes(&Some(value.clone()))).sum(),
         }
@@ -1058,15 +1031,11 @@ impl MeasureState {
                     self.push_number(number)?;
                 }
             }
-            Self::Extreme { minimum, value: current } => {
-                update_extreme(current, value.filter(|value| !value.is_null()).cloned(), *minimum)?;
-            }
-            Self::Pick { last, value: current } => {
-                if *last || current.is_none() {
-                    *current = Some(value.cloned().unwrap_or_else(Value::null));
-                }
-            }
-            Self::Ordered { .. } => {
+            Self::Min { value: current } => update_extreme(current, value.filter(|value| !value.is_null()).cloned(), true)?,
+            Self::Max { value: current } => update_extreme(current, value.filter(|value| !value.is_null()).cloned(), false)?,
+            Self::First { value: current @ None } | Self::Last { value: current } => *current = Some(value.cloned().unwrap_or_else(Value::null)),
+            Self::First { .. } => {}
+            Self::FirstBy { .. } | Self::LastBy { .. } => {
                 if let Some(Value::Array(pair)) = value {
                     self.push_ordered(pair.first().map(ProjectedValueRef::borrowed).as_ref(), pair.get(1).map(ProjectedValueRef::borrowed).as_ref())?;
                 }
@@ -1091,6 +1060,7 @@ impl MeasureState {
             Some(ProjectedValueRef::Float(value)) => Some(Number::Float(*value)),
             _ => None,
         };
+        let minimum = matches!(self, Self::Min { .. });
         match self {
             Self::Sum { .. } | Self::Avg { .. } => {
                 if let Some(number) = number {
@@ -1103,9 +1073,9 @@ impl MeasureState {
                 }
             }
             // The first value is kept: later rows change nothing.
-            Self::Pick { last: false, value: Some(_) } => {}
+            Self::First { value: Some(_) } => {}
             // Compared borrowed: a value is built only when it replaces the current one.
-            Self::Extreme { minimum, value: current } => {
+            Self::Min { value: current } | Self::Max { value: current } => {
                 let Some(candidate) = value.filter(|value| !matches!(value, ProjectedValueRef::Null)) else {
                     return Ok(());
                 };
@@ -1113,14 +1083,14 @@ impl MeasureState {
                     None => true,
                     Some(existing) => {
                         let ordering = compare_ref(candidate, existing)?;
-                        if *minimum { ordering.is_lt() } else { ordering.is_gt() }
+                        if minimum { ordering.is_lt() } else { ordering.is_gt() }
                     }
                 };
                 if replace {
                     *current = Some(candidate.to_value());
                 }
             }
-            Self::Pick { .. } | Self::Ordered { .. } | Self::List(_) => {
+            Self::First { .. } | Self::Last { .. } | Self::FirstBy { .. } | Self::LastBy { .. } | Self::List(_) => {
                 self.push(value.map(ProjectedValueRef::to_value).as_ref())?;
             }
         }
@@ -1131,8 +1101,9 @@ impl MeasureState {
     /// a minimum or maximum holding a number: compared in place, as floats.
     #[inline(always)]
     fn push_extreme(&mut self, float: f64, cell: ProjectedValueRef<'_>) -> ExecutionResult<()> {
-        if let Self::Extreme { minimum, value: Some(Value::Number(existing)) } = self {
-            let wanted = if *minimum { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+        let minimum = matches!(self, Self::Min { .. });
+        if let Self::Min { value: Some(Value::Number(existing)) } | Self::Max { value: Some(Value::Number(existing)) } = self {
+            let wanted = if minimum { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
             match float.partial_cmp(&existing.to_f64()) {
                 Some(ordering) if ordering == wanted => *existing = *cell.to_value().as_number().expect("a number cell"),
                 Some(_) => {}
@@ -1148,13 +1119,14 @@ impl MeasureState {
     /// smallest order is kept, or of largest when `last`; equal orders keep
     /// the first row, or the latest when `last`.
     fn push_ordered(&mut self, order: Option<&ProjectedValueRef<'_>>, value: Option<&ProjectedValueRef<'_>>) -> ExecutionResult<()> {
-        let (Self::Ordered { last, value: current }, Some(order)) = (self, order.filter(|order| !matches!(order, ProjectedValueRef::Null))) else {
+        let last = matches!(self, Self::LastBy { .. });
+        let (Self::FirstBy { value: current } | Self::LastBy { value: current }, Some(order)) = (self, order.filter(|order| !matches!(order, ProjectedValueRef::Null))) else {
             return Ok(());
         };
         let replace = match current {
             Some(Value::Array(pair)) => {
                 let ordering = compare_ref(order, &pair[0])?;
-                if *last { ordering.is_ge() } else { ordering.is_lt() }
+                if last { ordering.is_ge() } else { ordering.is_lt() }
             }
             _ => true,
         };
@@ -1168,16 +1140,9 @@ impl MeasureState {
     #[inline(always)]
     fn push_number(&mut self, number: Number) -> ExecutionResult<()> {
         match self {
-            Self::Sum { seen, integer, total } => {
-                // Once inexact, a sum stays so: no term is looked at again.
-                if let Some(sum) = *integer {
-                    *integer = number.to_i64().and_then(|term| sum.checked_add(term));
-                }
-                *total += number.to_f64();
-                *seen = true;
-            }
+            Self::Sum { total } => total.add(number),
             Self::Avg { count, total } => {
-                *total += number.to_f64();
+                total.add(number);
                 *count = count.checked_add(1).ok_or_else(|| {
                     ExecutionError::evaluation("group count exceeds the supported u64 range")
                 })?;
@@ -1191,22 +1156,24 @@ impl MeasureState {
     fn merge(&mut self, other: Self) -> ExecutionResult<()> {
         let overflow = || ExecutionError::evaluation("group count exceeds the supported u64 range");
         match (self, other) {
-            (Self::Sum { seen, integer, total }, Self::Sum { seen: other_seen, integer: other_integer, total: other_total }) => {
-                *integer = integer.zip(other_integer).and_then(|(left, right)| left.checked_add(right));
-                *total += other_total;
-                *seen |= other_seen;
-            }
+            (Self::Sum { total }, Self::Sum { total: other }) => total.merge(other),
             (Self::Avg { count, total }, Self::Avg { count: other_count, total: other_total }) => {
-                *total += other_total;
+                total.merge(other_total);
                 *count = count.checked_add(other_count).ok_or_else(overflow)?;
             }
-            (Self::Extreme { minimum, value }, Self::Extreme { value: other, .. }) => update_extreme(value, other, *minimum)?,
-            (Self::Pick { last, value }, Self::Pick { value: other, .. }) => {
-                if value.is_none() || (*last && other.is_some()) {
+            (Self::Min { value }, Self::Min { value: other }) => update_extreme(value, other, true)?,
+            (Self::Max { value }, Self::Max { value: other }) => update_extreme(value, other, false)?,
+            (Self::First { value }, Self::First { value: other }) => {
+                if value.is_none() {
                     *value = other;
                 }
             }
-            (state @ Self::Ordered { .. }, Self::Ordered { value: other, .. }) => state.push(other.as_ref())?,
+            (Self::Last { value }, Self::Last { value: other }) => {
+                if value.is_none() || other.is_some() {
+                    *value = other;
+                }
+            }
+            (state @ (Self::FirstBy { .. } | Self::LastBy { .. }), Self::FirstBy { value: other } | Self::LastBy { value: other }) => state.push(other.as_ref())?,
             (Self::Count(count), Self::Count(other)) => *count = count.checked_add(other).ok_or_else(overflow)?,
             (Self::List(values), Self::List(other)) => values.extend(other),
             _ => return Err(ExecutionError::evaluation("group partial state does not match its measure")),
@@ -1214,22 +1181,52 @@ impl MeasureState {
         Ok(())
     }
 
+    /// [`Self::merge`] of a state [`Self::encode`] wrote, of the same `aggregate`: sums, averages and counts add
+    /// what they read in place, without a state of their own.
+    fn merge_encoded(&mut self, aggregate: PivotAggregate, input: &mut Decoder<'_>) -> ExecutionResult<()> {
+        let overflow = || ExecutionError::evaluation("group count exceeds the supported u64 range");
+        match self {
+            Self::Sum { total } => match input.byte()? {
+                0 => {}
+                1 => total.merge(decode_total(input)?),
+                _ => return Err(ExecutionError::evaluation("invalid compact group sum")),
+            },
+            Self::Avg { count, total } => {
+                *count = count.checked_add(input.varint()?).ok_or_else(overflow)?;
+                total.merge(decode_total(input)?);
+            }
+            Self::Count(count) => *count = count.checked_add(input.varint()?).ok_or_else(overflow)?,
+            state => state.merge(Self::decode(aggregate, input)?)?,
+        }
+        Ok(())
+    }
+
+    /// [`Self::merge`] of a state left as it is: sums, averages and counts add it, others merge a copy.
+    fn merge_from(&mut self, other: &Self) -> ExecutionResult<()> {
+        match (&mut *self, other) {
+            (Self::Sum { total }, Self::Sum { total: other }) => total.merge(*other),
+            (Self::Avg { count, total }, Self::Avg { count: other_count, total: other_total }) => {
+                *count = count.checked_add(*other_count).ok_or_else(|| ExecutionError::evaluation("group count exceeds the supported u64 range"))?;
+                total.merge(*other_total);
+            }
+            (Self::Count(count), Self::Count(other)) => *count = count.checked_add(*other).ok_or_else(|| ExecutionError::evaluation("group count exceeds the supported u64 range"))?,
+            _ => self.merge(other.clone())?,
+        }
+        Ok(())
+    }
+
     fn encode(&self, output: &mut Vec<u8>) {
         match self {
-            Self::Sum { seen: false, .. } => output.push(0),
-            Self::Sum { integer: Some(integer), .. } => {
-                output.push(2);
-                output.extend_from_slice(&(*integer as u64).to_be_bytes());
-            }
-            Self::Sum { total, .. } => {
+            Self::Sum { total } if !total.seen => output.push(0),
+            Self::Sum { total } => {
                 output.push(1);
-                output.extend_from_slice(&total.to_bits().to_be_bytes());
+                encode_total(output, total);
             }
             Self::Avg { count, total } => {
                 encode_varint(output, *count);
-                output.extend_from_slice(&total.to_bits().to_be_bytes());
+                encode_total(output, total);
             }
-            Self::Extreme { value, .. } | Self::Pick { value, .. } | Self::Ordered { value, .. } => match value {
+            Self::Min { value } | Self::Max { value } | Self::First { value } | Self::Last { value } | Self::FirstBy { value } | Self::LastBy { value } => match value {
                 Some(value) => {
                     output.push(1);
                     encode_value(output, value);
@@ -1247,17 +1244,13 @@ impl MeasureState {
     fn decode(aggregate: PivotAggregate, input: &mut Decoder<'_>) -> ExecutionResult<Self> {
         let mut state = Self::new(aggregate);
         match &mut state {
-            Self::Sum { seen, integer, total } => match input.byte()? {
+            Self::Sum { total } => match input.byte()? {
                 0 => {}
-                1 => (*seen, *integer, *total) = (true, None, f64::from_bits(input.u64()?)),
-                2 => {
-                    let value = input.u64()? as i64;
-                    (*seen, *integer, *total) = (true, Some(value), value as f64);
-                }
+                1 => *total = decode_total(input)?,
                 _ => return Err(ExecutionError::evaluation("invalid compact group sum")),
             },
-            Self::Avg { count, total } => (*count, *total) = (input.varint()?, f64::from_bits(input.u64()?)),
-            Self::Extreme { value, .. } | Self::Pick { value, .. } | Self::Ordered { value, .. } => {
+            Self::Avg { count, total } => (*count, *total) = (input.varint()?, decode_total(input)?),
+            Self::Min { value } | Self::Max { value } | Self::First { value } | Self::Last { value } | Self::FirstBy { value } | Self::LastBy { value } => {
                 *value = match input.byte()? {
                     0 => None,
                     1 => Some(input.value()?),
@@ -1277,13 +1270,12 @@ impl MeasureState {
     /// Final value, or `None` for a sum that never saw a number.
     pub(super) fn finish(self) -> ExecutionResult<Option<Value>> {
         Ok(match self {
-            Self::Sum { seen: false, .. } => None,
-            Self::Sum { integer: Some(integer), .. } => Some(Value::signed(integer)),
-            Self::Sum { total, .. } => Some(float_value(total)?),
+            Self::Sum { total } if !total.seen => None,
+            Self::Sum { total } => Some(match total.number() { Number::Float(total) => float_value(total)?, number => Value::Number(number) }),
             Self::Avg { count: 0, .. } => Some(Value::null()),
-            Self::Avg { count, total } => Some(float_value(total / count as f64)?),
-            Self::Extreme { value, .. } | Self::Pick { value, .. } => Some(value.unwrap_or_else(Value::null)),
-            Self::Ordered { value, .. } => Some(match value {
+            Self::Avg { count, total } => Some(float_value(total.to_f64() / count as f64)?),
+            Self::Min { value } | Self::Max { value } | Self::First { value } | Self::Last { value } => Some(value.unwrap_or_else(Value::null)),
+            Self::FirstBy { value } | Self::LastBy { value } => Some(match value {
                 Some(Value::Array(pair)) => pair.get(1).cloned().unwrap_or_else(Value::null),
                 _ => Value::null(),
             }),
@@ -1312,7 +1304,6 @@ struct DefaultIncrementalGroupAccumulator {
     count: u64,
     states: Vec<MeasureState>,
     /// Position of each key and measure source in the required input fields.
-    projected_key_indexes: Arc<[usize]>,
     projected_measure_indexes: Arc<[Option<usize>]>,
     /// Position of each ordered measure's order field.
     projected_order_indexes: Arc<[Option<usize>]>,
@@ -1335,7 +1326,6 @@ impl DefaultIncrementalGroupAccumulator {
         let position = |source: &ExpressionFieldPath| {
             required.iter().position(|field| field == source).expect("group input field is required")
         };
-        let projected_key_indexes = keys.iter().map(|key| position(&key.source)).collect();
         let projected_measure_indexes = measures.iter().map(|measure| measure.source.as_ref().map(position)).collect();
         let projected_order_indexes = measures.iter().map(|measure| measure.order.as_ref().map(position)).collect();
         Ok(Self {
@@ -1344,7 +1334,6 @@ impl DefaultIncrementalGroupAccumulator {
             measures: Arc::from(measures),
             key_values: None,
             count: 0,
-            projected_key_indexes,
             projected_measure_indexes,
             projected_order_indexes,
         })
@@ -1383,35 +1372,26 @@ impl DefaultIncrementalGroupAccumulator {
 }
 
 impl IncrementalGroupAccumulator for DefaultIncrementalGroupAccumulator {
+    fn fresh(&self) -> Option<Box<dyn IncrementalGroupAccumulator>> {
+        Some(Box::new(Self {
+            states: self.measures.iter().map(|measure| MeasureState::new(measure.aggregate)).collect(),
+            key_values: None,
+            count: 0,
+            ..self.clone()
+        }))
+    }
+
     fn push(&mut self, document: &Document) -> ExecutionResult<()> {
         self.init_keys(|this| this.keys.iter().map(|key| path_value(document, &key.source).cloned()).collect());
         let measures = Arc::clone(&self.measures);
         self.push_row(|index, order| if order { &measures[index].order } else { &measures[index].source }.as_ref().and_then(|source| path_value(document, source)))
     }
 
-    fn push_projected_values(&mut self, values: &[Option<Value>]) -> ExecutionResult<bool> {
-        self.init_keys(|this| this.projected_key_indexes.iter().map(|index| values.get(*index).cloned().flatten()).collect());
-        let (indexes, orders) = (Arc::clone(&self.projected_measure_indexes), Arc::clone(&self.projected_order_indexes));
-        self.push_row(|index, order| if order { orders[index] } else { indexes[index] }.and_then(|slot| values.get(slot)).and_then(Option::as_ref))?;
-        Ok(true)
-    }
-
-    fn push_projected_value_refs( &mut self, values: &[Option<crate::storage::ProjectedValueRef<'_>>], source_slots: &[usize], ) -> ExecutionResult<bool> {
-        let resolve = |index: usize| {
-            values
-                .get(source_slots.get(index).copied().unwrap_or(usize::MAX))
-                .and_then(Option::as_ref)
-        };
-        self.init_keys(|this| this.projected_key_indexes.iter().map(|index| resolve(*index).map(ProjectedValueRef::to_value)).collect());
-        self.count_row()?;
-        for ((state, slot), order) in self.states.iter_mut().zip(self.projected_measure_indexes.iter()).zip(self.projected_order_indexes.iter()) {
-            push_slots(state, *slot, *order, resolve)?;
-        }
-        Ok(true)
-    }
-
     fn into_dense(self: Box<Self>) -> Option<DenseGroups> {
-        Some(DenseGroups { template: *self, keys: Vec::new(), counts: Vec::new(), states: Vec::new(), last_rows: Vec::new(), touched: Vec::new(), blocks: 0, in_runs: false })
+        let rows: Arc<[bool]> = self.measures.iter().map(|measure| measure.aggregate == PivotAggregate::Count && measure.source.is_none() && measure.order.is_none()).collect();
+        let blank: Arc<[MeasureState]> = self.states.iter().zip(rows.iter()).filter(|(_, rows)| !**rows).map(|(state, _)| state.clone()).collect();
+        let lanes = rows.iter().scan(0, |lane, rows| Some(if *rows { usize::MAX } else { *lane += 1; *lane - 1 })).collect();
+        Some(DenseGroups { template: *self, keys: Vec::new(), counts: Vec::new(), states: Vec::new(), last_rows: Vec::new(), touched: Vec::new(), blocks: 0, in_runs: false, units: Vec::new(), rows, stride: blank.len(), blank, lanes })
     }
 
     fn compact_partial(&self) -> ExecutionResult<Option<Vec<u8>>> {
@@ -1450,8 +1430,7 @@ impl IncrementalGroupAccumulator for DefaultIncrementalGroupAccumulator {
             ExecutionError::evaluation("group count exceeds the supported u64 range")
         })?;
         for index in 0..self.measures.len() {
-            let partial = MeasureState::decode(self.measures[index].aggregate, &mut input)?;
-            self.states[index].merge(partial)?;
+            self.states[index].merge_encoded(self.measures[index].aggregate, &mut input)?;
         }
         input.finish()?;
         Ok(true)
@@ -1471,21 +1450,22 @@ fn group_document(keys: &[IncrementalGroupKey], measures: &[GroupMeasure], key_v
         let value = value.unwrap_or_else(Value::null);
         match key.output.len() {
             _ if !wanted(key.output.first()) => {}
-            1 => drop(document.insert(key.output.first(), value)),
+            1 => drop(document.insert(Arc::clone(key.output.first_shared()), value)),
             _ => insert_path(&mut document, &key.output.iter().collect::<Vec<_>>(), value),
         }
     }
     let mut emitted = false;
     for (measure, state) in measures.iter().zip(states) {
         if let Some(value) = state.finish()? {
-            if wanted(measure.alias.as_str()) {
-                document.insert(measure.alias.as_str(), value);
+            if wanted(&measure.alias) {
+                document.insert(Arc::clone(&measure.alias), value);
             }
             emitted = true;
         }
     }
     if !emitted && wanted("count") {
-        document.insert("count", Value::unsigned(count));
+        static COUNT: std::sync::LazyLock<Arc<str>> = std::sync::LazyLock::new(|| Arc::from("count"));
+        document.insert(Arc::clone(&COUNT), Value::unsigned(count));
     }
     Ok(document)
 }
@@ -1505,6 +1485,16 @@ pub struct DenseGroups {
     /// Blocks folded, and whether rows run in groups ([`Self::fold_block`]).
     blocks: u32,
     in_runs: bool,
+    /// Per measure, the unit its float columns are read in ([`Total::float_unit`]).
+    units: Vec<i32>,
+    /// Per measure, whether it counts rows (`count` of no field): its value is the group's count, read from
+    /// `counts`, its state left as it is ([`Self::states`]).
+    rows: Arc<[bool]>,
+    /// States per group in `states`: one per measure but those counting rows.
+    stride: usize,
+    /// The states of a new group, and per measure its place among them (`usize::MAX`: it counts rows).
+    blank: Arc<[MeasureState]>,
+    lanes: Arc<[usize]>,
 }
 
 impl DenseGroups {
@@ -1513,8 +1503,8 @@ impl DenseGroups {
     #[must_use]
     pub fn group_bytes(&self) -> usize {
         let owned = |state: &MeasureState| if matches!(state, MeasureState::Sum { .. } | MeasureState::Avg { .. } | MeasureState::Count(_)) { 0 } else { 64 };
-        let measures = self.template.states.iter().map(|state| std::mem::size_of::<MeasureState>() + owned(state)).sum::<usize>();
-        2 * (std::mem::size_of::<Option<Vec<Option<Value>>>>() + std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + measures)
+        let measures = self.blank.iter().map(|state| std::mem::size_of::<MeasureState>() + owned(state)).sum::<usize>();
+        2 * (std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + measures)
     }
 
     /// Group of a row folded into no group ([`Self::push_batch`]).
@@ -1522,34 +1512,33 @@ impl DenseGroups {
 
     /// Groups created so far (evicted ones included).
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.keys.len()
+    pub(crate) fn len(&self) -> usize {
+        self.counts.len()
     }
 
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+    /// Sets the key values of `group`: only groups given some hold a slot in `keys` (a `group` whose keys
+    /// stay in its key table holds none).
+    fn put_keys(&mut self, group: usize, keys: Vec<Option<Value>>) {
+        if self.keys.len() <= group {
+            self.keys.resize_with(group + 1, || None);
+        }
+        self.keys[group] = Some(keys);
     }
 
-    /// Creates a group whose key values are read from `values` (the group
-    /// input fields of its first row).
-    pub fn add(&mut self, values: &[Option<ProjectedValueRef<'_>>]) -> u32 {
-        let group = self.keys.len() as u32;
-        self.keys.push(Some(self.template.projected_key_indexes.iter().map(|index| values.get(*index).and_then(Option::as_ref).map(ProjectedValueRef::to_value)).collect()));
-        self.counts.push(0);
-        self.states.extend_from_slice(&self.template.states);
-        group
+    /// The states of a new group.
+    fn add_states(&mut self) {
+        self.states.extend_from_slice(&self.blank);
     }
 
-    /// Folds one row of `group`, as `push_projected_value_refs` does.
+    /// Folds one row of `group`, as `push` folds a document.
     #[inline]
     pub fn push(&mut self, group: u32, values: &[Option<ProjectedValueRef<'_>>]) -> ExecutionResult<()> {
         let group = group as usize;
         let count = &mut self.counts[group];
         *count = count.checked_add(1).ok_or_else(|| ExecutionError::evaluation("group count exceeds the supported u64 range"))?;
-        let measures = self.template.states.len();
-        let states = &mut self.states[group * measures..(group + 1) * measures];
-        for ((state, slot), order) in states.iter_mut().zip(self.template.projected_measure_indexes.iter()).zip(self.template.projected_order_indexes.iter()) {
+        let states = &mut self.states[group * self.stride..(group + 1) * self.stride];
+        let slots = self.template.projected_measure_indexes.iter().zip(self.template.projected_order_indexes.iter()).zip(self.rows.iter()).filter(|(_, rows)| !**rows);
+        for (state, ((slot, order), _)) in states.iter_mut().zip(slots) {
             push_slots(state, *slot, *order, |slot| values.get(slot).and_then(Option::as_ref))?;
         }
         Ok(())
@@ -1557,10 +1546,13 @@ impl DenseGroups {
 
     /// Creates a group whose key values are `keys`, in key order.
     pub fn add_keys(&mut self, keys: Vec<Option<Value>>) -> u32 {
-        let group = self.keys.len() as u32;
-        self.keys.push(Some(keys));
+        let group = self.counts.len();
+        if !keys.is_empty() {
+            self.put_keys(group, keys);
+        }
+        let group = group as u32;
         self.counts.push(0);
-        self.states.extend_from_slice(&self.template.states);
+        self.add_states();
         group
     }
 
@@ -1576,53 +1568,53 @@ impl DenseGroups {
                 *count = count.checked_add(1).ok_or_else(|| ExecutionError::evaluation("group count exceeds the supported u64 range"))?;
             }
         }
-        let measures = self.template.states.len();
+        let measures = self.stride;
         let pairs = || groups.iter().zip(rows).filter(|(group, _)| **group != Self::SKIP).map(|(group, row)| (*group as usize, *row as usize));
         for (measure, slot) in self.template.projected_measure_indexes.iter().enumerate() {
+            // A count of rows is the group's count.
+            if self.rows[measure] {
+                continue;
+            }
+            let lane = self.lanes[measure];
             if let Some(order) = self.template.projected_order_indexes[measure] {
                 let (order, column) = (columns.get(order).copied().flatten(), slot.and_then(|slot| columns.get(slot).copied().flatten()));
                 for (group, row) in pairs() {
                     let (order, value) = (order.and_then(|column| column.value_ref(row)), column.and_then(|column| column.value_ref(row)));
-                    self.states[group * measures + measure].push_ordered(order.as_ref(), value.as_ref())?;
+                    self.states[group * measures + lane].push_ordered(order.as_ref(), value.as_ref())?;
                 }
                 continue;
             }
             let Some(slot) = slot else {
                 let row = Value::Bool(true);
                 for (group, _) in pairs() {
-                    self.states[group * measures + measure].push(Some(&row))?;
+                    self.states[group * measures + lane].push(Some(&row))?;
                 }
                 continue;
             };
             let Some(column) = columns.get(*slot).copied().flatten() else {
                 for (group, _) in pairs() {
-                    self.states[group * measures + measure].push_ref(None)?;
+                    self.states[group * measures + lane].push_ref(None)?;
                 }
                 continue;
             };
             match self.template.states[measure] {
                 MeasureState::Sum { .. } | MeasureState::Avg { .. } => {
                     for (group, row) in pairs() {
-                        let number = match column.tag(row) {
-                            Tag::Signed => Number::Signed(column.bits(row) as i64),
-                            Tag::Unsigned => Number::Unsigned(column.bits(row)),
-                            Tag::Float => Number::Float(f64::from_bits(column.bits(row))),
-                            _ => continue,
-                        };
-                        self.states[group * measures + measure].push_number(number)?;
+                        let Some(number) = column.number(row) else { continue };
+                        self.states[group * measures + lane].push_number(number)?;
                     }
                 }
                 MeasureState::Count(_) => {
                     for (group, row) in pairs() {
                         if !matches!(column.tag(row), Tag::Missing | Tag::Null) {
-                            let MeasureState::Count(count) = &mut self.states[group * measures + measure] else { unreachable!("count state") };
+                            let MeasureState::Count(count) = &mut self.states[group * measures + lane] else { unreachable!("count state") };
                             *count = count.checked_add(1).ok_or_else(|| ExecutionError::evaluation("group count exceeds the supported u64 range"))?;
                         }
                     }
                 }
-                MeasureState::Extreme { .. } => {
+                MeasureState::Min { .. } | MeasureState::Max { .. } => {
                     for (group, row) in pairs() {
-                        let state = &mut self.states[group * measures + measure];
+                        let state = &mut self.states[group * measures + lane];
                         let bits = column.bits(row);
                         match column.tag(row) {
                             Tag::Signed => state.push_extreme(bits as i64 as f64, ProjectedValueRef::Signed(bits as i64))?,
@@ -1633,7 +1625,7 @@ impl DenseGroups {
                     }
                 }
                 // Only the batch's last row of each group decides.
-                MeasureState::Pick { last: true, .. } => {
+                MeasureState::Last { .. } => {
                     let mut last = std::mem::take(&mut self.last_rows);
                     for (group, row) in pairs() {
                         if group >= last.len() {
@@ -1647,14 +1639,14 @@ impl DenseGroups {
                     let mut touched = std::mem::take(&mut self.touched);
                     for group in touched.drain(..) {
                         let row = std::mem::replace(&mut last[group as usize], u32::MAX) as usize;
-                        self.states[group as usize * measures + measure].push_ref(column.value_ref(row).as_ref())?;
+                        self.states[group as usize * measures + lane].push_ref(column.value_ref(row).as_ref())?;
                     }
                     self.touched = touched;
                     self.last_rows = last;
                 }
                 _ => {
                     for (group, row) in pairs() {
-                        self.states[group * measures + measure].push_ref(column.value_ref(row).as_ref())?;
+                        self.states[group * measures + lane].push_ref(column.value_ref(row).as_ref())?;
                     }
                 }
             }
@@ -1662,11 +1654,18 @@ impl DenseGroups {
         Ok(())
     }
 
+    /// Whether every sum and average of every group is still exact ([`Total`]): then folding the rows in
+    /// another order, or merging partials, gives the same.
+    #[must_use]
+    pub fn exact(&self) -> bool {
+        self.states.iter().all(|state| match state { MeasureState::Sum { total } | MeasureState::Avg { total, .. } => total.exact(), _ => true })
+    }
+
     /// Whether every measure folds blocks ([`Self::fold_block`]): any but a
     /// first or last value, which a block scan out of key order would change.
     #[must_use]
     pub fn folds_blocks(&self) -> bool {
-        !self.template.states.iter().any(|state| matches!(state, MeasureState::Pick { .. } | MeasureState::Ordered { .. } | MeasureState::List(_)))
+        !self.template.states.iter().any(|state| matches!(state, MeasureState::First { .. } | MeasureState::Last { .. } | MeasureState::FirstBy { .. } | MeasureState::LastBy { .. } | MeasureState::List(_)))
     }
 
     /// [`Self::push_batch`] for every row of a block, in order: row `i` in
@@ -1677,75 +1676,116 @@ impl DenseGroups {
     /// sampled every 64 blocks) fold run by run when every measure is a
     /// count, sum or average of a typed number column or a count of rows:
     /// a sum then waits on no store of the previous row.
-    pub fn fold_block(&mut self, groups: &[u32], columns: &[&crate::storage::BlockColumn<'_, '_>]) -> ExecutionResult<()> {
+    ///
+    /// `offsets` (empty: none) shifts the values of integer columns: input
+    /// `slot` stands for `columns[slot] + offsets[slot]`, which the caller
+    /// knows fits 64 bits (`x + n` read as `x`: a sum is `Σx + n·rows`).
+    pub fn fold_block(&mut self, groups: &[u32], columns: &[&crate::storage::BlockColumn<'_, '_>], offsets: &[i64]) -> ExecutionResult<()> {
         if self.blocks % 64 == 0 {
             let pairs = (1..groups.len()).step_by(16);
             self.in_runs = pairs.clone().filter(|at| groups[*at] != groups[at - 1]).count() * 16 < pairs.len();
         }
         self.blocks = self.blocks.wrapping_add(1);
-        if self.in_runs && self.fold_runs(groups, columns)? {
+        if self.in_runs && self.fold_runs(groups, columns, offsets)? {
             return Ok(());
         }
-        self.fold_rows(groups, columns)
+        self.fold_rows(groups, columns, offsets)
     }
 
     /// [`Self::fold_block`] run by run; `false` (nothing folded) when a
     /// measure needs its cells.
     #[inline(never)]
-    fn fold_runs(&mut self, groups: &[u32], columns: &[&crate::storage::BlockColumn<'_, '_>]) -> ExecutionResult<bool> {
+    fn fold_runs(&mut self, groups: &[u32], columns: &[&crate::storage::BlockColumn<'_, '_>], offsets: &[i64]) -> ExecutionResult<bool> {
         use crate::storage::BlockColumn;
-        let measures = self.template.states.len();
+        let measures = self.stride;
         let runs = self.template.projected_measure_indexes.iter().zip(&self.template.states).all(|(slot, state)| match slot.map(|slot| columns[slot]) {
-            Some(BlockColumn::Floats(_) | BlockColumn::Signed(_) | BlockColumn::Unsigned(_)) => !matches!(state, MeasureState::Pick { .. } | MeasureState::Ordered { .. } | MeasureState::List(_)),
+            Some(BlockColumn::Floats(_) | BlockColumn::Signed(_) | BlockColumn::Unsigned(_)) => !matches!(state, MeasureState::First { .. } | MeasureState::Last { .. } | MeasureState::FirstBy { .. } | MeasureState::LastBy { .. } | MeasureState::List(_)),
             None => matches!(state, MeasureState::Count(_)),
             _ => false,
         });
         if !runs {
             return Ok(false);
         }
-        groups.chunk_by(|left, right| left == right).for_each(|run| self.counts[run[0] as usize] += run.len() as u64);
+        // The runs, found once for every measure: their group and rows.
+        let mut from = 0;
+        let runs = groups.chunk_by(|left, right| left == right).map(|run| { let rows = from..from + run.len(); from = rows.end; (run[0], rows) }).collect::<Vec<_>>();
+        runs.iter().for_each(|(group, rows)| self.counts[*group as usize] += rows.len() as u64);
+        // Each integer column's run sums, once for the measures reading it
+        // (several inputs may be one column, read shifted).
+        let mut sums: Vec<(*const i64, Vec<i128>)> = Vec::new();
         for (measure, slot) in self.template.projected_measure_indexes.iter().enumerate() {
-            let states = &mut self.states[measure..];
+            // A count of rows is the group's count.
+            if self.rows[measure] {
+                continue;
+            }
+            let states = &mut self.states[self.lanes[measure]..];
             match slot.map(|slot| columns[slot]) {
-                Some(BlockColumn::Floats(values)) => fold_runs(states, measures, groups, values, |value| (value, None), ProjectedValueRef::Float)?,
-                Some(BlockColumn::Signed(values)) => fold_runs(states, measures, groups, values, |value| (value as f64, Some(value)), ProjectedValueRef::Signed)?,
-                Some(BlockColumn::Unsigned(values)) => fold_runs(states, measures, groups, values, |value| (value as f64, i64::try_from(value).ok()), ProjectedValueRef::Unsigned)?,
-                // A count of rows: the groups stand for the values, unread.
-                _ => fold_runs(states, measures, groups, groups, |_| (0.0, None), |_| ProjectedValueRef::Null)?,
+                // A run of floats read as integers of one unit adds them at once.
+                Some(BlockColumn::Floats(values)) if matches!(self.template.states[measure], MeasureState::Sum { .. } | MeasureState::Avg { .. }) && {
+                    self.units.resize(self.units.len().max(measure + 1), i32::MAX);
+                    Total::float_unit(values, &mut self.units[measure]).is_some()
+                } => fold_float_runs(states, measures, &runs, values, self.units[measure]),
+                Some(BlockColumn::Floats(values)) => fold_runs(states, measures, &runs, values, Total::add_float, |value| value, ProjectedValueRef::Float)?,
+                Some(BlockColumn::Signed(values)) => {
+                    let slot = slot.expect("a column has a slot");
+                    let at = match sums.iter().position(|(column, _)| *column == values.as_ptr()) {
+                        Some(at) => at,
+                        None => {
+                            sums.push((values.as_ptr(), runs.iter().map(|(_, rows)| values[rows.clone()].iter().map(|value| i128::from(*value)).sum()).collect()));
+                            sums.len() - 1
+                        }
+                    };
+                    fold_signed_runs(states, measures, &runs, values, &sums[at].1, offsets.get(slot).copied().unwrap_or(0))?;
+                }
+                Some(BlockColumn::Unsigned(values)) => fold_runs(states, measures, &runs, values, |total, value| total.add_integer(value.into()), |value| value as f64, ProjectedValueRef::Unsigned)?,
+                _ => fold_runs(states, measures, &runs, groups, |_, _| {}, |_| 0.0, |_| ProjectedValueRef::Null)?,
             }
         }
         Ok(true)
     }
 
     /// [`Self::fold_block`] row by row.
-    fn fold_rows(&mut self, groups: &[u32], columns: &[&crate::storage::BlockColumn<'_, '_>]) -> ExecutionResult<()> {
+    fn fold_rows(&mut self, groups: &[u32], columns: &[&crate::storage::BlockColumn<'_, '_>], offsets: &[i64]) -> ExecutionResult<()> {
         use crate::storage::BlockColumn;
         // A count cannot overflow: it counts scanned rows.
         groups.iter().for_each(|group| self.counts[*group as usize] += 1);
-        let measures = self.template.states.len();
+        let measures = self.stride;
         for (measure, slot) in self.template.projected_measure_indexes.iter().enumerate() {
-            let states = &mut self.states[measure..];
+            // A count of rows is the group's count.
+            if self.rows[measure] {
+                continue;
+            }
+            let states = &mut self.states[self.lanes[measure]..];
             // One loop per state and column type: a count, sum or average of
             // a typed number column, or a count of rows, without its cells.
-            macro_rules! fold { ($values:expr, $float:expr, $integer:expr) => {
+            macro_rules! fold { ($values:expr, $add:expr) => {
                 match self.template.states[measure] {
                     MeasureState::Count(_) => groups.iter().for_each(|group| if let MeasureState::Count(count) = &mut states[*group as usize * measures] { *count += 1 }),
-                    MeasureState::Avg { .. } => groups.iter().zip($values).for_each(|(group, value)| if let MeasureState::Avg { count, total } = &mut states[*group as usize * measures] { *total += $float(*value); *count += 1 }),
-                    _ => groups.iter().zip($values).for_each(|(group, value)| if let MeasureState::Sum { seen, integer, total } = &mut states[*group as usize * measures] {
-                        *integer = integer.and_then(|sum| $integer(*value).and_then(|term| sum.checked_add(term)));
-                        *total += $float(*value);
-                        *seen = true;
+                    MeasureState::Avg { .. } => groups.iter().zip($values).for_each(|(group, value)| if let MeasureState::Avg { count, total } = &mut states[*group as usize * measures] {
+                        $add(total, value);
+                        *count += 1;
+                    }),
+                    _ => groups.iter().zip($values).for_each(|(group, value)| if let MeasureState::Sum { total } = &mut states[*group as usize * measures] {
+                        $add(total, value);
                     }),
                 }
             } }
             let fast = matches!(self.template.states[measure], MeasureState::Count(_) | MeasureState::Sum { .. } | MeasureState::Avg { .. });
-            let extreme = matches!(self.template.states[measure], MeasureState::Extreme { .. });
+            let extreme = matches!(self.template.states[measure], MeasureState::Min { .. } | MeasureState::Max { .. });
+            let offset = slot.and_then(|slot| offsets.get(slot)).copied().unwrap_or(0);
             match slot.map(|slot| columns[slot]) {
-                Some(BlockColumn::Floats(values)) if fast => fold!(values.iter(), |value: f64| value, |_: f64| None),
-                Some(BlockColumn::Signed(values)) if fast => fold!(values.iter(), |value: i64| value as f64, Some),
-                Some(BlockColumn::Unsigned(values)) if fast => fold!(values.iter(), |value: u64| value as f64, |value: u64| i64::try_from(value).ok()),
-                Some(column @ (BlockColumn::Floats(_) | BlockColumn::Signed(_) | BlockColumn::Unsigned(_))) if extreme => fold_extremes(states, measures, groups, column)?,
-                None if matches!(self.template.states[measure], MeasureState::Count(_)) => fold!(std::iter::repeat(&0u64), |value: u64| value as f64, |_| None),
+                Some(BlockColumn::Floats(values)) if fast => {
+                    // Floats added as integers of one unit, read apart from the states.
+                    self.units.resize(self.units.len().max(measure + 1), i32::MAX);
+                    match Total::float_unit(values, &mut self.units[measure]) {
+                        Some(scale) => fold!(values.iter().copied(), |total: &mut Total, value: f64| total.add_term(Total::term(value, scale), scale, value)),
+                        None => fold!(values.iter().copied(), Total::add_float),
+                    }
+                }
+                Some(BlockColumn::Signed(values)) if fast => fold!(values.iter().map(|value| value + offset), |total: &mut Total, value: i64| total.add_integer(value.into())),
+                Some(BlockColumn::Unsigned(values)) if fast => fold!(values.iter().copied(), |total: &mut Total, value: u64| total.add_integer(value.into())),
+                Some(column @ (BlockColumn::Floats(_) | BlockColumn::Signed(_) | BlockColumn::Unsigned(_))) if extreme => fold_extremes(states, measures, groups, column, offset)?,
+                None if matches!(self.template.states[measure], MeasureState::Count(_)) => fold!(std::iter::repeat(0u64), |_: &mut Total, _: u64| {}),
                 column => {
                     let present = Value::Bool(true);
                     for (row, group) in groups.iter().enumerate() {
@@ -1761,35 +1801,107 @@ impl DenseGroups {
         Ok(())
     }
 
+    /// The measure states of `group`, a count of rows as its group's count.
+    fn states(&self, group: u32) -> impl Iterator<Item = MeasureState> + '_ {
+        let (group, count) = (group as usize, self.counts[group as usize]);
+        self.rows.iter().enumerate().map(move |(index, rows)| if *rows { MeasureState::Count(count) } else { self.states[group * self.stride + self.lanes[index]].clone() })
+    }
+
+    /// Writes into `out` the partial state of `group` as
+    /// [`IncrementalGroupAccumulator::compact_partial`] does: a spilled group
+    /// merges as an accumulator's.
+    pub fn compact(&self, group: u32, out: &mut Vec<u8>) {
+        out.clear();
+        out.push(3);
+        encode_varint(out, self.counts[group as usize]);
+        self.states(group).for_each(|state| state.encode(out));
+    }
+
+    /// Folds into `group` a partial of [`Self::compact`] (from a spilled run),
+    /// as [`IncrementalGroupAccumulator::merge_compact_partial`] does.
+    pub fn merge_compact(&mut self, group: u32, payload: &[u8]) -> ExecutionResult<()> {
+        let (group, measures) = (group as usize, self.stride);
+        let mut input = Decoder::new(payload);
+        if input.byte()? != 3 {
+            return Err(ExecutionError::evaluation("invalid spilled group partial"));
+        }
+        let count = &mut self.counts[group];
+        *count = count.checked_add(input.varint()?).ok_or_else(|| ExecutionError::evaluation("group count exceeds the supported u64 range"))?;
+        // Every state is read; a count of rows is the group's count.
+        for (index, measure) in self.template.measures.iter().enumerate() {
+            if self.rows[index] {
+                MeasureState::decode(measure.aggregate, &mut input)?;
+            } else {
+                self.states[group * measures + self.lanes[index]].merge_encoded(measure.aggregate, &mut input)?;
+            }
+        }
+        input.finish()
+    }
+
+    /// Groups of the same `group` stage, none yet: another thread's.
+    #[must_use]
+    pub fn empty_like(&self) -> Self {
+        Self { template: self.template.clone(), keys: Vec::new(), counts: Vec::new(), states: Vec::new(), last_rows: Vec::new(), touched: Vec::new(), blocks: 0, in_runs: false, units: Vec::new(), rows: Arc::clone(&self.rows), stride: self.stride, blank: Arc::clone(&self.blank), lanes: Arc::clone(&self.lanes) }
+    }
+
+    /// Folds into `group` the state of group `from` of `other`, groups of the same `group` stage: as
+    /// [`Self::merge_compact`] of its [`Self::compact`], without encoding it.
+    pub fn merge_group(&mut self, group: u32, other: &Self, from: u32) -> ExecutionResult<()> {
+        let (group, from, measures) = (group as usize, from as usize, self.stride);
+        let count = &mut self.counts[group];
+        *count = count.checked_add(other.counts[from]).ok_or_else(|| ExecutionError::evaluation("group count exceeds the supported u64 range"))?;
+        for (state, other) in self.states[group * measures..(group + 1) * measures].iter_mut().zip(&other.states[from * measures..(from + 1) * measures]) {
+            state.merge_from(other)?;
+        }
+        Ok(())
+    }
+
+    /// The key values written in an encoded group key (`None`: not an
+    /// explicit-field key).
+    pub fn key_values(encoded: &[u8]) -> ExecutionResult<Option<Vec<Option<Value>>>> {
+        decode_explicit_distinct_key_values(encoded)
+    }
+
+    /// A new accumulator of this group's groups, which merges the partials of
+    /// [`Self::compact`].
+    #[must_use]
+    pub fn accumulator(&self) -> Box<dyn IncrementalGroupAccumulator> {
+        self.template.fresh().expect("the default accumulator renews")
+    }
+
+    /// Drops every group (spilled): the next group created is group 0.
+    pub fn clear(&mut self) {
+        self.keys.clear();
+        self.counts.clear();
+        self.states.clear();
+        self.last_rows.clear();
+    }
+
     /// Sets the key values of a group created without them.
     pub fn set_keys(&mut self, group: u32, keys: Vec<Option<Value>>) {
-        self.keys[group as usize] = Some(keys);
+        self.put_keys(group as usize, keys);
     }
 
     /// Drops a group: it is never finished.
     pub fn evict(&mut self, group: u32) {
-        self.keys[group as usize] = None;
+        if let Some(keys) = self.keys.get_mut(group as usize) {
+            *keys = None;
+        }
     }
 
     /// Result row of `group`, numbered `ordinal`.
     pub fn finish(&mut self, group: u32, ordinal: u64) -> ExecutionResult<SyntheticDocument> {
-        let (group, measures) = (group as usize, self.template.states.len());
-        let states = self.states[group * measures..(group + 1) * measures].iter_mut().map(|state| std::mem::replace(state, MeasureState::Count(0)));
-        let document = group_document(&self.template.keys, &self.template.measures, self.keys[group].take(), self.counts[group], states, |_| true)?;
+        let (group, measures) = (group as usize, self.stride);
+        let (count, rows) = (self.counts[group], Arc::clone(&self.rows));
+        let taken = (0..rows.len()).map(|index| if rows[index] { MeasureState::Count(count) } else { std::mem::replace(&mut self.states[group * measures + self.lanes[index]], MeasureState::Count(0)) }).collect::<Vec<_>>();
+        let states = taken.into_iter();
+        let document = group_document(&self.template.keys, &self.template.measures, self.keys.get_mut(group).and_then(Option::take), self.counts[group], states, |_| true)?;
         Ok(SyntheticDocument::new(DocumentId::synthetic(GROUP_NAMESPACE, ordinal), Arc::new(document)))
-    }
-
-    /// [`Self::finish`]'s row with only the top-level fields `names`; the
-    /// group stays to finish.
-    pub fn fields(&self, group: u32, names: &[&str]) -> ExecutionResult<Document> {
-        let (group, measures) = (group as usize, self.template.states.len());
-        group_document(&self.template.keys, &self.template.measures, self.keys[group].clone(), self.counts[group], self.states[group * measures..(group + 1) * measures].iter().cloned(), |name| names.contains(&name))
     }
 
     /// [`Self::finish`]'s row of `group` from its key values `key(field)`, the group left to read again.
     pub fn row(&self, group: u32, key: &dyn Fn(usize) -> Option<Value>) -> ExecutionResult<Document> {
-        let (group, measures) = (group as usize, self.template.states.len());
-        group_document(&self.template.keys, &self.template.measures, Some((0..self.template.keys.len()).map(key).collect()), self.counts[group], self.states[group * measures..(group + 1) * measures].iter().cloned(), |_| true)
+        group_document(&self.template.keys, &self.template.measures, Some((0..self.template.keys.len()).map(key).collect()), self.counts[group as usize], self.states(group), |_| true)
     }
 
     /// The value of the top-level field `name` in [`Self::row`]'s row, without building the row; `None` when
@@ -1798,13 +1910,13 @@ impl DenseGroups {
         if self.template.keys.iter().any(|field| field.output.first() == name && field.output.len() > 1) {
             return Ok(self.row(group, key)?.remove(name));
         }
-        let (states, count) = (&self.states[group as usize * self.template.states.len()..][..self.template.states.len()], self.counts[group as usize]);
+        let count = self.counts[group as usize];
         let mut cell = self.template.keys.iter().position(|field| field.output.first() == name).map(|field| key(field).unwrap_or_else(Value::null));
         let mut emitted = false;
-        for (measure, state) in self.template.measures.iter().zip(states) {
-            let wanted = measure.alias == name;
+        for (measure, state) in self.template.measures.iter().zip(self.states(group)) {
+            let wanted = *measure.alias == *name;
             if wanted || (!emitted && name == "count") {
-                if let Some(value) = state.clone().finish()? {
+                if let Some(value) = state.finish()? {
                     emitted = true;
                     cell = if wanted { Some(value) } else { cell };
                 }
@@ -1812,6 +1924,79 @@ impl DenseGroups {
         }
         Ok(if !emitted && name == "count" { Some(Value::unsigned(count)) } else { cell })
     }
+}
+
+/// Where the top-level field of a group's row ([`DenseGroups::row`]) comes
+/// from, the same for every group of a stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupField {
+    /// The `n`-th key, of one level.
+    Key(usize),
+    /// The `n`-th measure, a count, sum, average, extreme or pick.
+    Measure(usize),
+    /// The count of a group without measures.
+    Count,
+    /// No group's row holds it.
+    Missing,
+}
+
+impl DenseGroups {
+    /// Where every group's field `name` comes from; `None` when it depends
+    /// on the group (`count` beside measures, a name two items share, a
+    /// key of several levels), to read with [`Self::cell`].
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<GroupField> {
+        let keys = self.template.keys.iter().filter(|key| key.output.first() == name).collect::<Vec<_>>();
+        let measures = self.template.measures.iter().enumerate().filter(|(_, measure)| *measure.alias == *name).map(|(index, _)| index).collect::<Vec<_>>();
+        match (keys.as_slice(), measures.as_slice()) {
+            // Without measures, the count of rows takes the place of a key named `count` in the row.
+            ([_], []) if name == "count" && self.template.measures.is_empty() => Some(GroupField::Count),
+            ([key], []) if key.output.len() == 1 => self.template.keys.iter().position(|other| std::ptr::eq(other, *key)).map(GroupField::Key),
+            ([], [measure]) => matches!(self.template.states[*measure], MeasureState::Count(_) | MeasureState::Sum { .. } | MeasureState::Avg { .. } | MeasureState::Min { .. } | MeasureState::Max { .. } | MeasureState::First { .. } | MeasureState::Last { .. }).then_some(GroupField::Measure(*measure)),
+            ([], []) if name == "count" => self.template.measures.is_empty().then_some(GroupField::Count),
+            ([], []) => Some(GroupField::Missing),
+            _ => None,
+        }
+    }
+
+    /// The value of measure `measure` ([`GroupField::Measure`]) of `group`, as [`Self::cell`] reads it, without
+    /// copying its state: `Ok(None)` when the row lacks it; `Err(())` for a total that is no number (read it
+    /// with [`Self::cell`], which tells why).
+    #[allow(clippy::result_unit_err)]
+    pub fn measure(&self, group: u32, measure: usize) -> Result<Option<ProjectedValueRef<'_>>, ()> {
+        let finite = |total: f64| if total.is_finite() { Ok(ProjectedValueRef::Float(crate::helpers::normalize_zero(total))) } else { Err(()) };
+        if self.rows[measure] {
+            return Ok(Some(ProjectedValueRef::Unsigned(self.counts[group as usize])));
+        }
+        Ok(Some(match &self.states[group as usize * self.stride + self.lanes[measure]] {
+            MeasureState::Sum { total } if !total.seen => return Ok(None),
+            MeasureState::Sum { total } => match total.number() { Number::Signed(total) => ProjectedValueRef::Signed(total), number => finite(number.to_f64())? },
+            MeasureState::Avg { count: 0, .. } => ProjectedValueRef::Null,
+            MeasureState::Avg { count, total } => finite(total.to_f64() / *count as f64)?,
+            MeasureState::Min { value } | MeasureState::Max { value } | MeasureState::First { value } | MeasureState::Last { value } => value.as_ref().map_or(ProjectedValueRef::Null, ProjectedValueRef::borrowed),
+            MeasureState::Count(count) => ProjectedValueRef::Unsigned(*count),
+            _ => return Err(()),
+        }))
+    }
+
+    /// The value of key field `field` of `group`, created with its keys ([`Self::add_keys`]).
+    #[must_use]
+    pub fn key(&self, group: u32, field: usize) -> Option<&Value> {
+        self.keys.get(group as usize)?.as_ref()?.get(field)?.as_ref()
+    }
+
+    /// [`Self::measure`] as an owned value, a value the state holds shared, not copied.
+    #[allow(clippy::result_unit_err)]
+    pub fn measure_value(&self, group: u32, measure: usize) -> Result<Option<Value>, ()> {
+        if let Some(MeasureState::Min { value } | MeasureState::Max { value } | MeasureState::First { value } | MeasureState::Last { value }) = (!self.rows[measure]).then(|| &self.states[group as usize * self.stride + self.lanes[measure]]) {
+            return Ok(Some(value.clone().unwrap_or_else(Value::null)));
+        }
+        Ok(self.measure(group, measure)?.as_ref().map(ProjectedValueRef::to_value))
+    }
+
+    /// The row count of `group`.
+    #[must_use]
+    pub fn count(&self, group: u32) -> u64 { self.counts[group as usize] }
 }
 
 /// Identifier of the `ordinal`-th row a `group` gives (from 1).
@@ -1824,51 +2009,88 @@ pub fn group_row_id(ordinal: u64) -> DocumentId {
 /// into the state of group `groups[i]` ([`MeasureState::push_extreme`]).
 /// Out of [`DenseGroups::fold_rows`]: its loops keep their code.
 #[inline(never)]
-fn fold_extremes(states: &mut [MeasureState], measures: usize, groups: &[u32], column: &crate::storage::BlockColumn<'_, '_>) -> ExecutionResult<()> {
+fn fold_extremes(states: &mut [MeasureState], measures: usize, groups: &[u32], column: &crate::storage::BlockColumn<'_, '_>, offset: i64) -> ExecutionResult<()> {
     use crate::storage::BlockColumn;
     fn fold<T: Copy>(states: &mut [MeasureState], measures: usize, groups: &[u32], values: &[T], float: impl Fn(T) -> f64, cell: impl Fn(T) -> ProjectedValueRef<'static>) -> ExecutionResult<()> {
         groups.iter().zip(values).try_for_each(|(group, value)| states[*group as usize * measures].push_extreme(float(*value), cell(*value)))
     }
     match column {
         BlockColumn::Floats(values) => fold(states, measures, groups, values, |value| value, ProjectedValueRef::Float),
-        BlockColumn::Signed(values) => fold(states, measures, groups, values, |value| value as f64, ProjectedValueRef::Signed),
+        BlockColumn::Signed(values) => fold(states, measures, groups, values, |value| (value + offset) as f64, |value| ProjectedValueRef::Signed(value + offset)),
         BlockColumn::Unsigned(values) => fold(states, measures, groups, values, |value| value as f64, ProjectedValueRef::Unsigned),
         _ => unreachable!("a typed number column"),
     }
 }
 
+/// [`fold_runs`] for an integer column standing for `values + offset`
+/// ([`DenseGroups::fold_block`]), each run's sum in `sums` (exact, in 128
+/// bits): a run adds `sum + offset·len` to its group's total at once. An
+/// extreme takes the run's smallest or largest value.
+fn fold_signed_runs(states: &mut [MeasureState], measures: usize, runs: &[(u32, std::ops::Range<usize>)], values: &[i64], sums: &[i128], offset: i64) -> ExecutionResult<()> {
+    for ((group, rows), sum) in runs.iter().zip(sums) {
+        let values = &values[rows.clone()];
+        let run_total = sum + i128::from(offset) * values.len() as i128;
+        match &mut states[*group as usize * measures] {
+            MeasureState::Count(count) => *count += values.len() as u64,
+            MeasureState::Avg { count, total } => {
+                *count += values.len() as u64;
+                total.add_integer(run_total);
+            }
+            MeasureState::Sum { total } => total.add_integer(run_total),
+            state @ (MeasureState::Min { .. } | MeasureState::Max { .. }) => {
+                let minimum = matches!(state, MeasureState::Min { .. });
+                let extreme = if minimum { values.iter().min() } else { values.iter().max() }.copied().unwrap_or_default() + offset;
+                state.push_extreme(extreme as f64, ProjectedValueRef::Signed(extreme))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// [`fold_runs`] of floats into sums or averages: each run's floats, integers of the unit `2^scale`
+/// ([`Total::float_unit`]), added up in 128 bits, then to its group's total at once (one by one past 128 bits).
+fn fold_float_runs(states: &mut [MeasureState], measures: usize, runs: &[(u32, std::ops::Range<usize>)], values: &[f64], scale: i32) {
+    for (group, rows) in runs {
+        let values = &values[rows.clone()];
+        let add = |total: &mut Total| match values.iter().try_fold(0i128, |sum, value| sum.checked_add(Total::term(*value, scale))) {
+            Some(sum) => total.add_floats_sum(sum, scale),
+            None => values.iter().for_each(|value| total.add_float(*value)),
+        };
+        match &mut states[*group as usize * measures] {
+            MeasureState::Avg { count, total } => {
+                *count += values.len() as u64;
+                add(total);
+            }
+            MeasureState::Sum { total } => add(total),
+            _ => unreachable!("a sum or an average"),
+        }
+    }
+}
+
 /// Folds typed `values` into the count, sum, average, minimum or maximum
-/// states of their groups (`groups[i]` for `values[i]`), laid `measures`
-/// per group, run by run (consecutive rows of one group), each into a state
-/// held in registers, in row order: a value's `term` is its float and, when
-/// it is one, its integer; `cell` is the value. An extreme takes the run's
+/// states of their groups, laid `measures` per group, run by run (`runs`:
+/// the group and rows of consecutive rows of one group), each into a state
+/// held in registers, in row order: `add` adds a value to a total, `float`
+/// is the value compared, `cell` the value. An extreme takes the run's
 /// first extreme value by float order (all of them when some cannot
 /// compare).
 #[inline(always)]
-fn fold_runs<T: Copy>(states: &mut [MeasureState], measures: usize, groups: &[u32], values: &[T], term: impl Fn(T) -> (f64, Option<i64>), cell: impl Fn(T) -> ProjectedValueRef<'static>) -> ExecutionResult<()> {
-    let mut at = 0;
-    for run in groups.chunk_by(|left, right| left == right) {
-        let values = &values[at..at + run.len()];
-        at += run.len();
-        match &mut states[run[0] as usize * measures] {
-            MeasureState::Count(count) => *count += run.len() as u64,
+fn fold_runs<T: Copy>(states: &mut [MeasureState], measures: usize, runs: &[(u32, std::ops::Range<usize>)], values: &[T], add: impl Fn(&mut Total, T), float: impl Fn(T) -> f64, cell: impl Fn(T) -> ProjectedValueRef<'static>) -> ExecutionResult<()> {
+    for (group, rows) in runs {
+        let values = &values[rows.clone()];
+        match &mut states[*group as usize * measures] {
+            MeasureState::Count(count) => *count += values.len() as u64,
             MeasureState::Avg { count, total } => {
-                *count += run.len() as u64;
-                values.iter().for_each(|value| *total += term(*value).0);
+                *count += values.len() as u64;
+                values.iter().for_each(|value| add(total, *value));
             }
-            MeasureState::Sum { seen, integer, total } => {
-                values.iter().for_each(|value| {
-                    let (float, exact) = term(*value);
-                    *integer = integer.and_then(|sum| exact.and_then(|term| sum.checked_add(term)));
-                    *total += float;
-                });
-                *seen = true;
-            }
-            state @ MeasureState::Extreme { .. } => {
-                let MeasureState::Extreme { minimum, .. } = *state else { unreachable!("an extreme state") };
+            MeasureState::Sum { total } => values.iter().for_each(|value| add(total, *value)),
+            state @ (MeasureState::Min { .. } | MeasureState::Max { .. }) => {
+                let minimum = matches!(state, MeasureState::Min { .. });
                 let wanted = if minimum { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
                 // Compared as floats, as the row path compares numbers.
-                let extreme = values[1..].iter().try_fold(values[0], |best, value| Some(if term(*value).0.partial_cmp(&term(best).0)? == wanted { *value } else { best }));
+                let extreme = values[1..].iter().try_fold(values[0], |best, value| Some(if float(*value).partial_cmp(&float(best))? == wanted { *value } else { best }));
                 match extreme {
                     Some(extreme) => state.push_ref(Some(&cell(extreme)))?,
                     None => values.iter().try_for_each(|value| state.push_ref(Some(&cell(*value))))?,
@@ -1934,11 +2156,21 @@ pub(crate) fn describe_group_fields(fields: &[ExpressionFieldPath]) -> String {
         .join(", ")
 }
 
+/// A grouping key of a `group`: its source field and output name; `None`
+/// for a measure.
+pub(crate) fn group_key_item(field: &ExpressionFieldPath) -> Option<(ExpressionFieldPath, ExpressionFieldPath)> {
+    match decode_group_key_marker(field) {
+        Ok(Some(key)) => Some(key),
+        Ok(None) if !field.first().starts_with(GROUP_MARKER_PREFIX) => Some((field.clone(), field.clone())),
+        _ => None,
+    }
+}
+
 /// One item of a compact `group` as written: its source field, its output
 /// name, and whether it is summed; `None` for any other group field.
 pub(crate) fn compact_group_item(field: &ExpressionFieldPath) -> Option<(ExpressionFieldPath, String, bool)> {
     if let Ok(Some(measure)) = decode_group_measure_marker(field) {
-        return (measure.aggregate == PivotAggregate::Sum && measure.order.is_none()).then_some((measure.source?, measure.alias, true));
+        return (measure.aggregate == PivotAggregate::Sum && measure.order.is_none()).then_some((measure.source?, measure.alias.to_string(), true));
     }
     match decode_group_key_marker(field) {
         Ok(Some((source, output))) => Some((source, output.to_string(), false)),
@@ -1992,6 +2224,20 @@ fn decode_group_path_marker( field: &ExpressionFieldPath, prefix: &str, marker_k
 }
 
 /// Decodes a measure marker `__og_group_<aggregate>_<source hex>_<alias hex>`.
+/// The measures of a `group` whose every measure is a `min` or `max` of a
+/// top-level field: their fields, and whether each is a `max`. `None` for
+/// any other measure (a count, a sum…) or a group without one.
+pub(crate) fn group_extremes(fields: &[ExpressionFieldPath]) -> Option<Vec<(ExpressionFieldPath, bool)>> {
+    let mut extremes = Vec::new();
+    for field in fields {
+        if let Some(measure) = decode_group_measure_marker(field).ok()? {
+            let maximum = match measure.aggregate { PivotAggregate::Minimum => false, PivotAggregate::Maximum => true, _ => return None };
+            extremes.push((measure.source.filter(|source| source.len() == 1)?, maximum));
+        }
+    }
+    (!extremes.is_empty()).then_some(extremes)
+}
+
 fn decode_group_measure_marker( field: &ExpressionFieldPath, ) -> ExecutionResult<Option<GroupMeasure>> {
     let Some(rest) = field.first().strip_prefix(GROUP_MARKER_PREFIX) else {
         return Ok(None);
@@ -2011,7 +2257,7 @@ fn decode_group_measure_marker( field: &ExpressionFieldPath, ) -> ExecutionResul
         if order.is_some() != matches!(aggregate, PivotAggregate::FirstBy | PivotAggregate::LastBy) {
             return Err(ExecutionError::evaluation(format!("group {name} measure has a misplaced order field")));
         }
-        return Ok(Some(GroupMeasure { aggregate, source, order, alias }));
+        return Ok(Some(GroupMeasure { aggregate, source, order, alias: alias.into() }));
     }
     Ok(None)
 }
@@ -2067,8 +2313,8 @@ pub enum SlotExpansion {
 #[derive(Debug)]
 pub struct CompiledStage {
     operation: CompiledOperation,
-    reads: Arc<[ExpressionFieldPath]>,
-    writes: Arc<[ExpressionFieldPath]>,
+    pub(crate) reads: Arc<[ExpressionFieldPath]>,
+    pub(crate) writes: Arc<[ExpressionFieldPath]>,
     output: StageOutput,
 }
 
@@ -2174,7 +2420,7 @@ impl CompiledStage {
             }
             Stage::Near => {
                 let spec = NearSpec::parse(arguments)?;
-                reads.push(spec.field().clone());
+                reads.push(spec.field.clone());
                 writes.push(runtime_path("_distance", "near output")?);
                 CompiledOperation::Near(spec)
             }
@@ -2210,12 +2456,6 @@ impl CompiledStage {
             _ => return Ok(None),
         };
         Ok(Some(Self { operation, reads: Arc::from(reads), writes: Arc::from(writes), output }))
-    }
-
-    /// Input fields the stage reads.
-    #[must_use]
-    pub fn reads(&self) -> &Arc<[ExpressionFieldPath]> {
-        &self.reads
     }
 
     /// Output fields relative to input fields, as an execution property.
@@ -2339,12 +2579,6 @@ impl CompiledStage {
         Some(effects)
     }
 
-    /// Fields the stage writes (or removes), in declaration order.
-    #[must_use]
-    pub fn writes(&self) -> &Arc<[ExpressionFieldPath]> {
-        &self.writes
-    }
-
     /// Applies the stage to one slot row, with the same semantics as
     /// [`Self::apply`] on the document holding the row's present slots.
     /// Only valid when [`Self::runs_on_slots`] holds.
@@ -2352,7 +2586,7 @@ impl CompiledStage {
         match &self.operation {
             // A row without the vector field is dropped.
             CompiledOperation::Near(spec) => {
-                let Some(value) = row.get(spec.field()) else {
+                let Some(value) = row.get(&spec.field) else {
                     return Ok(false);
                 };
                 let distance = Value::float(spec.distance_value(value)?).map_err(|error| ExecutionError::evaluation(format!("invalid near distance: {error}")))?;
@@ -2416,7 +2650,7 @@ impl CompiledStage {
         };
         Some(assignments.iter().try_for_each(|(target, expression)| {
             let value = super::eval::evaluate_document(expression, document)?;
-            insert_path(document, target.segments(), value);
+            insert_path(document, &target.segments, value);
             Ok(())
         }))
     }
@@ -2433,7 +2667,7 @@ impl CompiledStage {
                 for (target, expression) in assignments {
                     // Assignments apply in order, so later ones can use earlier results.
                     let value = evaluate(expression, &result)?;
-                    insert_path(&mut result, target.segments(), value);
+                    insert_path(&mut result, &target.segments, value);
                 }
                 replace(result)
             }
@@ -2453,7 +2687,7 @@ impl CompiledStage {
                     };
                     // Inside a `lookup`, `select o.region` writes `region`, as the
                     // source alias does at the top level.
-                    let target = match (target.segments(), scope) {
+                    let target = match (&target.segments[..], scope) {
                         ([alias, rest @ ..], Some((_, inner, outer))) if !rest.is_empty() && [inner, outer].contains(&Some(&**alias)) => rest,
                         (segments, _) => segments,
                     };
@@ -2468,22 +2702,22 @@ impl CompiledStage {
             }
             CompiledOperation::Rename { source, target } => {
                 let mut result = document.clone();
-                let Some(value) = remove_path(&mut result, source.segments()) else {
+                let Some(value) = remove_path(&mut result, &source.segments) else {
                     return Ok(CustomOperatorResult::Keep);
                 };
-                insert_path(&mut result, target.segments(), value);
+                insert_path(&mut result, &target.segments, value);
                 replace(result)
             }
             CompiledOperation::Drop(paths) => {
                 let mut result = document.clone();
                 let mut changed = false;
                 for path in paths {
-                    changed |= remove_path(&mut result, path.segments()).is_some();
+                    changed |= remove_path(&mut result, &path.segments).is_some();
                 }
                 if changed { replace(result) } else { Ok(CustomOperatorResult::Keep) }
             }
             CompiledOperation::Near(spec) => {
-                let Some(value) = path_value(document, spec.field()) else {
+                let Some(value) = path_value(document, &spec.field) else {
                     return Ok(CustomOperatorResult::Discard);
                 };
                 let distance = spec.distance_value(value)?;
@@ -2505,17 +2739,17 @@ impl CompiledStage {
             CompiledOperation::Project(Some(path)) => {
                 let mut result = Document::new();
                 if let Some(value) = path_value(document, path) {
-                    insert_path(&mut result, path.segments(), value.clone());
+                    insert_path(&mut result, &path.segments, value.clone());
                 }
                 replace(result)
             }
             CompiledOperation::Unwind { field, index, keep_empty } => {
                 let with_item = |value: Value, position: Option<usize>| {
                     let mut result = document.clone();
-                    insert_path(&mut result, field.segments(), value);
+                    insert_path(&mut result, &field.segments, value);
                     if let Some(index) = index {
                         let position = position.map_or_else(Value::null, |position| Value::unsigned(position as u64));
-                        insert_path(&mut result, index.segments(), position);
+                        insert_path(&mut result, &index.segments, position);
                     }
                     Arc::new(result)
                 };
@@ -2532,7 +2766,7 @@ impl CompiledStage {
                     None => match index {
                         Some(index) => {
                             let mut result = document.clone();
-                            insert_path(&mut result, index.segments(), Value::null());
+                            insert_path(&mut result, &index.segments, Value::null());
                             replace(result)
                         }
                         None => Ok(CustomOperatorResult::Keep),
@@ -2693,9 +2927,37 @@ fn write_column_label<'a>(output: &mut String, values: impl ExactSizeIterator<It
             Some(Value::Bool(value)) => write!(output, "{value}"),
             Some(Value::Number(value)) => { output.push_str(&format_number(*value)); Ok(()) }
             Some(Value::Null) | None => { output.push_str("null"); Ok(()) }
+            Some(time @ (Value::Date(_) | Value::Timestamp(_))) => { output.push_str(&time.time_text().unwrap_or_default()); Ok(()) }
             Some(other) => write!(output, "{other:?}"),
         };
     }
+}
+
+/// Kind byte of a total written short: an integer total within `i64`, as a zigzag varint.
+const SHORT_TOTAL: u8 = 3;
+
+fn encode_total(output: &mut Vec<u8>, total: &Total) {
+    let (kind, scale, bits) = total.parts();
+    let wide = (u128::from(bits[1]) << 64 | u128::from(bits[0])) as i128;
+    if let (0, Ok(short)) = (kind, i64::try_from(wide)) {
+        output.push(SHORT_TOTAL);
+        return encode_varint(output, (short << 1 ^ short >> 63) as u64);
+    }
+    output.push(kind);
+    output.extend_from_slice(&scale.to_be_bytes());
+    bits.iter().for_each(|bits| output.extend_from_slice(&bits.to_be_bytes()));
+}
+
+fn decode_total(input: &mut Decoder<'_>) -> ExecutionResult<Total> {
+    let kind = input.byte()?;
+    let parts = if kind == SHORT_TOTAL {
+        let zigzag = input.varint()?;
+        let wide = i128::from((zigzag >> 1) as i64 ^ -((zigzag & 1) as i64));
+        Some((0, 0, [wide as u64, (wide >> 64) as u64]))
+    } else {
+        Some((kind, i16::from_be_bytes([input.byte()?, input.byte()?]), [input.u64()?, input.u64()?]))
+    };
+    parts.and_then(|(kind, scale, bits)| Total::from_parts(kind, scale, bits)).ok_or_else(|| ExecutionError::evaluation("invalid compact group total"))
 }
 
 fn float_value(value: f64) -> ExecutionResult<Value> {
@@ -2748,6 +3010,7 @@ pub(crate) fn split_derive_assignments(source: &str) -> ExecutionResult<Vec<(&st
 /// `derive` and `select … as` evaluate through the common expression evaluator.
 #[cfg(test)]
 mod tests {
+    impl super::RuntimeMaterializer { pub(crate) const fn new() -> Self { Self } }
     impl super::RuntimeMaterializer { pub(crate) fn write_projected_ref_distinct_key_indexes( &self, values: &[Option<crate::storage::ProjectedValueRef<'_>>], indexes: &[usize], key: &mut Vec<u8>, ) { key.clear(); key.push(1); encode_len(key, indexes.len()); for index in indexes { match values.get(*index).and_then(Option::as_ref) { Some(value) => { key.push(1); encode_projected_ref(key, value); } None => key.push(0), } } } pub(crate) fn materialize_pivot( &self, specification: &PivotSpecification, documents: &[Arc<Document>], ) -> ExecutionResult<Vec<SyntheticDocument>> { let mut accumulator = self.incremental_pivot(specification); for document in documents { accumulator.push(document)?; } let mut rows = Vec::new(); Box::new(accumulator).finish(Vec::new(), &mut |row| { rows.push(row); Ok(()) })?; Ok(rows) } pub(crate) fn materialize_group( &self, fields: &[ExpressionFieldPath], documents: &[Arc<Document>], ) -> ExecutionResult<Vec<SyntheticDocument>> { let template = DefaultIncrementalGroupAccumulator::new(fields)?; let mut groups: BTreeMap<Vec<u8>, DefaultIncrementalGroupAccumulator> = BTreeMap::new(); for document in documents { let mut encoded = Vec::new(); encode_len(&mut encoded, template.keys.len()); for key in template.keys.iter() { match path_value(document, &key.source) { Some(value) => { encoded.push(1); encode_value(&mut encoded, value); } None => encoded.push(0), } } groups .entry(encoded) .or_insert_with(|| template.clone()) .push(document)?; } groups .into_values() .enumerate() .map(|(index, group)| Box::new(group).finish(index as u64 + 1)) .collect() } pub(crate) fn write_projected_ref_distinct_key( &self, fields: &[ExpressionFieldPath], values: &[Option<crate::storage::ProjectedValueRef<'_>>], indexes: &[usize], key: &mut Vec<u8>, ) -> ExecutionResult<()> { if fields.is_empty() || fields.len() != indexes.len() { return Err(ExecutionError::evaluation( "projected distinct requires an explicit field layout", )); }
         if indexes.iter().any(|index| *index >= values.len()) { return Err(ExecutionError::evaluation( "projected distinct slots do not match the source layout", )); } self.write_projected_ref_distinct_key_indexes(values, indexes, key); Ok(()) } pub(crate) fn materialize_projected_sort_comparison( &self, keys: &[SortKey], left: &[Option<Value>], right: &[Option<Value>], ) -> ExecutionResult<Ordering> { if left.len() != keys.len() || right.len() != keys.len() { return Err(ExecutionError::evaluation( "projected sort values do not match the sort-key layout", )); } crate::query::executor::compare_owned_projected_rows(keys, left, right) } }
     use std::cell::Cell;
@@ -2788,6 +3051,7 @@ mod tests {
     }
 
     #[test] fn derive_subtracts_fields_and_preserves_the_source_document() { let mut document = Document::new(); document.insert("CAFacture", Value::unsigned(120)); document.insert("COGS", Value::unsigned(45)); let result = RuntimeMaterializer::new() .materialize_custom("derive", "Marge=CAFacture-COGS", &document) .unwrap(); let CustomOperatorResult::Replace(result) = result else { panic!("derive should replace the result document"); }; assert_eq!(result.get("Marge"), Some(&Value::signed(75))); assert_eq!(document.get("Marge"), None); assert_eq!(document.get("CAFacture"), Some(&Value::unsigned(120))); }
+    #[test] fn pivot_columns_of_dates_are_labelled_by_their_iso_text() { let mut label = String::new(); write_column_label(&mut label, [Some(&Value::date(20_423)), Some(&Value::timestamp(0))].into_iter()); assert_eq!(label, "2025-12-01.1970-01-01T00:00:00.000Z"); }
     #[test] fn pivot_columns_sharing_a_label_share_their_cells() { use crate::query::plan_values::{PivotAggregate, PivotSpecification, PivotValue}; let field = |name: &str| ExpressionFieldPath::new([name]).unwrap(); let specification = PivotSpecification::new([field("region")], [field("month")], [PivotValue::new(field("revenue"), PivotAggregate::Sum, None::<&str>).unwrap(), PivotValue::new(field("revenue"), PivotAggregate::Count, Some("n")).unwrap()]).unwrap(); let row = |region: &str, month: Value, revenue: Value| Arc::new(Document::from_fields([("region", Value::string(region)), ("month", month), ("revenue", revenue)])); let documents = [row("north", Value::signed(1), Value::signed(2)), row("north", Value::string("1"), Value::float(0.5).unwrap()), row("south", Value::Null, Value::signed(7)), row("north", Value::signed(2), Value::string("x"))]; let result = RuntimeMaterializer::new().materialize_pivot(&specification, &documents).unwrap(); assert_eq!(result.len(), 2); let north = result[0].document(); assert_eq!(north.get("region"), Some(&Value::string("north"))); assert_eq!(north.get("1.revenue"), Some(&Value::float(2.5).unwrap())); assert_eq!(north.get("1.n"), Some(&Value::unsigned(2))); assert_eq!(north.get("2.revenue"), Some(&Value::signed(0))); assert_eq!(north.get("2.n"), Some(&Value::unsigned(1))); let south = result[1].document(); assert_eq!(south.get("null.revenue"), Some(&Value::signed(7))); assert_eq!(south.len(), 3); }
     #[test] fn derive_supports_unary_positive_without_colliding_with_pivot_numeric_conversion() { let mut document = Document::new(); document.insert("amount", Value::signed(-12)); let result = RuntimeMaterializer::new() .materialize_custom("derive", "copy=+amount", &document) .unwrap(); let CustomOperatorResult::Replace(result) = result else { panic!("derive should replace the result document"); }; assert_eq!(result.get("copy"), Some(&Value::signed(-12))); }
     #[test] fn derive_applies_multiple_assignments_to_nested_targets() { let mut document = Document::new(); document.insert("revenue", Value::unsigned(200)); document.insert("cost", Value::unsigned(50)); let result = RuntimeMaterializer::new() .materialize_custom("derive",  "metrics.margin=revenue-cost, metrics.ratio=(revenue-cost)/revenue", &document, ) .unwrap(); let CustomOperatorResult::Replace(result) = result else { panic!("derive should replace the result document"); }; let metrics = result .get("metrics") .and_then(Value::as_object) .expect("derive should create the nested object"); assert_eq!(metrics.get("margin"), Some(&Value::signed(150))); assert_eq!(metrics.get("ratio"), Some(&Value::float(0.75).unwrap())); }
@@ -2820,6 +3084,7 @@ mod tests {
     #[test] fn group_materializes_aliased_key_without_changing_group_identity() { let mut first = Document::new(); first.insert("article", Value::string("A")); let mut second = Document::new(); second.insert("article", Value::string("A")); let fields = [ExpressionFieldPath::new(["__og_group_key_61727469636c65_436c69656e74"]).unwrap()]; let documents = vec![Arc::new(first), Arc::new(second)]; let groups = RuntimeMaterializer::new() .materialize_group(&fields, &documents) .unwrap(); assert_eq!(groups.len(), 1); assert_eq!( groups[0].document().get("Client"), Some(&Value::string("A")) ); assert!(groups[0].document().get("article").is_none()); assert_eq!(groups[0].document().get("count"), Some(&Value::unsigned(2))); }
     #[test] fn incremental_group_materializes_aliased_key() { let fields = [ExpressionFieldPath::new(["__og_group_key_61727469636c65_436c69656e74"]).unwrap()]; let mut accumulator = RuntimeMaterializer::new() .incremental_group(&fields) .unwrap(); let mut document = Document::new(); document.insert("article", Value::string("A")); accumulator.push(&document).unwrap(); let grouped = accumulator.finish(1).unwrap(); assert_eq!(grouped.document().get("Client"), Some(&Value::string("A"))); assert!(grouped.document().get("article").is_none()); }
     #[test] fn group_field_layout_resolves_sum_markers_to_source_fields() { let fields = [ ExpressionFieldPath::new(["tPeriode"]).unwrap(), ExpressionFieldPath::new(["__og_group_sum_434146616374757265_434146616374757265"]) .unwrap(), ]; let (grouping, required) = group_field_layout(&fields).unwrap(); assert_eq!( grouping, vec![ExpressionFieldPath::new(["tPeriode"]).unwrap()] ); assert_eq!( required, vec![ ExpressionFieldPath::new(["tPeriode"]).unwrap(), ExpressionFieldPath::new(["CAFacture"]).unwrap(), ] ); }
+    #[test] fn fresh_group_accumulators_share_the_template_and_start_empty() { let fields = [ExpressionFieldPath::new(["period"]).unwrap(), ExpressionFieldPath::new(["__og_group_sum_6361_6361"]).unwrap()]; let mut template = RuntimeMaterializer::new().incremental_group(&fields).unwrap(); let row = |period: &str, ca: u64| { let mut document = Document::new(); document.insert("period", Value::string(period)); document.insert("ca", Value::unsigned(ca)); document }; template.push(&row("2026-01", 5)).unwrap(); let mut fresh = template.fresh().expect("the default accumulator makes fresh copies"); fresh.push(&row("2026-02", 2)).unwrap(); fresh.push(&row("2026-02", 3)).unwrap(); let grouped = fresh.finish(1).unwrap(); assert_eq!((grouped.document().get("period"), grouped.document().get("ca")), (Some(&Value::string("2026-02")), Some(&Value::signed(5)))); }
     #[test] fn incremental_group_folds_summable_values_without_retaining_rows() { let fields = [ ExpressionFieldPath::new(["period"]).unwrap(), ExpressionFieldPath::new(["__og_group_sum_6361_6361"]).unwrap(), ]; let mut accumulator = RuntimeMaterializer::new() .incremental_group(&fields) .unwrap(); for _ in 0..100_000 { let mut document = Document::new(); document.insert("period", Value::string("2026-01")); document.insert("ca", Value::unsigned(2)); accumulator.push(&document).unwrap(); } let grouped = accumulator.finish(1).unwrap(); assert_eq!( grouped.document().get("period"), Some(&Value::string("2026-01")) ); assert_eq!( grouped.document().get("ca"), Some(&Value::signed(200_000)) ); assert!(grouped.document().get("count").is_none()); }
     #[test] fn group_counts_documents_by_one_key() { let mut first = Document::new(); first.insert("article", Value::string("A")); let mut second = Document::new(); second.insert("article", Value::string("A")); let mut third = Document::new(); third.insert("article", Value::string("B")); let documents = vec![Arc::new(first), Arc::new(second), Arc::new(third)]; let keys = [ExpressionFieldPath::new(["article"]).unwrap()]; let groups = RuntimeMaterializer::new() .materialize_group(&keys, &documents) .unwrap(); assert_eq!(groups.len(), 2); assert_eq!( groups[0].document().get("article"), Some(&Value::string("A")) ); assert_eq!(groups[0].document().get("count"), Some(&Value::unsigned(2))); assert_eq!( groups[1].document().get("article"), Some(&Value::string("B")) ); assert_eq!(groups[1].document().get("count"), Some(&Value::unsigned(1))); }
     #[test] fn group_preserves_nested_key_paths() { let mut address = Document::new(); address.insert("country", Value::string("FR")); let mut document = Document::new(); document.insert("address", Value::object(address)); let documents = vec![Arc::new(document)]; let keys = [ExpressionFieldPath::new(["address", "country"]).unwrap()]; let groups = RuntimeMaterializer::new() .materialize_group(&keys, &documents) .unwrap(); let address = groups[0] .document() .get("address") .and_then(Value::as_object) .expect("nested group key should be materialized as an object"); assert_eq!(address.get("country"), Some(&Value::string("FR"))); assert_eq!(groups[0].document().get("count"), Some(&Value::unsigned(1))); }
@@ -2828,19 +3093,19 @@ mod tests {
     fn measure_marker(aggregate: &str, source: &str, alias: &str) -> ExpressionFieldPath { let hex = |text: &str| text.bytes().map(|byte| format!("{byte:02x}")).collect::<String>(); ExpressionFieldPath::new([format!("__og_group_{aggregate}_{}_{}", hex(source), hex(alias))]).unwrap() }
     fn measured_rows() -> Vec<Arc<Document>> { [(Value::signed(4), "b"), (Value::float(1.5).unwrap(), "a"), (Value::null(), "c")].into_iter().map(|(qty, label)| { let mut document = Document::new(); document.insert("k", Value::string("K")); document.insert("qty", qty); document.insert("label", Value::string(label)); Arc::new(document) }).collect() }
     fn measure_fields() -> Vec<ExpressionFieldPath> { vec![ ExpressionFieldPath::new(["k"]).unwrap(), measure_marker("sum", "qty", "total"), measure_marker("avg", "qty", "mean"), measure_marker("min", "label", "low"), measure_marker("max", "qty", "high"), measure_marker("first", "label", "head"), measure_marker("last", "qty", "tail"), measure_marker("count", "qty", "known"), measure_marker("count", "", "rows") ] }
-    #[test] fn projected_refs_fold_like_documents() { use crate::storage::ProjectedValueRef as R; let extra = [Value::signed(2), Value::unsigned(3)].map(|qty| { let mut document = Document::new(); document.insert("k", Value::string("K")); document.insert("qty", qty); document.insert("label", Value::string("d")); Arc::new(document) }); let documents = measured_rows().into_iter().chain(extra).collect::<Vec<_>>(); let refs = [(R::Signed(4), "b"), (R::Float(1.5), "a"), (R::Null, "c"), (R::Owned(Value::signed(2)), "d"), (R::Unsigned(3), "d")]; let fields = measure_fields(); let materializer = RuntimeMaterializer::new(); let mut borrowed = materializer.incremental_group(&fields).unwrap(); for (qty, label) in refs { assert!(borrowed.push_projected_value_refs(&[Some(R::String("K")), Some(qty), Some(R::String(label))], &[0, 1, 2]).unwrap()); } let mut owned = materializer.incremental_group(&fields).unwrap(); for document in &documents { owned.push(document).unwrap(); } assert_eq!(borrowed.finish(1).unwrap().document(), owned.finish(1).unwrap().document()); }
     #[test] fn group_computes_every_measure_kind() { let groups = RuntimeMaterializer::new().materialize_group(&measure_fields(), &measured_rows()).unwrap(); let row = groups[0].document(); assert_eq!(row.get("total"), Some(&Value::float(5.5).unwrap())); assert_eq!(row.get("mean"), Some(&Value::float(2.75).unwrap())); assert_eq!(row.get("low"), Some(&Value::string("a"))); assert_eq!(row.get("high"), Some(&Value::signed(4))); assert_eq!(row.get("head"), Some(&Value::string("b"))); assert_eq!(row.get("tail"), Some(&Value::null())); assert_eq!(row.get("known"), Some(&Value::unsigned(2))); assert_eq!(row.get("rows"), Some(&Value::unsigned(3))); assert!(row.get("count").is_none()); let (_, required) = group_field_layout(&measure_fields()).unwrap(); assert_eq!(required.len(), 3); }
+    #[test] fn totals_round_trip_short_and_long() { for terms in [vec![Number::Signed(0)], vec![Number::Signed(-5)], vec![Number::Signed(i64::MAX), Number::Signed(i64::MAX)], vec![Number::Signed(i64::MIN)], vec![Number::Float(0.5)], vec![Number::Float(1e300), Number::Float(1e-300)]] { let mut total = Total::ZERO; terms.into_iter().for_each(|term| total.add(term)); let mut bytes = Vec::new(); encode_total(&mut bytes, &total); let read = decode_total(&mut Decoder::new(&bytes)).unwrap(); assert_eq!((read.parts(), read.to_f64().to_bits()), (total.parts(), total.to_f64().to_bits())); } }
     #[test] fn compact_partials_merge_every_measure_kind() { let rows = measured_rows(); let fields = measure_fields(); let materializer = RuntimeMaterializer::new(); let mut early = materializer.incremental_group(&fields).unwrap(); early.push(&rows[0]).unwrap(); let mut late = materializer.incremental_group(&fields).unwrap(); late.push(&rows[1]).unwrap(); late.push(&rows[2]).unwrap(); let mut merged = materializer.incremental_group(&fields).unwrap(); for partial in [early.compact_partial().unwrap().unwrap(), late.compact_partial().unwrap().unwrap()] { assert!(merged.merge_compact_partial(&partial).unwrap()); } merged.push(&rows[0]).unwrap(); let expected = materializer.materialize_group(&fields, &[Arc::clone(&rows[0]), Arc::clone(&rows[1]), Arc::clone(&rows[2]), Arc::clone(&rows[0])]).unwrap(); let mut actual = merged.finish(1).unwrap().document().clone(); actual.remove("k"); let mut wanted = expected[0].document().clone(); wanted.remove("k"); assert_eq!(actual, wanted); assert_eq!(wanted.get("tail"), Some(&Value::signed(4))); }
-    #[test] fn folding_runs_matches_folding_rows() { use crate::storage::BlockColumn; let fields = [ExpressionFieldPath::new(["k"]).unwrap(), measure_marker("sum", "v", "s"), measure_marker("avg", "v", "a"), measure_marker("min", "v", "lo"), measure_marker("max", "v", "hi"), measure_marker("count", "v", "c")]; let groups = (0..64u32).map(|row| row / 16).collect::<Vec<_>>(); /* Ties above 2^53 compare as floats on both paths. */ let values = (0..64i64).map(|v| v * 7919 % 101 - 50 + (v % 3) * (1 << 54)).collect::<Vec<_>>(); let (keys, column) = (BlockColumn::Signed(&[]), BlockColumn::Signed(&values)); let fold = |runs: bool| { let mut dense = Box::new(DefaultIncrementalGroupAccumulator::new(&fields).unwrap()).into_dense().unwrap(); (0..4).for_each(|key| { dense.add_keys(vec![Some(Value::signed(key))]); }); if runs { assert!(dense.fold_runs(&groups, &[&keys, &column]).unwrap()); } else { dense.fold_rows(&groups, &[&keys, &column]).unwrap(); } (0..4).map(|group| dense.finish(group, 1).unwrap().document().clone()).collect::<Vec<_>>() }; assert_eq!(fold(true), fold(false)); }
-    #[test] fn folding_rows_matches_pushing_documents() { use crate::storage::BlockColumn; let fields = [ExpressionFieldPath::new(["k"]).unwrap(), measure_marker("sum", "v", "s"), measure_marker("min", "v", "lo"), measure_marker("max", "v", "hi"), measure_marker("count", "v", "c")]; let groups = (0..64u32).map(|row| row * 7 % 4).collect::<Vec<_>>(); let signed = (0..64i64).map(|v| v * 7919 % 101 - 50 + (v % 3) * (1 << 54)).collect::<Vec<_>>(); let floats = (0..64).map(|v| f64::from(v * 37 % 23) - 11.5).collect::<Vec<_>>(); for column in [BlockColumn::Signed(&signed), BlockColumn::Floats(&floats)] { let mut dense = Box::new(DefaultIncrementalGroupAccumulator::new(&fields).unwrap()).into_dense().unwrap(); (0..4).for_each(|key| { dense.add_keys(vec![Some(Value::signed(key))]); }); dense.fold_rows(&groups, &[&BlockColumn::Signed(&[]), &column]).unwrap(); let documents = groups.iter().enumerate().map(|(row, group)| { let mut document = Document::new(); document.insert("k", Value::signed(i64::from(*group))); document.insert("v", column.get(row).unwrap().to_value()); Arc::new(document) }).collect::<Vec<_>>(); let expected = RuntimeMaterializer::new().materialize_group(&fields, &documents).unwrap().into_iter().map(|group| group.document().clone()).collect::<Vec<_>>(); assert_eq!((0..4).map(|group| dense.finish(group, 1).unwrap().document().clone()).collect::<Vec<_>>(), expected); } }
+    #[test] fn folding_runs_matches_folding_rows() { use crate::storage::BlockColumn; let fields = [ExpressionFieldPath::new(["k"]).unwrap(), measure_marker("sum", "v", "s"), measure_marker("avg", "v", "a"), measure_marker("min", "v", "lo"), measure_marker("max", "v", "hi"), measure_marker("count", "v", "c")]; let groups = (0..64u32).map(|row| row / 16).collect::<Vec<_>>(); /* Ties above 2^53 compare as floats on both paths. */ let values = (0..64i64).map(|v| v * 7919 % 101 - 50 + (v % 3) * (1 << 54)).collect::<Vec<_>>(); /* Floats of several units, added a run at once. */ let floats = (0..64).map(|v| f64::from(v * 37 % 23) * 0.1 - 1.15 + if v % 5 == 0 { 1e6 } else { 0.0 }).collect::<Vec<_>>(); for column in [BlockColumn::Signed(&values), BlockColumn::Floats(&floats)] { let keys = BlockColumn::Signed(&[]); let fold = |runs: bool| { let mut dense = Box::new(DefaultIncrementalGroupAccumulator::new(&fields).unwrap()).into_dense().unwrap(); (0..4).for_each(|key| { dense.add_keys(vec![Some(Value::signed(key))]); }); if runs { assert!(dense.fold_runs(&groups, &[&keys, &column], &[]).unwrap()); } else { dense.fold_rows(&groups, &[&keys, &column], &[]).unwrap(); } (0..4).map(|group| dense.finish(group, 1).unwrap().document().clone()).collect::<Vec<_>>() }; assert_eq!(fold(true), fold(false)); } }
+    #[test] fn folding_rows_matches_pushing_documents() { use crate::storage::BlockColumn; let fields = [ExpressionFieldPath::new(["k"]).unwrap(), measure_marker("sum", "v", "s"), measure_marker("min", "v", "lo"), measure_marker("max", "v", "hi"), measure_marker("count", "v", "c")]; let groups = (0..64u32).map(|row| row * 7 % 4).collect::<Vec<_>>(); let signed = (0..64i64).map(|v| v * 7919 % 101 - 50 + (v % 3) * (1 << 54)).collect::<Vec<_>>(); let floats = (0..64).map(|v| f64::from(v * 37 % 23) - 11.5).collect::<Vec<_>>(); for column in [BlockColumn::Signed(&signed), BlockColumn::Floats(&floats)] { let mut dense = Box::new(DefaultIncrementalGroupAccumulator::new(&fields).unwrap()).into_dense().unwrap(); (0..4).for_each(|key| { dense.add_keys(vec![Some(Value::signed(key))]); }); dense.fold_rows(&groups, &[&BlockColumn::Signed(&[]), &column], &[]).unwrap(); let documents = groups.iter().enumerate().map(|(row, group)| { let mut document = Document::new(); document.insert("k", Value::signed(i64::from(*group))); document.insert("v", column.get(row).unwrap().to_value()); Arc::new(document) }).collect::<Vec<_>>(); let expected = RuntimeMaterializer::new().materialize_group(&fields, &documents).unwrap().into_iter().map(|group| group.document().clone()).collect::<Vec<_>>(); assert_eq!((0..4).map(|group| dense.finish(group, 1).unwrap().document().clone()).collect::<Vec<_>>(), expected); } }
     #[test] fn integer_sums_fall_back_to_float_on_overflow() { let rows = [i64::MAX, 1].map(|value| { let mut document = Document::new(); document.insert("v", Value::signed(value)); Arc::new(document) }); let groups = RuntimeMaterializer::new().materialize_group(&[measure_marker("sum", "v", "v")], &rows).unwrap(); assert!(matches!(groups[0].document().get("v"), Some(Value::Number(Number::Float(_))))); }
     #[test] fn group_falls_back_to_count_when_measure_is_not_summable() { let mut first = Document::new(); first.insert("article", Value::string("A")); first.insert("label", Value::string("x")); let mut second = Document::new(); second.insert("article", Value::string("A")); second.insert("label", Value::string("y")); let marker = ExpressionFieldPath::new(["__og_group_sum_6c6162656c_4c6162656c"]).unwrap(); let fields = [ExpressionFieldPath::new(["article"]).unwrap(), marker]; let documents = vec![Arc::new(first), Arc::new(second)]; let groups = RuntimeMaterializer::new() .materialize_group(&fields, &documents) .unwrap(); assert_eq!(groups.len(), 1); assert_eq!(groups[0].document().get("count"), Some(&Value::unsigned(2))); assert!(groups[0].document().get("Label").is_none()); }
     #[test] fn group_can_sum_fields_created_by_previous_stages() { let mut first = Document::new(); first.insert("article", Value::string("A")); first.insert("calculated", Value::float(2.5).unwrap()); let mut second = Document::new(); second.insert("article", Value::string("A")); second.insert("calculated", Value::float(1.5).unwrap()); let marker = ExpressionFieldPath::new(["__og_group_sum_63616c63756c61746564_546f74616c"]).unwrap(); let fields = [ExpressionFieldPath::new(["article"]).unwrap(), marker]; let documents = vec![Arc::new(first), Arc::new(second)]; let groups = RuntimeMaterializer::new() .materialize_group(&fields, &documents) .unwrap(); assert_eq!( groups[0].document().get("Total"), Some(&Value::float(4.0).unwrap()) ); }
     #[test] fn group_without_keys_counts_the_complete_input() { let documents = vec![Arc::new(Document::new()), Arc::new(Document::new())]; let groups = RuntimeMaterializer::new() .materialize_group(&[], &documents) .unwrap(); assert_eq!(groups.len(), 1); assert_eq!(groups[0].document().get("count"), Some(&Value::unsigned(2))); }
     #[test] fn unwind_expands_array_values() { let mut document = Document::new(); document.insert("items", Value::array([Value::signed(1), Value::signed(2)])); let result = RuntimeMaterializer::new() .materialize_custom("unwind", "items", &document) .unwrap(); assert!(matches!(result, CustomOperatorResult::Expand(values) if values.len() == 2)); }
     #[test] fn first_projection_selects_requested_field() { let mut document = Document::new(); document.insert("Article_Code", Value::string("A")); document.insert("other", Value::signed(1)); let result = RuntimeMaterializer::new() .materialize_custom("first", "Article_Code", &document) .unwrap(); assert!( matches!(result, CustomOperatorResult::Replace(value) if value.get("Article_Code").is_some() && value.get("other").is_none()) ); }
-    #[test] fn streaming_load_generated_ids_skip_existing_document_lookups() { let storage = crate::storage::MemoryStorage::new(); let read = CountingRead { inner: storage.read().unwrap(), gets: Cell::new(0), }; let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from(r#"[{"name":"Ada"},{"name":"Grace"}]"#)]; let mutations = materializer .materialize(&collection, &read, PhysicalLoadMode::Merge, &chunks) .unwrap(); assert_eq!(mutations.len(), 2); assert_eq!(read.gets.get(), 0); }
-    #[test] fn streaming_load_mixed_explicit_and_generated_ids_preserves_reserved_ids() { let storage = crate::storage::MemoryStorage::new(); let read = storage.read().unwrap(); let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from( r#"[{"_id":"019fb7ae-9588-7057-830a-01bdb143b7ce","name":"Ada"},{"name":"Grace"}]"#, )]; let mutations = materializer .materialize(&collection, read.as_ref(), PhysicalLoadMode::Merge, &chunks) .unwrap(); assert_eq!(mutations.len(), 2); assert!(matches!(mutations[0], StreamingLoadMutation::Insert { .. })); assert!(matches!(mutations[1], StreamingLoadMutation::Insert { .. })); }
-    #[test] fn streaming_load_merge_inserts_new_documents() { let storage = crate::storage::MemoryStorage::new(); let read = storage.read().unwrap(); let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from(r#"[{"name":"Ada","age":36}]"#)]; let mutations = materializer .materialize(&collection, read.as_ref(), PhysicalLoadMode::Merge, &chunks) .unwrap(); assert_eq!(mutations.len(), 1); assert!( matches!(&mutations[0], StreamingLoadMutation::Insert { document, .. } if document.get("name").and_then(Value::as_str) == Some("Ada")) ); }
-    #[test] fn streaming_load_rejects_non_array_chunks() { let storage = crate::storage::MemoryStorage::new(); let read = storage.read().unwrap(); let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from(r#"{"name":"Ada"}"#)]; let error = materializer .materialize(&collection, read.as_ref(), PhysicalLoadMode::Merge, &chunks) .unwrap_err(); assert!(error.to_string().contains("must be a JSON array")); }
+    #[test] fn streaming_load_generated_ids_skip_existing_document_lookups() { let storage = crate::storage::MemoryStorage::new(); let read = CountingRead { inner: storage.read().unwrap(), gets: Cell::new(0), }; let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from(r#"[{"name":"Ada"},{"name":"Grace"}]"#)]; let mutations = materializer .materialize(&collection, &read, PhysicalLoadMode::Merge, &chunks, &[]) .unwrap(); assert_eq!(mutations.len(), 2); assert_eq!(read.gets.get(), 0); }
+    #[test] fn streaming_load_mixed_explicit_and_generated_ids_preserves_reserved_ids() { let storage = crate::storage::MemoryStorage::new(); let read = storage.read().unwrap(); let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from( r#"[{"_id":"019fb7ae-9588-7057-830a-01bdb143b7ce","name":"Ada"},{"name":"Grace"}]"#, )]; let mutations = materializer .materialize(&collection, read.as_ref(), PhysicalLoadMode::Merge, &chunks, &[]) .unwrap(); assert_eq!(mutations.len(), 2); assert!(matches!(mutations[0], StreamingLoadMutation::Insert { .. })); assert!(matches!(mutations[1], StreamingLoadMutation::Insert { .. })); }
+    #[test] fn streaming_load_merge_inserts_new_documents() { let storage = crate::storage::MemoryStorage::new(); let read = storage.read().unwrap(); let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from(r#"[{"name":"Ada","age":36}]"#)]; let mutations = materializer .materialize(&collection, read.as_ref(), PhysicalLoadMode::Merge, &chunks, &[]) .unwrap(); assert_eq!(mutations.len(), 1); assert!( matches!(&mutations[0], StreamingLoadMutation::Insert { document, .. } if document.get("name").and_then(Value::as_str) == Some("Ada")) ); }
+    #[test] fn streaming_load_rejects_non_array_chunks() { let storage = crate::storage::MemoryStorage::new(); let read = storage.read().unwrap(); let collection = CollectionId::parse("data").unwrap(); let materializer = StreamingLoadMaterializer::default(); let chunks = [Arc::<str>::from(r#"{"name":"Ada"}"#)]; let error = materializer .materialize(&collection, read.as_ref(), PhysicalLoadMode::Merge, &chunks, &[]) .unwrap_err(); assert!(error.to_string().contains("must be a JSON array")); }
 }

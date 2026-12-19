@@ -58,7 +58,7 @@ pub(super) fn push_filters(operators: Vec<PhysicalOperator>) -> Vec<PhysicalOper
     for (operator, origin) in pushed {
         match (joined.last_mut(), operator) {
             (Some((PhysicalOperator::Filter { predicate: before }, _)), PhysicalOperator::Filter { predicate }) => {
-                let span = before.span();
+                let span = before.span;
                 *before = Expression::binary(before.clone(), BinaryOperator::And, predicate, span);
             }
             (_, operator) => joined.push((operator, origin)),
@@ -175,5 +175,5 @@ fn passes(operator: &PhysicalOperator, reads: &[ExpressionFieldPath], total: boo
 
 /// Whether one path is a prefix of the other (`a` and `a.b`).
 fn overlaps(left: &ExpressionFieldPath, right: &ExpressionFieldPath) -> bool {
-    left.segments().iter().zip(right.segments()).all(|(left, right)| left == right)
+    left.segments.iter().zip(right.segments.iter()).all(|(left, right)| left == right)
 }

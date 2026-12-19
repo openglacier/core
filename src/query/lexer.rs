@@ -13,32 +13,28 @@ pub type LexResult<T> = Result<T, LexError>;
 #[non_exhaustive]
 pub struct LexError {
     kind: LexErrorKind,
-    span: Span,
+    pub(crate) span: Span,
 }
 
+crate::helpers::described! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LexErrorKind {
     /// Caractère inconnu du langage.
-    UnexpectedCharacter { character: char },
-
+    UnexpectedCharacter { character: char } => "unexpected character `{character}`{}" (super::sql_habit(&character.to_string())),
     /// `!` doit être suivi de `=`.
-    ExpectedEqualsAfterBang,
-
+    ExpectedEqualsAfterBang => "expected `=` after `!`",
     /// Chaîne non terminée avant la fin du texte.
-    UnterminatedString,
-
+    UnterminatedString => "unterminated string",
     /// Séquence d'échappement non reconnue.
-    InvalidEscape { character: char },
-
+    InvalidEscape { character: char } => "invalid escape sequence `\\{character}`",
     /// Séquence d'échappement interrompue par la fin du texte.
-    UnterminatedEscape,
-
+    UnterminatedEscape => "unterminated escape sequence",
     /// Nombre syntaxiquement invalide.
-    InvalidNumber,
-
+    InvalidNumber => "invalid number",
     /// Exposant numérique sans chiffre.
-    MissingExponentDigits,
+    MissingExponentDigits => "expected at least one digit after exponent marker",
+}
 }
 
 impl LexError {
@@ -54,39 +50,6 @@ impl LexError {
     #[inline]
     pub const fn kind(&self) -> &LexErrorKind {
         &self.kind
-    }
-
-    /// Retourne la position de l'erreur.
-    #[must_use]
-    #[inline]
-    pub const fn span(&self) -> Span {
-        self.span
-    }
-}
-
-impl fmt::Display for LexErrorKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnexpectedCharacter { character } => {
-                write!(formatter, "unexpected character `{character}`")
-            }
-
-            Self::ExpectedEqualsAfterBang => formatter.write_str("expected `=` after `!`"),
-
-            Self::UnterminatedString => formatter.write_str("unterminated string"),
-
-            Self::InvalidEscape { character } => {
-                write!(formatter, "invalid escape sequence `\\{character}`")
-            }
-
-            Self::UnterminatedEscape => formatter.write_str("unterminated escape sequence"),
-
-            Self::InvalidNumber => formatter.write_str("invalid number"),
-
-            Self::MissingExponentDigits => {
-                formatter.write_str("expected at least one digit after exponent marker")
-            }
-        }
     }
 }
 
@@ -106,8 +69,8 @@ impl std::error::Error for LexError {}
 /// Le dernier token est toujours [`TokenKind::End`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenStream<'source> {
-    source: &'source str,
-    tokens: Vec<Token>,
+    pub(crate) source: &'source str,
+    pub(crate) tokens: Vec<Token>,
 }
 
 impl<'source> TokenStream<'source> {
@@ -125,33 +88,6 @@ impl<'source> TokenStream<'source> {
         Self { source, tokens }
     }
 
-    /// Retourne le texte source complet.
-    #[must_use]
-    #[inline]
-    pub const fn source(&self) -> &'source str {
-        self.source
-    }
-
-    /// Retourne tous les tokens, token terminal inclus.
-    #[must_use]
-    pub fn tokens(&self) -> &[Token] {
-        &self.tokens
-    }
-
-    /// Retourne le nombre total de tokens, token terminal inclus.
-    #[must_use]
-    #[inline]
-    pub const fn len(&self) -> usize {
-        self.tokens.len()
-    }
-
-    /// Indique si le flux ne contient que le token terminal.
-    #[must_use]
-    #[inline]
-    pub const fn is_empty(&self) -> bool {
-        self.tokens.len() == 1
-    }
-
     /// Retourne un token à une position donnée.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<Token> {
@@ -165,21 +101,6 @@ impl<'source> TokenStream<'source> {
     #[must_use]
     pub fn lexeme(&self, token: Token) -> Option<&'source str> {
         token.lexeme(self.source)
-    }
-
-    /// Itère sur les tokens, token terminal inclus.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = Token> + '_ {
-        self.tokens.iter().copied()
-    }
-
-    /// Retourne la séquence des catégories de tokens.
-    ///
-    /// Cette séquence constitue une première représentation de la forme
-    /// lexicale de la requête. Elle ne doit pas être utilisée comme identité
-    /// logique définitive : deux requêtes ayant les mêmes catégories peuvent
-    /// désigner des champs ou stages différents.
-    pub fn kinds(&self) -> impl ExactSizeIterator<Item = TokenKind> + '_ {
-        self.tokens.iter().map(|token| token.kind())
     }
 }
 
@@ -212,19 +133,6 @@ impl<'source> Lexer<'source> {
             cursor: 0,
             finished: false,
         }
-    }
-
-    /// Retourne le texte source.
-    #[must_use]
-    #[inline]
-    pub const fn source(&self) -> &'source str {
-        self.source
-    }
-
-    /// Retourne la position actuelle en octets.
-    #[must_use]
-    pub const fn position(&self) -> usize {
-        self.cursor
     }
 
     /// Tokenise toute la requête.
@@ -603,6 +511,7 @@ pub fn lex(source: &str) -> LexResult<TokenStream<'_>> {
 
 #[cfg(test)]
 mod tests {
+    impl<'source> super::TokenStream<'source> { pub(crate) const fn is_empty(&self) -> bool { self.tokens.len() == 1 } pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = Token> + '_ { self.tokens.iter().copied() } pub(crate) fn kinds(&self) -> impl ExactSizeIterator<Item = TokenKind> + '_ { self.tokens.iter().map(|token| token.kind()) } pub(crate) const fn len(&self) -> usize { self.tokens.len() } }
     impl<'source> super::TokenStream<'source> { pub(crate) fn significant_tokens( &self, ) -> impl DoubleEndedIterator<Item = Token> + ExactSizeIterator + '_ { self.tokens[..self.tokens.len().saturating_sub(1)] .iter() .copied() } }
     use super::*;
 
@@ -619,9 +528,9 @@ mod tests {
             .collect()
     }
 
-    #[test] fn lexes_empty_source() { let stream = lex("").unwrap(); assert!(stream.is_empty()); assert_eq!(stream.len(), 1); assert_eq!(stream.tokens(), &[Token::end(0)]); }
-    #[test] fn lexes_whitespace_only_source() { let stream = lex(" \n\t\r").unwrap(); assert!(stream.is_empty()); assert_eq!(stream.tokens(), &[Token::end(" \n\t\r".len())],); }
-    #[test] fn lexes_minimal_from_query() { let source = "from users"; let stream = lex(source).unwrap(); assert_eq!( stream.tokens(), &[ Token::new(TokenKind::From, Span::new(0, 4)), Token::new(TokenKind::Identifier, Span::new(5, 10)), Token::end(10), ], ); assert_eq!( stream .significant_tokens() .map(|token| stream.lexeme(token).unwrap()) .collect::<Vec<_>>(), vec!["from", "users"], ); }
+    #[test] fn lexes_empty_source() { let stream = lex("").unwrap(); assert!(stream.is_empty()); assert_eq!(stream.len(), 1); assert_eq!(stream.tokens, &[Token::end(0)]); }
+    #[test] fn lexes_whitespace_only_source() { let stream = lex(" \n\t\r").unwrap(); assert!(stream.is_empty()); assert_eq!(stream.tokens, &[Token::end(" \n\t\r".len())],); }
+    #[test] fn lexes_minimal_from_query() { let source = "from users"; let stream = lex(source).unwrap(); assert_eq!( stream.tokens, &[ Token::new(TokenKind::From, Span::new(0, 4)), Token::new(TokenKind::Identifier, Span::new(5, 10)), Token::end(10), ], ); assert_eq!( stream .significant_tokens() .map(|token| stream.lexeme(token).unwrap()) .collect::<Vec<_>>(), vec!["from", "users"], ); }
     #[test] fn lexes_filter_pipeline() { assert_eq!( kinds("from users | where age > 18"), vec![ TokenKind::From, TokenKind::Identifier, TokenKind::Pipe, TokenKind::Where, TokenKind::Identifier, TokenKind::Greater, TokenKind::Number, TokenKind::End, ], ); }
     #[test] fn lexes_set_pipeline() { assert_eq!( kinds("from users | set active = true"), vec![ TokenKind::From, TokenKind::Identifier, TokenKind::Pipe, TokenKind::Set, TokenKind::Identifier, TokenKind::Equal, TokenKind::True, TokenKind::End, ], ); }
     #[test] fn lexes_load_pipeline() { assert_eq!( kinds("from users | load profile"), vec![ TokenKind::From, TokenKind::Identifier, TokenKind::Pipe, TokenKind::Load, TokenKind::Identifier, TokenKind::End, ], ); }
@@ -632,7 +541,7 @@ mod tests {
 
     #[test] fn lexes_streaming_load_pipeline() { assert_eq!( kinds( "on users | load | with replace | chunk batch1 | chunk batch2 | end" ), vec![ TokenKind::On, TokenKind::Identifier, TokenKind::Pipe, TokenKind::Load, TokenKind::Pipe, TokenKind::With, TokenKind::Replace, TokenKind::Pipe, TokenKind::Chunk, TokenKind::Identifier, TokenKind::Pipe, TokenKind::Chunk, TokenKind::Identifier, TokenKind::Pipe, TokenKind::EndKeyword, TokenKind::End, ], ); }
     #[test] fn lexes_compact_load_modes() { assert_eq!( kinds("load x with replace load y with update load z with merge"), vec![ TokenKind::Load, TokenKind::Identifier, TokenKind::With, TokenKind::Replace, TokenKind::Load, TokenKind::Identifier, TokenKind::With, TokenKind::Update, TokenKind::Load, TokenKind::Identifier, TokenKind::With, TokenKind::Merge, TokenKind::End, ], ); }
-    #[test] fn distinguishes_end_keyword_from_end_of_input() { let stream = lex("| end").unwrap(); assert_eq!( stream.tokens(), &[ Token::new(TokenKind::Pipe, Span::new(0, 1)), Token::new(TokenKind::EndKeyword, Span::new(2, 5)), Token::end(5), ], ); assert!(stream.get(1).is_some_and(Token::is_end_keyword)); assert!(stream.get(2).is_some_and(Token::is_end)); }
+    #[test] fn distinguishes_end_keyword_from_end_of_input() { let stream = lex("| end").unwrap(); assert_eq!( stream.tokens, &[ Token::new(TokenKind::Pipe, Span::new(0, 1)), Token::new(TokenKind::EndKeyword, Span::new(2, 5)), Token::end(5), ], ); assert!(stream.get(2).is_some_and(Token::is_end)); }
     #[test] fn lexes_on_source() { assert_eq!( kinds("on users"), vec![TokenKind::On, TokenKind::Identifier, TokenKind::End], ); }
     #[test] fn lexes_source_alias() { assert_eq!( kinds("on users as u"), vec![ TokenKind::On, TokenKind::Identifier, TokenKind::As, TokenKind::Identifier, TokenKind::End, ], ); assert_eq!(lexemes("on users as u"), vec!["on", "users", "as", "u"]); }
     #[test] fn lexes_all_reserved_words() { assert_eq!( kinds( "from on as where set lookup join union load into with chunk replace update merge end true false null and or not" ), vec![ TokenKind::From, TokenKind::On, TokenKind::As, TokenKind::Where, TokenKind::Set, TokenKind::Lookup, TokenKind::Join, TokenKind::Union, TokenKind::Load, TokenKind::Into, TokenKind::With, TokenKind::Chunk, TokenKind::Replace, TokenKind::Update, TokenKind::Merge, TokenKind::EndKeyword, TokenKind::True, TokenKind::False, TokenKind::Null, TokenKind::And, TokenKind::Or, TokenKind::Not, TokenKind::End, ], ); }
@@ -652,28 +561,28 @@ mod tests {
     #[test] fn lexes_decimal_numbers() { assert_eq!(lexemes("18.5 -0.25 +42.0"), vec!["18.5", "-0.25", "+42.0"],); }
     #[test] fn lexes_exponent_numbers() { assert_eq!( lexemes("1e3 1E3 -2.5e-4 +6E+8"), vec!["1e3", "1E3", "-2.5e-4", "+6E+8"], ); }
     #[test] fn dot_after_integer_is_separate_token_without_fraction_digits() { assert_eq!( kinds("18.field"), vec![ TokenKind::Number, TokenKind::Dot, TokenKind::Identifier, TokenKind::End, ], ); assert_eq!(lexemes("18.field"), vec!["18", ".", "field"],); }
-    #[test] fn rejects_number_followed_by_identifier_characters() { let error = lex("18abc").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::InvalidNumber); assert_eq!(error.span(), Span::new(0, 5)); }
-    #[test] fn rejects_exponent_without_digits() { let error = lex("1e").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::MissingExponentDigits,); assert_eq!(error.span(), Span::new(0, 2)); }
-    #[test] fn rejects_signed_exponent_without_digits() { let error = lex("1e+").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::MissingExponentDigits,); assert_eq!(error.span(), Span::new(0, 3)); }
+    #[test] fn rejects_number_followed_by_identifier_characters() { let error = lex("18abc").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::InvalidNumber); assert_eq!(error.span, Span::new(0, 5)); }
+    #[test] fn rejects_exponent_without_digits() { let error = lex("1e").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::MissingExponentDigits,); assert_eq!(error.span, Span::new(0, 2)); }
+    #[test] fn rejects_signed_exponent_without_digits() { let error = lex("1e+").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::MissingExponentDigits,); assert_eq!(error.span, Span::new(0, 3)); }
     #[test] fn standalone_plus_is_rejected() { let error = lex("+").unwrap_err(); assert_eq!( error.kind(), &LexErrorKind::UnexpectedCharacter { character: '+' }, ); }
     #[test] fn standalone_minus_is_rejected() { let error = lex("-").unwrap_err(); assert_eq!( error.kind(), &LexErrorKind::UnexpectedCharacter { character: '-' }, ); }
     #[test] fn lexes_strings() { let source = r#""hello" "hello world" "a \"quote\"""#; let stream = lex(source).unwrap(); assert_eq!( stream.kinds().collect::<Vec<_>>(), vec![ TokenKind::String, TokenKind::String, TokenKind::String, TokenKind::End, ], ); }
     #[test] fn lexes_escaped_strings() { let source = r#""line\nnext" "quote\"" "slash\\""#; assert_eq!( kinds(source), vec![ TokenKind::String, TokenKind::String, TokenKind::String, TokenKind::End, ], ); }
     #[test] fn lexes_unicode_strings() { let source = r#""Paris" "été" "東京""#; assert_eq!(lexemes(source), vec![r#""Paris""#, r#""été""#, r#""東京""#],); }
-    #[test] fn rejects_unterminated_string() { let error = lex(r#""Paris"#).unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::UnterminatedString,); assert_eq!(error.span(), Span::new(0, r#""Paris"#.len()),); }
-    #[test] fn rejects_multiline_string() { let error = lex("\"first\nsecond\"").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::UnterminatedString,); assert_eq!(error.span(), Span::new(0, 6)); }
+    #[test] fn rejects_unterminated_string() { let error = lex(r#""Paris"#).unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::UnterminatedString,); assert_eq!(error.span, Span::new(0, r#""Paris"#.len()),); }
+    #[test] fn rejects_multiline_string() { let error = lex("\"first\nsecond\"").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::UnterminatedString,); assert_eq!(error.span, Span::new(0, 6)); }
     #[test] fn accepts_unicode_escapes() { assert!(lex(r#""a\u0001\uD83D\uDE00""#).is_ok()); assert!(matches!(lex(r#""\u12x4""#).unwrap_err().kind(), LexErrorKind::InvalidEscape { character: 'u' })); }
-    #[test] fn rejects_invalid_escape() { let error = lex(r#""invalid\q""#).unwrap_err(); assert_eq!( error.kind(), &LexErrorKind::InvalidEscape { character: 'q' }, ); assert_eq!(error.span(), Span::new(8, 10)); }
-    #[test] fn rejects_unterminated_escape() { let error = lex("\"value\\").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::UnterminatedEscape,); assert_eq!(error.span(), Span::new(6, 7)); }
-    #[test] fn rejects_bang_without_equals() { let error = lex("!").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::ExpectedEqualsAfterBang,); assert_eq!(error.span(), Span::new(0, 1)); }
-    #[test] fn rejects_unknown_character() { let error = lex("@").unwrap_err(); assert_eq!( error.kind(), &LexErrorKind::UnexpectedCharacter { character: '@' }, ); assert_eq!(error.span(), Span::new(0, 1)); }
+    #[test] fn rejects_invalid_escape() { let error = lex(r#""invalid\q""#).unwrap_err(); assert_eq!( error.kind(), &LexErrorKind::InvalidEscape { character: 'q' }, ); assert_eq!(error.span, Span::new(8, 10)); }
+    #[test] fn rejects_unterminated_escape() { let error = lex("\"value\\").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::UnterminatedEscape,); assert_eq!(error.span, Span::new(6, 7)); }
+    #[test] fn rejects_bang_without_equals() { let error = lex("!").unwrap_err(); assert_eq!(error.kind(), &LexErrorKind::ExpectedEqualsAfterBang,); assert_eq!(error.span, Span::new(0, 1)); }
+    #[test] fn rejects_unknown_character() { let error = lex("@").unwrap_err(); assert_eq!( error.kind(), &LexErrorKind::UnexpectedCharacter { character: '@' }, ); assert_eq!(error.span, Span::new(0, 1)); }
     #[test] fn skips_all_standard_whitespace() { assert_eq!( kinds("from\tusers\n|\r\nwhere age > 18"), vec![ TokenKind::From, TokenKind::Identifier, TokenKind::Pipe, TokenKind::Where, TokenKind::Identifier, TokenKind::Greater, TokenKind::Number, TokenKind::End, ], ); }
-    #[test] fn preserves_exact_spans_across_whitespace() { let source = "  from   users  "; let stream = lex(source).unwrap(); assert_eq!( stream.tokens(), &[ Token::new(TokenKind::From, Span::new(2, 6)), Token::new(TokenKind::Identifier, Span::new(9, 14),), Token::end(16), ], ); }
+    #[test] fn preserves_exact_spans_across_whitespace() { let source = "  from   users  "; let stream = lex(source).unwrap(); assert_eq!( stream.tokens, &[ Token::new(TokenKind::From, Span::new(2, 6)), Token::new(TokenKind::Identifier, Span::new(9, 14),), Token::end(16), ], ); }
     #[test] fn iterator_emits_end_once() { let mut lexer = Lexer::new("from"); assert_eq!( lexer.next(), Some(Ok(Token::new(TokenKind::From, Span::new(0, 4),))), ); assert_eq!(lexer.next(), Some(Ok(Token::end(4)))); assert_eq!(lexer.next(), None); assert_eq!(lexer.next(), None); }
-    #[test] fn token_stream_exposes_source_and_tokens() { let source = "from users"; let stream = lex(source).unwrap(); assert_eq!(stream.source(), source); assert_eq!(stream.len(), 3); assert!(!stream.is_empty()); assert_eq!( stream.get(0), Some(Token::new(TokenKind::From, Span::new(0, 4),)), ); assert_eq!(stream.get(99), None); }
+    #[test] fn token_stream_exposes_source_and_tokens() { let source = "from users"; let stream = lex(source).unwrap(); assert_eq!(stream.source, source); assert_eq!(stream.len(), 3); assert!(!stream.is_empty()); assert_eq!( stream.get(0), Some(Token::new(TokenKind::From, Span::new(0, 4),)), ); assert_eq!(stream.get(99), None); }
     #[test] fn token_stream_iteration_is_stable() { let stream = lex("from users").unwrap(); let first = stream.iter().collect::<Vec<_>>(); let second = stream.iter().collect::<Vec<_>>(); assert_eq!(first, second); }
     #[test] fn identical_queries_produce_identical_tokens() { let left = lex("from users | where age >= 18").unwrap(); let right = lex("from users | where age >= 18").unwrap(); assert_eq!(left, right); }
-    #[test] fn whitespace_changes_spans_but_not_token_kinds() { let compact = lex("from users|where age>=18").unwrap(); let spaced = lex("from users | where age >= 18").unwrap(); assert_ne!(compact.tokens(), spaced.tokens()); assert_eq!( compact.kinds().collect::<Vec<_>>(), spaced.kinds().collect::<Vec<_>>(), ); }
+    #[test] fn whitespace_changes_spans_but_not_token_kinds() { let compact = lex("from users|where age>=18").unwrap(); let spaced = lex("from users | where age >= 18").unwrap(); assert_ne!(compact.tokens, spaced.tokens); assert_eq!( compact.kinds().collect::<Vec<_>>(), spaced.kinds().collect::<Vec<_>>(), ); }
     #[test] fn different_literals_keep_same_lexical_shape() { let first = lex("from users | where age >= 18").unwrap(); let second = lex("from users | where age >= 42").unwrap(); assert_eq!( first.kinds().collect::<Vec<_>>(), second.kinds().collect::<Vec<_>>(), ); assert_ne!( first .significant_tokens() .map(|token| first.lexeme(token).unwrap()) .collect::<Vec<_>>(), second .significant_tokens() .map(|token| second.lexeme(token).unwrap()) .collect::<Vec<_>>(), ); }
     #[test] fn different_identifiers_are_not_hidden_by_token_stream() { let users = lex("from users | where age > 18").unwrap(); let orders = lex("from orders | where total > 18").unwrap(); assert_eq!( users.kinds().collect::<Vec<_>>(), orders.kinds().collect::<Vec<_>>(), ); assert_ne!( users .significant_tokens() .map(|token| users.lexeme(token).unwrap()) .collect::<Vec<_>>(), orders .significant_tokens() .map(|token| orders.lexeme(token).unwrap()) .collect::<Vec<_>>(), ); }
     #[test] fn errors_are_displayed_with_spans() { let error = lex("@").unwrap_err(); assert_eq!(error.to_string(), "unexpected character `@` at 0..1",); }

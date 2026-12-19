@@ -42,14 +42,14 @@ pub use eval::{
 };
 
 pub use params::{
-    bind_parameters, prepare_query, prepare_view, reads_place, split_explain, Sources,
+    let_queries, prepare_query, prepare_view, reads_place, split_explain, Sources,
 };
 pub(crate) use params::{group_length, stage_ranges};
 pub use separators::{normalize, separated_by_lines};
 pub(crate) use plan_values::value_from_source;
 
 pub use expression::{
-    parse_expression, BinaryOperator, Expression, ExpressionError, ExpressionErrorKind,
+    parse_expression, BinaryOperator, Expression, ExpressionError,
     ExpressionFieldPath, ExpressionKind, ExpressionParser, ExpressionResult, ExpressionView,
     Literal, UnaryOperator,
 };
@@ -57,22 +57,23 @@ pub use expression::{
 mod plan_values;
 mod scope;
 
-pub use scope::{is_scope_restriction, scope_restriction, scoped_read_plan};
+pub use scope::{is_scope_restriction, scope_restriction};
 
 pub use plan_values::{
     CollectionName, FieldListContext, IdentifierContext, InsertDocument, PivotAggregate,
-    PivotSpecification, PivotValue, PlanValueError, PlanValueErrorKind, PlanValueResult,
+    PivotSpecification, PivotValue, PlanValueError, PlanValueResult,
     SetAssignment, SortDirection, SortKey,
 };
 
 mod syntax;
+pub(crate) use syntax::sql_habit;
 #[doc(hidden)]
 pub mod vcollections;
 
 mod planner;
 
 pub use planner::{
-    Planner, PlannerError, PlannerErrorKind, PlannerOptions, PlannerPipeline, PlannerStage,
+    Planner, PlannerError, PlannerOptions, PlannerPipeline, PlannerStage,
     PlanningResult,
 };
 
@@ -89,15 +90,14 @@ pub use physical_plan::source_field_demand;
 pub use physical_plan::{
     ExecutionMode, MemoryExecutionMode, PhysicalAccess, PhysicalFieldContext, PhysicalLoadMode,
     PhysicalOperator, PhysicalOperatorKind, PhysicalPlan, PhysicalPlanBuilder, PhysicalPlanError,
-    PhysicalPlanErrorKind, PhysicalPlanResult, PhysicalPlanner, PhysicalPlannerOptions,
-    PhysicalSource, PhysicalSubPipeline, StorageAccessMode,
-};
+    PhysicalPlanResult, PhysicalPlanner, PhysicalPlannerOptions,
+    PhysicalSource, PhysicalSubPipeline, };
 
 pub(crate) mod codec;
 mod executor;
 
 pub use executor::{
-    CustomOperatorResult, DocumentScope, ExecutionError, ExecutionErrorKind, ExecutionOutput,
+    CustomOperatorResult, DocumentScope, ExecutionError, ExecutionOutput,
     ExecutionResult, ExecutionRow, ExecutionRowOrigin, ExecutionStatistics, ExecutionStrategies,
     ExecutionStrategy, IncrementalGroupAccumulator, IncrementalPivotAccumulator, PivotRun,
     PreparedInsertDocument, Reservoir, RowSpool, StreamingLoadMutation, SyntheticDocument,
@@ -118,13 +118,14 @@ mod projected_values;
 
 mod prune;
 mod pushdown;
+mod total;
 mod totality;
 
 mod batch;
 pub(crate) mod keys;
 
 pub(crate) use batch::keep;
-pub use batch::{Abort, BatchProgram, BatchRunner, BlockKernel, Column, KernelColumn, Tag, BATCH_ROWS};
+pub use batch::{Abort, BatchProgram, BatchRunner, BlockKernel, Column, KernelColumn, Tag, TextMemo, BATCH_ROWS};
 
 pub(crate) use executor::{compare_owned_projected_rows, TopSelection};
 pub use prune::GroupPruning;
@@ -139,10 +140,11 @@ mod runtime_materializer;
 mod window;
 pub use window::{FillSpec, WindowSpec};
 
-pub(crate) use runtime_materializer::{compact_group_item, describe_group_fields, group_field_layout, group_row_id, path_value, split_derive_assignments};
+pub(crate) use runtime_materializer::{compact_group_item, describe_group_fields, group_extremes, group_field_layout, group_key_item, group_row_id, path_value, split_derive_assignments};
 pub(crate) use planner::{group_key_marker, group_measure_marker};
+pub(crate) use eval::is_volatile;
 pub use runtime_materializer::{
-    CompiledStage, DenseGroups, QueryRuntime, RuntimeMaterializer, SlotExpansion,
+    CompiledStage, DenseGroups, GroupField, QueryRuntime, RuntimeMaterializer, SlotExpansion,
 };
 
 pub mod planner_cache;

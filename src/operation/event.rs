@@ -17,11 +17,6 @@ pub enum Audience {
 
 impl Audience {
     #[must_use]
-    pub const fn global() -> Self {
-        Self::Global
-    }
-
-    #[must_use]
     pub fn identities(identity_ids: impl IntoIterator<Item = String>) -> Self {
         let mut identity_ids: Vec<_> = identity_ids
             .into_iter()
@@ -63,15 +58,11 @@ impl Event {
             payload,
         }
     }
-
-    #[must_use]
-    pub fn global( id: impl Into<String>, event_type: impl Into<String>, ts: u64, payload: Value, ) -> Self {
-        Self::new(id, event_type, Audience::Global, ts, payload)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    impl super::Event { pub(crate) fn global( id: impl Into<String>, event_type: impl Into<String>, ts: u64, payload: Value, ) -> Self { Self::new(id, event_type, Audience::Global, ts, payload) } }
     use super::*;
     use serde_json::json;
 

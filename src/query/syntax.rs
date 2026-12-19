@@ -2,6 +2,29 @@
 
 use super::SortDirection;
 
+/// How the pipeline language writes an SQL habit an error met (`; <how>`), "" when the word is none: the model writing
+/// queries (and its user) reads the fix in the error instead of guessing it.
+pub(crate) fn sql_habit(word: &str) -> &'static str {
+    match word.to_ascii_lowercase().as_str() {
+        "'" => "; texts are written in double quotes: \"Div A\"",
+        "and" | "or" | "not" if word.bytes().any(|byte| byte.is_ascii_uppercase()) => "; `and`, `or` and `not` are written in lower case",
+        "<>" => "; not equal is `!=`",
+        "like" | "ilike" => "; a text test is contains(field, \"word\"), starts_with(field, \"word\") or ends_with(field, \"word\")",
+        "is" => "; a missing or null value is tested with not exists(field), a present one with exists(field)",
+        "in(" => "; a list is written in brackets: field in [\"a\", \"b\"]",
+        "*" => "; `*` is no field list: name the fields, or count rows with `count as <name>`",
+        "year" | "month" | "day" | "quarter" | "week" | "hour" | "extract" | "strftime" | "to_char" => "; date_part(date, \"year\") gives a part of a date, date_trunc(date, \"month\") the first day of its month",
+        "order" => "; rows are sorted with `sort <field> desc`",
+        "having" | "where" => "; rows are filtered with `where` before `group`, groups after its `| end`",
+        "join" | "left" | "inner" | "outer" => "; a collection is joined with `lookup <collection> as t on t.<key> == <field> into t`",
+        "sum" | "avg" | "min" | "max" => "; a measure is written inside a group: `group | by <field> | sum <field> as <name> | end`, a total `group | by 0 as all | sum <field> as <name> | end`",
+        "offset" => "; rows are skipped with `skip N` before `limit M`",
+        "sort" | "limit" | "skip" => "; sort, limit and skip the groups after `| end`",
+        "distinct" => "; distinct values are counted with `distinct <field> | count`",
+        _ => "",
+    }
+}
+
 pub(super) fn parse_sort_item(text: &str) -> Result<(&str, SortDirection), String> {
     let text = text.trim();
     if text.is_empty() {

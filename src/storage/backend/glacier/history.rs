@@ -35,6 +35,7 @@ use std::{
     sync::Arc,
 };
 
+use super::chain::{self, Chain, Kind, Sum};
 use super::{
     column::Scratch,
     manifest::{sync_dir, DeadRows},
@@ -44,7 +45,7 @@ use super::{
     Collection, DeltaRow, SegmentPart, State,
 };
 use crate::storage::{
-    history::{CommitRecord, HistoryEvent, HistoryOp, HistorySource, Timeline, TimelineFile},
+    history::{CommitRecord, HistoryEvent, HistoryOp, HistorySource, Retention, Timeline, TimelineFile},
     CollectionId, DocumentId, DocumentVersion, StorageError, StorageRead, StorageResult,
 };
 
@@ -59,11 +60,15 @@ pub(super) struct History {
     dir: PathBuf,
     base: std::sync::atomic::AtomicU64,
     timeline: TimelineFile,
-    journal: bool,
+    /// The chain of the commits ([`chain`]); none in a journal.
+    chain: Option<Chain>,
+    pub(crate) journal: bool,
     past: Arc<PastStates>,
 }
 
 impl History {
+    /// Whether this is a backup journal rather than history.
+    pub(super) fn journal(&self) -> bool { self.journal }
     /// History of the store in `store`, when recording was enabled.
     pub(super) fn load(store: &Path) -> StorageResult<Option<Self>> {
         let dir = store.join(HIST);
@@ -77,7 +82,9 @@ impl History {
             None => match read(JOURNAL)? { Some(base) => (base, true), None => return Ok(None) },
         };
         let timeline = TimelineFile::open(dir.join(TIMELINE))?;
-        Ok(Some(Self { dir, base: base.into(), timeline, journal, past: Arc::default() }))
+        // A history started before the chain gets one from its next commit.
+        let chain = if journal { None } else { Some(Chain::open(&dir)?) };
+        Ok(Some(Self { dir, base: base.into(), timeline, chain, journal, past: Arc::default() }))
     }
 
     /// Starts recording at `state` (no delta rows, empty log): links its
@@ -87,7 +94,7 @@ impl History {
         fs::create_dir_all(&dir).map_err(io_error("create history directory", &dir))?;
         for collection in state.collections.values() {
             for part in &collection.segments {
-                let number = part.segment.number();
+                let number = part.segment.number;
                 let link = dir.join(format!("b-{:020}-{number:08}.g6", state.generation));
                 if !link.exists() {
                     fs::hard_link(part.segment.path(), &link).map_err(io_error("link baseline segment", &link))?;
@@ -100,9 +107,11 @@ impl History {
         }
         let timeline = TimelineFile::open(dir.join(TIMELINE))?;
         timeline.append(&CommitRecord::now(state.generation));
+        let chain = Chain::open(&dir)?;
+        chain.append(Kind::Start, state.generation, &[0; 32], &[]);
         write_base(&dir, BASE, state.generation)?;
         sync_dir(store)?;
-        Ok(Self { dir, base: state.generation.into(), timeline, journal: false, past: Arc::default() })
+        Ok(Self { dir, base: state.generation.into(), timeline, chain: Some(chain), journal: false, past: Arc::default() })
     }
 
     /// Starts a backup journal keeping the commits after `generation`.
@@ -111,11 +120,8 @@ impl History {
         fs::create_dir_all(&dir).map_err(io_error("create history directory", &dir))?;
         write_base(&dir, JOURNAL, generation)?;
         sync_dir(store)?;
-        Ok(Self { timeline: TimelineFile::open(dir.join(TIMELINE))?, dir, base: generation.into(), journal: true, past: Arc::default() })
+        Ok(Self { timeline: TimelineFile::open(dir.join(TIMELINE))?, dir, base: generation.into(), chain: None, journal: true, past: Arc::default() })
     }
-
-    /// Whether this is a backup journal rather than history.
-    pub(super) fn journal(&self) -> bool { self.journal }
 
     /// A journal drops the files holding only commits up to `generation`
     /// (a log ends below the next file's first generation, the last one
@@ -143,18 +149,103 @@ impl History {
         Ok(())
     }
 
-    /// Records the time and author of commit `generation` (not in a journal).
-    pub(super) fn record(&self, generation: u64) {
-        if let Some(record) = self.commit_record(generation) {
-            self.append(&record);
-        }
+    /// Records the time and author of a commit (`record`), written to history files (segments and deletes) rather
+    /// than to the log, and chains its content as they hold it (not in a journal).
+    pub(super) fn record(&self, record: CommitRecord) {
+        if self.journal { return; }
+        let content = self.chain.as_ref().map_or(Ok(Sum::default()), |_| self.files_content(record.generation)).unwrap_or_default();
+        self.append(&(record, content.bytes()));
     }
 
-    /// The time and author of commit `generation`, made by this thread, to [`Self::append`] once it is durable
-    /// (`None` in a journal).
-    pub(super) fn commit_record(&self, generation: u64) -> Option<CommitRecord> { (!self.journal).then(|| CommitRecord::now(generation)) }
+    /// The content of a commit of `entries`, for its link in the chain (`None` in a journal): hashed before the
+    /// commit takes the writer lock.
+    pub(super) fn content(&self, entries: &[LogEntry]) -> Option<Sum> { self.chain.as_ref().map(|_| chain::content(entries)) }
 
-    pub(super) fn append(&self, record: &CommitRecord) { self.timeline.append(record); }
+    /// The time and author of a commit (`record`) with its `content`, to [`Self::append`] once it is durable
+    /// (`None` in a journal).
+    pub(super) fn commit_record(&self, record: CommitRecord, content: Option<Sum>) -> Option<(CommitRecord, chain::Hash)> {
+        (!self.journal).then(|| (record, content.unwrap_or_default().bytes()))
+    }
+
+    /// Whether the commits tell their changes in `_commits` ([`crate::storage::history::commit_documents`]): not in
+    /// a journal.
+    pub(super) fn records_changes(&self) -> bool { !self.journal }
+
+    pub(super) fn append(&self, (record, content): &(CommitRecord, chain::Hash)) {
+        self.timeline.append(record);
+        if let Some(chain) = &self.chain { chain.append(Kind::Commit, record.generation, content, &record.encode()); }
+    }
+
+    /// The last link of the chain, to keep outside the store.
+    pub(super) fn chain_head(&self) -> StorageResult<Option<chain::ChainHead>> { self.chain.as_ref().map_or(Ok(None), Chain::head) }
+
+    /// The content of commit `generation` as its history files hold it.
+    fn files_content(&self, generation: u64) -> StorageResult<Sum> {
+        let mut sum = Sum::default();
+        for entry in fs::read_dir(&self.dir).map_err(io_error("list history", &self.dir))?.flatten() {
+            let Some(file) = entry.file_name().to_str().and_then(parse_name) else { continue };
+            if file.generation != generation { continue; }
+            match file.kind {
+                HistKind::Segment => {
+                    let segment = Segment::open(&entry.path(), file.number, &Arc::default())?;
+                    let collection = CollectionId::parse(&segment.collection).map_err(|_| StorageError::backend("Glacier corrupt data: history segment collection"))?;
+                    rows_content(&collection, &SegmentPart { segment, dead: None }, &mut sum)?;
+                }
+                HistKind::Deletes => wal::replay(&entry.path())?.0.iter().flat_map(|(_, entries)| entries).for_each(|logged| sum.add(&chain::event(logged))),
+                _ => {}
+            }
+        }
+        Ok(sum)
+    }
+
+    /// Reads the history again against its chain: every link, and the content of each chained commit (what is left
+    /// of its events plus what the purges removed). See [`chain`].
+    pub(super) fn verify(&self, source: &Source) -> StorageResult<ChainCheck> {
+        let Some(chain) = &self.chain else { return Err(StorageError::history_unavailable()) };
+        // The events kept, by generation.
+        let mut present = std::collections::HashMap::<u64, Sum>::new();
+        for listed in &source.files {
+            match &listed.opened {
+                Opened::Log(path) => for (generation, entries) in wal::replay(path)?.0 {
+                    let sum = present.entry(generation).or_default();
+                    entries.iter().for_each(|logged| sum.add(&chain::event(logged)));
+                },
+                Opened::Rows { collection, part } if listed.file.kind == HistKind::Segment => rows_content(collection, part, present.entry(listed.file.generation).or_default())?,
+                Opened::Rows { .. } => {}
+            }
+        }
+        for (generation, entries) in &source.live {
+            let sum = present.entry(*generation).or_default();
+            entries.iter().for_each(|logged| sum.add(&chain::event(logged)));
+        }
+        let timeline = source.timeline()?;
+        let record = |generation: u64| timeline.entries.binary_search_by_key(&generation, |entry| entry.generation).ok().map_or_else(Vec::new, |at| timeline.entries[at].encode());
+        let (mut check, mut before) = (ChainCheck::default(), [0; 32]);
+        let (mut contents, mut removed) = (std::collections::BTreeMap::<u64, chain::Hash>::new(), std::collections::HashMap::<u64, Sum>::new());
+        for link in chain::read(chain.path())? {
+            let bytes = if link.kind == Kind::Commit { record(link.generation) } else { Vec::new() };
+            if check.broken.is_none() && chain::link(&before, link.kind, link.generation, &link.digest, &bytes) != link.link { check.broken = Some(link.generation); }
+            before = link.link;
+            check.head = crate::helpers::hex(&link.link);
+            match link.kind {
+                Kind::Start => { check.from.get_or_insert(link.generation); }
+                Kind::Commit if link.generation <= source.generation => { contents.insert(link.generation, link.digest); check.generation = link.generation; }
+                Kind::Commit => {}
+                Kind::Purge => { let mut digest = Sum::default(); digest.add(&link.digest); let sum = removed.entry(link.generation).or_default(); *sum = sum.plus(digest); }
+            }
+        }
+        let from = check.from.unwrap_or(u64::MAX);
+        for (generation, digest) in &contents {
+            check.commits += 1;
+            let whole = present.get(generation).copied().unwrap_or_default().plus(removed.get(generation).copied().unwrap_or_default());
+            if whole.bytes() == *digest { check.verified += 1; } else { check.altered.push(*generation); }
+        }
+        let mut unchained = present.keys().filter(|generation| **generation > from && !contents.contains_key(generation)).copied().collect::<Vec<_>>();
+        unchained.sort_unstable();
+        check.unchained = unchained;
+        check.before = present.keys().filter(|generation| **generation <= from).count() as u64;
+        Ok(check)
+    }
 
     /// Keeps a retired log holding the commits after `base` (removes it when empty).
     pub(super) fn archive_wal(&self, log: &Path, base: u64) {
@@ -193,37 +284,28 @@ impl History {
 
     /// Removes the segment and delete files of `generation`: left by a commit
     /// that failed before its manifest, they must not join the retried one.
-    pub(super) fn forget(&self, generation: u64) {
-        let Ok(entries) = fs::read_dir(&self.dir) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if let Some(HistFile { generation: found, kind: HistKind::Segment | HistKind::Deletes, .. }) = parse_name(name) {
-                if found == generation {
-                    let _ = fs::remove_file(entry.path());
-                    let _ = fs::remove_file(entry.path().with_extension("dead"));
-                }
-            }
-        }
-    }
+    pub(super) fn forget(&self, generation: u64) { self.remove_commits(|found| found == generation); }
 
     /// Removes the files of commits that never became durable (after `committed`).
-    pub(super) fn recover(&self, committed: u64) {
+    pub(super) fn recover(&self, committed: u64) { self.remove_commits(|found| found > committed); }
+
+    /// Removes the segment and delete files (and their `.dead` marks) of the generations `removed` names.
+    fn remove_commits(&self, removed: impl Fn(u64) -> bool) {
         let Ok(entries) = fs::read_dir(&self.dir) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if let Some(HistFile { generation, kind: HistKind::Segment | HistKind::Deletes, .. }) = parse_name(name) {
-                if generation > committed {
-                    let _ = fs::remove_file(entry.path());
-                    let _ = fs::remove_file(entry.path().with_extension("dead"));
-                }
+            if matches!(parse_name(name), Some(HistFile { generation, kind: HistKind::Segment | HistKind::Deletes, .. }) if removed(generation)) {
+                let _ = fs::remove_file(entry.path());
+                let _ = fs::remove_file(entry.path().with_extension("dead"));
             }
         }
     }
 
     /// The history files and the live log's commits, for a source at `state`.
     pub(super) fn source(&self, state: Arc<State>, live: Vec<(u64, Vec<LogEntry>)>) -> StorageResult<Source> {
+        // The past read keeps its own decompressed texts.
+        let texts = Arc::default();
         let mut files = Vec::new();
         for entry in fs::read_dir(&self.dir).map_err(io_error("list history", &self.dir))?.flatten() {
             let name = entry.file_name();
@@ -231,7 +313,7 @@ impl History {
             let Some(file) = parse_name(name) else { continue };
             let opened = match file.kind {
                 HistKind::Baseline | HistKind::Segment => {
-                    let segment = Segment::open(&entry.path(), file.number)?;
+                    let segment = Segment::open(&entry.path(), file.number, &texts)?;
                     // Rows deleted at the baseline, and rows a purge left out ([`History::purge`]).
                     let dead_path = self.dir.join(file.dead_name());
                     let dead = match fs::read(&dead_path) {
@@ -239,7 +321,7 @@ impl History {
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                         Err(error) => return Err(io_error("read history deleted rows", &dead_path)(error)),
                     };
-                    let collection = CollectionId::parse(segment.collection()).map_err(|_| StorageError::backend("Glacier corrupt data: history segment collection"))?;
+                    let collection = CollectionId::parse(&segment.collection).map_err(|_| StorageError::backend("Glacier corrupt data: history segment collection"))?;
                     Opened::Rows { collection, part: SegmentPart { segment, dead } }
                 }
                 HistKind::Wal | HistKind::Deletes => Opened::Log(entry.path()),
@@ -355,7 +437,7 @@ pub(super) struct Source {
 }
 
 /// What [`History::purge`] removed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryPurge {
     /// Versions (and deletes) no longer kept.
     pub versions: u64,
@@ -363,10 +445,22 @@ pub struct HistoryPurge {
     pub files: u64,
     /// Bytes given back by removed and rewritten files.
     pub bytes: u64,
+    /// For each Place that lost versions, the generation from which every state of it is still whole: the latest,
+    /// over its documents, of the first event kept after one removed. What `as of` may read when the last versions
+    /// are kept ([`crate::storage::history::HistoryBound::From`]).
+    pub floors: std::collections::HashMap<String, u64>,
 }
 
 /// An event of a document seen by a purge: where it is, and the floor of its Place when its document was read.
-struct Seen { generation: u64, file: usize, at: Option<(usize, usize)>, delete: bool, floor: Option<(u64, bool)> }
+struct Seen { generation: u64, file: usize, at: Option<(usize, usize)>, delete: bool, floor: Option<(u32, Rule)> }
+
+/// What the purge keeps of a Place: the events after the one current at `generation` (`erase`: the Place keeps
+/// nothing, its rows leave the disk), or the last `Last` versions of each document.
+#[derive(Clone, Copy)]
+enum Rule { Before { generation: u64, erase: bool }, Last(u64) }
+
+/// The rule of a Place the history keeps whole.
+const UNBOUND: Rule = Rule::Before { generation: 0, erase: false };
 
 /// A segment of rows is written again without its purged rows once this share of them is purged (one in four).
 const REWRITE_SHARE: u64 = 4;
@@ -385,7 +479,7 @@ impl History {
     /// `number` from `next_number`, so the list of the old one never applies to it. Each file is replaced at
     /// once and each removal stands alone: an interrupted purge leaves a valid history, the next one resumes
     /// (stopped between the new segment and the removal of the old one, the rows of both show until then).
-    pub(super) fn purge(&self, source: &Source, floor_of: &dyn Fn(Option<&str>) -> Option<i64>, next_number: &dyn Fn() -> StorageResult<u64>) -> StorageResult<HistoryPurge> {
+    pub(super) fn purge(&self, source: &Source, floor_of: &dyn Fn(Option<&str>) -> Option<Retention>, snapshots_of: &dyn Fn(&str) -> Vec<u64>, next_number: &dyn Fn() -> StorageResult<u64>) -> StorageResult<HistoryPurge> {
         // The past states kept were built from the files a purge rewrites.
         let _clear = Cleared(&self.past);
         // What a purge stopped while writing a segment left.
@@ -393,10 +487,27 @@ impl History {
             if entry.file_name().to_str().is_some_and(|name| name.ends_with(".g6.tmp")) { let _ = fs::remove_file(entry.path()); }
         }
         let timeline = source.timeline()?;
-        let mut floors = std::collections::HashMap::<Option<String>, (u64, bool)>::new();
-        let mut floor = |document: &crate::model::Document| {
-            let place = document.get(crate::helpers::PLACE_SCOPE_FIELD).and_then(crate::model::Value::as_str);
-            *floors.entry(place.map(str::to_owned)).or_insert_with(|| floor_of(place).map_or((0, false), |millis| (timeline.entries().iter().take_while(|entry| entry.millis <= millis).last().map_or(0, |entry| entry.generation), millis == i64::MAX)))
+        // The rule of each Place met, and its index in `places` and `pins` (the generations of its snapshots).
+        let (mut rules, mut places) = (std::collections::HashMap::<Option<String>, (u32, Rule)>::new(), Vec::<Option<String>>::new());
+        let pins = std::cell::RefCell::new(Vec::<Vec<u64>>::new());
+        // The past of `_activity` and `_commits` is never kept: their rows go as they would from a Place that keeps
+        // nothing.
+        let mut floor = |collection: &CollectionId, document: &crate::model::Document| {
+            let unkept = collection.as_str() == crate::helpers::ACTIVITY_COLLECTION || collection.as_str() == crate::helpers::COMMITS_COLLECTION;
+            let scoped = document.get(crate::helpers::PLACE_SCOPE_FIELD).and_then(crate::model::Value::as_str);
+            // A document of a system collection outside any Place asks the rule of its collection (`floor_of("_pools")`).
+            let system = !unkept && scoped.is_none() && collection.as_str().starts_with('_');
+            let place = if unkept || system { Some(collection.as_str()) } else { scoped };
+            *rules.entry(place.map(str::to_owned)).or_insert_with(|| {
+                let rule = match if unkept { Some(Retention::Since(i64::MAX)) } else { floor_of(place) } {
+                    None => UNBOUND,
+                    Some(Retention::Since(millis)) => Rule::Before { generation: timeline.entries.iter().take_while(|entry| entry.millis <= millis).last().map_or(0, |entry| entry.generation), erase: millis == i64::MAX },
+                    Some(Retention::Versions(count)) => Rule::Last(count),
+                };
+                places.push((!unkept && !system).then(|| place.map(str::to_owned)).flatten());
+                pins.borrow_mut().push(if unkept || system { Vec::new() } else { place.map(snapshots_of).unwrap_or_default() });
+                (u32::try_from(places.len() - 1).unwrap_or(u32::MAX), rule)
+            })
         };
         // The events of each document after the baseline, in generation order (the order of the files).
         let mut documents = std::collections::HashMap::<(CollectionId, DocumentId), Vec<Seen>>::new();
@@ -405,13 +516,13 @@ impl History {
                 Opened::Log(path) => for (record, (generation, entries)) in wal::replay(path)?.0.iter().enumerate() {
                     for (entry, logged) in entries.iter().enumerate() {
                         let (key, delete, floor) = match logged {
-                            LogEntry::Put { collection, id, document, .. } => ((collection.clone(), *id), false, Some(floor(document))),
+                            LogEntry::Put { collection, id, document, .. } => ((collection.clone(), *id), false, Some(floor(collection, document))),
                             LogEntry::Delete { collection, id } => ((collection.clone(), *id), true, None),
                         };
                         documents.entry(key).or_default().push(Seen { generation: *generation, file, at: Some((record, entry)), delete, floor });
                     }
                 },
-                Opened::Rows { collection, part } if listed.file.kind == HistKind::Segment => part_rows(part, false, &mut |id, _, _| {
+                Opened::Rows { collection, part } if listed.file.kind == HistKind::Segment => part_rows(part, false, &[], None, &mut |id, _, _| {
                     documents.entry((collection.clone(), id)).or_default().push(Seen { generation: listed.file.generation, file, at: None, delete: false, floor: None });
                     Ok(true)
                 })?,
@@ -424,49 +535,69 @@ impl History {
         // Segments of rows holding a removed row of a Place that keeps nothing.
         let mut erased = HashSet::<usize>::new();
         let mut purged = HistoryPurge::default();
+        // By index of its Place, the generation from which its past is whole.
+        let mut whole_from = std::collections::HashMap::<u32, u64>::new();
         for ((collection, id), mut events) in documents {
             // The version of the baseline comes first, when the document was there.
             let baseline = source.files.iter().enumerate().find_map(|(file, listed)| match &listed.opened {
-                Opened::Rows { collection: target, .. } if listed.file.kind == HistKind::Baseline && *target == collection => rows_of(file).get(&id, &mut scratch).transpose().map(|stored| stored.map(|stored| Seen { generation: source.base, file, at: None, delete: false, floor: Some(floor(stored.document())) })),
+                Opened::Rows { collection: target, .. } if listed.file.kind == HistKind::Baseline && *target == collection => rows_of(file).get(&id, &mut scratch).transpose().map(|stored| stored.map(|stored| Seen { generation: source.base, file, at: None, delete: false, floor: Some(floor(&collection, stored.document())) })),
                 _ => None,
             }).transpose()?;
             events.splice(0..0, baseline);
-            let (mut kept, mut last_floor) = (false, (0, false));
+            // The versions after each event (a delete is an event, not a version).
+            let mut after = vec![0u64; events.len()];
+            for index in (0..events.len().saturating_sub(1)).rev() { after[index] = after[index + 1] + u64::from(!events[index + 1].delete); }
+            let (mut kept, mut last_floor, mut last_removed) = (false, (u32::MAX, UNBOUND), None);
             for index in 0..events.len() {
                 let event = &events[index];
                 // A delete follows the Place of the version it removed; a row is read for its Place only when judged.
                 let floor = match (event.delete, event.floor, events.get(index + 1)) {
                     (true, ..) => last_floor,
                     (false, Some(floor), _) => floor,
-                    (false, None, Some(_)) => rows_of(event.file).get(&id, &mut scratch)?.map_or((0, false), |stored| floor(stored.document())),
-                    (false, None, None) => (0, false),
+                    (false, None, Some(_)) => rows_of(event.file).get(&id, &mut scratch)?.map_or((u32::MAX, UNBOUND), |stored| floor(&collection, stored.document())),
+                    (false, None, None) => (u32::MAX, UNBOUND),
                 };
                 last_floor = floor;
-                let removed = match events.get(index + 1) {
-                    Some(next) => next.generation <= floor.0,
-                    None => event.delete && !kept && event.generation <= floor.0,
+                let removed = match (floor.1, events.get(index + 1)) {
+                    (Rule::Last(count), _) => after[index] >= count,
+                    (Rule::Before { generation, .. }, Some(next)) => next.generation <= generation,
+                    (Rule::Before { generation, .. }, None) => event.delete && !kept && event.generation <= generation,
                 };
+                // A snapshot of the Place keeps the event current at its generation.
+                let pinned = || pins.borrow().get(floor.0 as usize).is_some_and(|snapshots| snapshots.iter().any(|&snapshot| event.generation <= snapshot && events.get(index + 1).is_none_or(|next| snapshot < next.generation)));
+                let removed = removed && !pinned();
                 if !removed { kept = true; continue; }
                 purged.versions += 1;
+                last_removed = Some((index, floor.0));
                 match event.at {
                     Some(at) => { entries.entry(event.file).or_default().insert(at); }
                     None => {
                         rows.entry(event.file).or_default().push(id);
-                        if floor.1 { erased.insert(event.file); }
+                        if matches!(floor.1, Rule::Before { erase: true, .. }) { erased.insert(event.file); }
                     }
                 }
             }
+            // Before the event after the last one removed, this document's past is no longer whole.
+            if let Some((Some(next), place)) = last_removed.map(|(index, place)| (events.get(index + 1), place)) {
+                let floor = whole_from.entry(place).or_default();
+                *floor = (*floor).max(next.generation);
+            }
         }
+        purged.floors = whole_from.into_iter().filter_map(|(place, generation)| Some((places.get(place as usize)?.clone()?, generation))).collect();
         let size = |path: &Path| fs::metadata(path).map_or(0, |metadata| metadata.len());
         let replace = |path: &Path, bytes: &[u8]| -> StorageResult<()> {
             let temporary = path.with_extension("tmp");
             fs::write(&temporary, bytes).and_then(|()| fs::File::open(&temporary)?.sync_all()).and_then(|()| fs::rename(&temporary, path)).map_err(io_error("rewrite history file", path))
         };
+        // What leaves each commit, chained once the files are written ([`chain`]).
+        let mut gone = std::collections::BTreeMap::<u64, Sum>::new();
         for (file, removed) in entries {
             let Opened::Log(path) = &source.files[file].opened else { continue };
             let mut bytes = Vec::new();
             for (record, (generation, logged)) in wal::replay(path)?.0.into_iter().enumerate() {
-                let left = logged.into_iter().enumerate().filter(|(entry, _)| !removed.contains(&(record, *entry))).map(|(_, logged)| logged).collect::<Vec<_>>();
+                let (left, out): (Vec<_>, Vec<_>) = logged.into_iter().enumerate().partition(|(entry, _)| !removed.contains(&(record, *entry)));
+                out.iter().for_each(|(_, logged)| gone.entry(generation).or_default().add(&chain::event(logged)));
+                let left = left.into_iter().map(|(_, logged)| logged).collect::<Vec<_>>();
                 if !left.is_empty() { bytes.extend(wal::encode_record(generation, &left)?); }
             }
             purged.bytes += size(path).saturating_sub(bytes.len() as u64);
@@ -476,6 +607,7 @@ impl History {
             let Opened::Rows { part, collection } = &source.files[file].opened else { continue };
             let (single, mut dead) = (rows_of(file), part.dead.as_deref().cloned().unwrap_or_else(|| DeadRows::with_rows(part.segment.rows())));
             for id in ids {
+                if let Some(stored) = single.get(&id, &mut scratch)? { gone.entry(source.files[file].file.generation).or_default().add(&chain::put(collection, &id, stored.version(), stored.document())); }
                 if let Some(super::Location::Segment { row, .. }) = single.locate(super::key(&id), &mut scratch)? { dead.insert(row); }
             }
             let (path, beside) = (part.segment.path().to_owned(), self.dir.join(source.files[file].file.dead_name()));
@@ -490,7 +622,7 @@ impl History {
                 let written = self.dir.join(listed.dead_name()).with_extension("g6");
                 let temporary = written.with_extension("g6.tmp");
                 let mut segment = super::segment::SegmentWriter::create(&temporary, collection.as_str())?;
-                part_rows(&SegmentPart { segment: Arc::clone(&part.segment), dead: Some(Arc::new(dead)) }, true, &mut |id, version, document| {
+                part_rows(&SegmentPart { segment: Arc::clone(&part.segment), dead: Some(Arc::new(dead)) }, true, &[], None, &mut |id, version, document| {
                     segment.push(id, version, document.ok_or_else(|| StorageError::backend("Glacier: a history row without its document"))?)?;
                     Ok(true)
                 })?;
@@ -505,14 +637,48 @@ impl History {
             }
         }
         sync_dir(&self.dir)?;
+        if let Some(chain) = &self.chain { gone.iter().for_each(|(generation, sum)| chain.append(Kind::Purge, *generation, &sum.bytes(), &[])); }
         Ok(purged)
     }
 }
 
+/// The digests of the rows of a history segment (puts), added to `sum`.
+fn rows_content(collection: &CollectionId, part: &SegmentPart, sum: &mut Sum) -> StorageResult<()> {
+    part_rows(part, true, &[], None, &mut |id, version, document| {
+        sum.add(&chain::put(collection, &id, version, &*document.ok_or_else(|| StorageError::backend("Glacier: a history row without its document"))?));
+        Ok(true)
+    })
+}
+
+/// What [`History::verify`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChainCheck {
+    /// The generation after which the chain covers the commits (`None`: no chain).
+    pub from: Option<u64>,
+    /// The last commit chained, and the last link (hex).
+    pub generation: u64,
+    pub head: String,
+    /// Commits chained, and those whose content is whole (what is left plus what purges removed).
+    pub commits: u64,
+    pub verified: u64,
+    /// Commits whose content changed: an event added, changed or removed other than by a purge.
+    pub altered: Vec<u64>,
+    /// Generations with events but no link: a commit added behind the store's back, or one whose link a crash lost
+    /// (written right after the commit, without sync, as its time).
+    pub unchained: Vec<u64>,
+    /// The first link that does not follow from those before (the chain or a commit's time or author was edited).
+    pub broken: Option<u64>,
+    /// Commits before the chain started, not verified.
+    pub before: u64,
+}
+
+/// The events of `collection` among `entries`; a put a scoped replay left out ([`wal::skipped`]) comes without its
+/// document.
 fn log_events(generation: u64, entries: &[LogEntry], collection: &CollectionId, ids: Option<&HashSet<DocumentId>>, visitor: &mut dyn FnMut(HistoryEvent) -> StorageResult<bool>) -> StorageResult<bool> {
+    let skipped = wal::skipped();
     for entry in entries {
         let event = match entry {
-            LogEntry::Put { collection: target, id, version, document } if target == collection => HistoryEvent { generation, op: HistoryOp::Put, id: *id, version: *version, document: Some(Arc::clone(document)) },
+            LogEntry::Put { collection: target, id, version, document } if target == collection => HistoryEvent { generation, op: HistoryOp::Put, id: *id, version: *version, document: (!Arc::ptr_eq(document, &skipped)).then(|| Arc::clone(document)) },
             LogEntry::Delete { collection: target, id } if target == collection => HistoryEvent { generation, op: HistoryOp::Delete, id: *id, version: DocumentVersion::NONE, document: None },
             _ => continue,
         };
@@ -553,7 +719,7 @@ impl Source {
                     if !part.dead.as_ref().is_some_and(|dead| dead.contains(row)) { then[at] = Some(Then::Row(file, row)); }
                 })?,
                 Opened::Rows { .. } => {}
-                Opened::Log(path) => for (_, entries) in wal::replay(path)?.0.into_iter().filter(|(logged, _)| *logged <= generation) { logged(&entries, &mut then); },
+                Opened::Log(path) => for (_, entries) in wal::replay_collection(path, collection, &[], None)?.into_iter().filter(|(logged, _)| *logged <= generation) { logged(&entries, &mut then); },
             }
         }
         self.live.iter().filter(|(logged, _)| *logged <= generation).for_each(|(_, entries)| logged(entries, &mut then));
@@ -660,6 +826,13 @@ impl HistorySource for Source {
     }
 
     fn events(&self, collection: &CollectionId, after: u64, upto: u64, ids: Option<&HashSet<DocumentId>>, documents: bool, visitor: &mut dyn FnMut(HistoryEvent) -> StorageResult<bool>) -> StorageResult<()> {
+        self.scoped_events(collection, after, upto, ids, documents, &[], None, visitor)
+    }
+
+    fn scoped_events(&self, collection: &CollectionId, after: u64, upto: u64, ids: Option<&HashSet<DocumentId>>, documents: bool, scope: &[(String, String)], fields: Option<&[String]>, visitor: &mut dyn FnMut(HistoryEvent) -> StorageResult<bool>) -> StorageResult<()> {
+        // The fields a document keeps include those of the scope, which the plan's scope filter reads again.
+        let fields = fields.map(|fields| fields.iter().cloned().chain(scope.iter().map(|(field, _)| field.clone())).collect::<Vec<_>>());
+        let fields = fields.as_deref();
         let upto = upto.min(self.generation);
         for source in &self.files {
             if source.file.first() > upto {
@@ -692,7 +865,7 @@ impl HistorySource for Source {
                         }
                         None => {
                             let mut more = true;
-                            part_rows(part, documents, &mut |id, version, document| {
+                            part_rows(part, documents, scope, fields, &mut |id, version, document| {
                                 more = visitor(HistoryEvent { generation, op, id, version, document })?;
                                 Ok(more)
                             })?;
@@ -703,7 +876,7 @@ impl HistorySource for Source {
                     }
                 }
                 Opened::Log(path) => {
-                    for (generation, entries) in wal::replay(path)?.0 {
+                    for (generation, entries) in wal::replay_collection(path, collection, scope, fields)? {
                         if generation <= after || generation > upto {
                             continue;
                         }

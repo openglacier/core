@@ -267,7 +267,7 @@ mod tests {
     use crate::access::place::RequestedExecutionContext;
     use std::net::TcpListener;
 
-    fn input(html: Option<&str>) -> MailSendInput { MailSendInput { context: RequestedExecutionContext { place_id: "p".into(), app_instance_id: None, as_profile: None }, to: vec!["Zoé <zoe@example.test>".into()], cc: vec![], bcc: vec!["audit@example.test".into()], reply_to: None, subject: "Relevé été".into(), text: "Bonjour".into(), html: html.map(Into::into) } }
+    fn input(html: Option<&str>) -> MailSendInput { MailSendInput { context: RequestedExecutionContext { place_id: "p".into(), app_instance_id: None, as_profile: None, as_of: None }, to: vec!["Zoé <zoe@example.test>".into()], cc: vec![], bcc: vec!["audit@example.test".into()], reply_to: None, subject: "Relevé été".into(), text: "Bonjour".into(), html: html.map(Into::into) } }
 
     /// Plays a minimal SMTP server on one connection and returns the client lines.
     fn fake_server(replies: &'static [&'static str]) -> (u16, std::thread::JoinHandle<Vec<String>>) {

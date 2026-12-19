@@ -8,12 +8,10 @@ mod model;
 mod native;
 mod store;
 mod sync;
-mod version;
 
 pub use model::{
     FileCapabilities, FileEntry, FileId, FileKind, FileMetadata, StoreId,
-    FILES_COLLECTION,
-};
+    };
 pub use native::NativeFileStore;
 pub use store::{
     FileRange, FileReader, FileResult, FileStore, FileStoreEntry, FileStoreError, FileWrite,
@@ -25,4 +23,3 @@ pub use sync::{
     PRIMARY_APPS_COLLISION_NAME,
 };
 
-pub use version::FileVersion;

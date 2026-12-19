@@ -8,7 +8,7 @@ use crate::storage::BlockGate;
 
 use super::{
     codec::{decode_value, value_at_path, Reader},
-    column::{cell_value, Cell, Scratch, StringCache, TypedBlock, BLOCK, K_FALSE, K_FLOAT, K_MISSING, K_NESTED, K_NULL, K_SIGNED, K_STRING, K_TRUE, K_UNSIGNED},
+    column::{cell_value, Cell, ColumnReader, Scratch, StringCache, TypedBlock, BLOCK, K_FALSE, K_FLOAT, K_MISSING, K_DATE, K_NESTED, K_NULL, K_SIGNED, K_STRING, K_TIMESTAMP, K_TRUE, K_UNSIGNED},
     id_of,
     segment::{self, Group, Segment},
     Collection, DeltaRow, SegmentPart, State,
@@ -41,7 +41,7 @@ impl<'f> Layout<'f> {
     fn new(fields: &'f [FieldPath]) -> Self {
         let mut names = Vec::<&str>::new();
         let paths = fields.iter().map(|path| {
-            let segments = path.as_segments();
+            let segments = &path.segments;
             let name = segments[0].as_str();
             let slot = names.iter().position(|known| *known == name).unwrap_or_else(|| { names.push(name); names.len() - 1 });
             (slot, &segments[1..])
@@ -52,10 +52,26 @@ impl<'f> Layout<'f> {
     fn only_top_level(&self) -> bool { self.paths.iter().all(|(_, rest)| rest.is_empty()) }
 }
 
+/// The readers of a row group's columns, one per slot (`None`: no row of
+/// the group holds the field). Kept beside the [`Block`]: values read from
+/// a block borrow its strings from them, while the block decodes on.
+type Readers<'s> = Vec<Option<ColumnReader<'s>>>;
+
+/// Buffers of borrowed values reused with another lifetime: emptied, their
+/// allocations kept.
+fn recycle<'a, 'b>(columns: Vec<Vec<Option<ProjectedValueRef<'a>>>>) -> Vec<Vec<Option<ProjectedValueRef<'b>>>> {
+    columns.into_iter().map(|mut values| { values.clear(); values.into_iter().map(|_| None).collect() }).collect()
+}
+
+/// [`recycle`] for resolved strings.
+fn recycle_strings<'b>(columns: Vec<Vec<&str>>) -> Vec<Vec<&'b str>> {
+    columns.into_iter().map(|mut strings| { strings.clear(); strings.into_iter().map(|_| "").collect() }).collect()
+}
+
 /// One decoded block of a segment.
 struct Block<'s> {
-    group: Option<(usize, Group<'s>)>,
-    readers: Vec<Option<super::column::ColumnReader<'s>>>,
+    /// The group, its segment, and its identifiers and versions once a block reads them ([`Self::locate`]).
+    group: Option<(usize, &'s Segment, Option<Group<'s>>)>,
     /// Block index in its group.
     index: usize,
     start: usize,
@@ -71,7 +87,7 @@ struct Block<'s> {
     is_typed: Vec<bool>,
     /// Per slot, whether typed number cells keep their dictionary codes.
     number_codes: Vec<bool>,
-    typed: Vec<TypedBlock<'s>>,
+    typed: Vec<TypedBlock>,
     scratch: Scratch,
     caches: Vec<StringCache>,
     /// Whether [`Self::load`] leaves the slots to [`Self::ready`], and the
@@ -87,43 +103,42 @@ struct Block<'s> {
 impl<'s> Block<'s> {
     fn new(slots: usize, typed_mode: bool) -> Self {
         Self {
-            group: None, readers: Vec::new(), index: 0, start: 0, len: 0, first_row: 0, ids: Vec::new(), versions: Vec::new(), cells: (0..slots).map(|_| Vec::with_capacity(BLOCK)).collect(),
+            group: None, index: 0, start: 0, len: 0, first_row: 0, ids: Vec::new(), versions: Vec::new(), cells: (0..slots).map(|_| Vec::with_capacity(BLOCK)).collect(),
             typed_mode, is_typed: vec![false; slots], number_codes: vec![false; slots], typed: (0..if typed_mode { slots } else { 0 }).map(|_| TypedBlock::default()).collect(), scratch: Scratch::default(), caches: (0..slots).map(|_| StringCache::default()).collect(),
             lazy: false, locators: (false, false), decoded: vec![false; slots], ready: vec![false; slots],
         }
     }
 
-    fn load(&mut self, segment: &'s Segment, fields: &[Option<usize>], group_index: usize, block: usize, ids: bool, versions: bool) -> StorageResult<()> {
-        if self.group.as_ref().is_none_or(|(index, _)| *index != group_index) {
-            let group = segment.group(group_index)?;
-            self.readers.clear();
+    fn load(&mut self, readers: &mut Readers<'s>, segment: &'s Segment, fields: &[Option<usize>], group_index: usize, block: usize, ids: bool, versions: bool) -> StorageResult<()> {
+        if self.group.as_ref().is_none_or(|(index, _, _)| *index != group_index) {
+            readers.clear();
             for field in fields {
-                self.readers.push(match field { Some(field) => segment.column(group_index, *field)?, None => None });
+                readers.push(match field { Some(field) => segment.column(group_index, *field)?, None => None });
             }
             for cache in &mut self.caches {
                 cache.clear();
             }
-            self.group = Some((group_index, group));
+            self.group = Some((group_index, segment, None));
         }
-        let Some((_, group)) = self.group else { return Ok(()) };
+        let (first_row, rows) = segment.group_rows(group_index);
         self.index = block;
         self.start = block * BLOCK;
-        self.len = BLOCK.min(group.rows - self.start);
-        self.first_row = group.first_row + self.start as u64;
+        self.len = BLOCK.min(rows - self.start);
+        self.first_row = first_row + self.start as u64;
         self.locators = (ids, versions);
         if !self.lazy {
-            self.locate();
+            self.locate()?;
         }
         self.decoded.fill(false);
         self.ready.fill(false);
         if !self.lazy {
-            (0..self.readers.len()).try_for_each(|slot| self.decode(slot))?;
+            (0..readers.len()).try_for_each(|slot| self.decode(readers, slot))?;
         }
         Ok(())
     }
 
-    fn decode(&mut self, slot: usize) -> StorageResult<()> {
-        let (reader, cells) = (&self.readers[slot], &mut self.cells[slot]);
+    fn decode(&mut self, readers: &[Option<ColumnReader<'s>>], slot: usize) -> StorageResult<()> {
+        let (reader, cells) = (&readers[slot], &mut self.cells[slot]);
         cells.clear();
         self.decoded[slot] = true;
         if self.typed_mode {
@@ -141,9 +156,9 @@ impl<'s> Block<'s> {
 
     /// Decodes `slot` if needed, and keeps only its `live` rows when typed
     /// (not `whole`).
-    fn ready(&mut self, slot: usize, live: &[usize], whole: bool) -> StorageResult<()> {
+    fn ready(&mut self, readers: &[Option<ColumnReader<'s>>], slot: usize, live: &[usize], whole: bool) -> StorageResult<()> {
         if !self.decoded[slot] {
-            self.decode(slot)?;
+            self.decode(readers, slot)?;
         }
         if !std::mem::replace(&mut self.ready[slot], true) && self.is_typed[slot] && !whole {
             self.typed[slot].retain(live);
@@ -151,10 +166,19 @@ impl<'s> Block<'s> {
         Ok(())
     }
 
-    /// Decodes the identifiers and versions [`Self::load`] was asked for.
-    fn locate(&mut self) {
+    /// Decodes the identifiers and versions [`Self::load`] was asked for,
+    /// their chunks opened (and checked) the first time a block of the group
+    /// needs them.
+    fn locate(&mut self) -> StorageResult<()> {
         let (ids, versions) = std::mem::take(&mut self.locators);
-        let Some((_, group)) = &self.group else { return };
+        let Some((index, segment, group)) = &mut self.group else { return Ok(()) };
+        if !(ids || versions) {
+            return Ok(());
+        }
+        let group = match group {
+            Some(group) => group,
+            None => group.insert(segment.group(*index)?),
+        };
         if ids {
             group.ids.decode_block(self.index, &mut self.ids, &mut self.scratch);
         }
@@ -162,26 +186,38 @@ impl<'s> Block<'s> {
             self.versions.resize(self.len, 0);
             group.versions.decode(self.start, &mut self.versions[..self.len]);
         }
+        Ok(())
     }
 
     /// Whether every row of the block holds a scalar in `slot`.
-    fn uniform(&self, slot: usize) -> bool {
-        self.readers[slot].as_ref().is_some_and(|reader| reader.uniform(self.index, self.len))
+    fn uniform(&self, readers: &[Option<ColumnReader<'s>>], slot: usize) -> bool {
+        readers[slot].as_ref().is_some_and(|reader| reader.uniform(self.index, self.len))
     }
+}
+
+/// Decodes the slots of the `paths` that `wanted` selects ([`read_paths`]).
+fn prepare_paths<'s>(block: &mut Block<'s>, readers: &[Option<ColumnReader<'s>>], paths: &[(usize, &[FieldPathSegment])], live: &[usize], whole: bool, wanted: impl Fn(usize) -> bool) -> StorageResult<()> {
+    for (path, (slot, _)) in paths.iter().enumerate() {
+        if wanted(path) {
+            block.ready(readers, *slot, live, whole)?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads the `live` rows of `block` (all of them when `whole`) at the
 /// `paths` that `wanted` selects into `columns`, with their dictionary codes
-/// in `codes` under the identifier in `coded`.
+/// in `codes` under the identifier in `coded`; their slots are decoded
+/// ([`prepare_paths`]). Strings borrow `readers`.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn read_paths<'s>(block: &mut Block<'s>, part: &SegmentPart, fields: &[Option<usize>], paths: &[(usize, &[FieldPathSegment])], live: &[usize], whole: bool, wanted: impl Fn(usize) -> bool, columns: &mut [Vec<Option<ProjectedValueRef<'s>>>], codes: &mut [Vec<u32>], coded: &mut [Option<u64>]) -> StorageResult<()> {
+fn read_paths<'r, 's: 'r>(block: &Block<'s>, readers: &'r [Option<ColumnReader<'s>>], part: &SegmentPart, fields: &[Option<usize>], paths: &[(usize, &[FieldPathSegment])], live: &[usize], whole: bool, wanted: impl Fn(usize) -> bool, columns: &mut [Vec<Option<ProjectedValueRef<'r>>>], codes: &mut [Vec<u32>], coded: &mut [Option<u64>]) -> StorageResult<()> {
     // Dictionary codes, under an identifier unique to this chunk's stream:
     // kind, segment, group and field.
-    let group = block.group.as_ref().map_or(0, |(group, _)| *group);
+    let group = block.group.as_ref().map_or(0, |(group, _, _)| *group);
     let identifier = |slot: usize, kind: u8| match fields[slot] {
-        Some(field) if group < 1 << 16 && field < 1 << 16 && part.segment.number() < 1 << 24 => {
-            Some(u64::from(if kind == K_STRING { 0 } else { kind }) << 56 | part.segment.number() << 32 | (group as u64) << 16 | field as u64)
+        Some(field) if group < 1 << 16 && field < 1 << 16 && part.segment.number < 1 << 24 => {
+            Some(u64::from(if kind == K_STRING { 0 } else { kind }) << 56 | part.segment.number << 32 | (group as u64) << 16 | field as u64)
         }
         _ => None,
     };
@@ -189,7 +225,7 @@ fn read_paths<'s>(block: &mut Block<'s>, part: &SegmentPart, fields: &[Option<us
         if !wanted(path) {
             continue;
         }
-        block.ready(*slot, live, whole)?;
+        let reader = readers[*slot].as_ref();
         column.clear();
         *dictionary = None;
         if !rest.is_empty() {
@@ -214,12 +250,16 @@ fn read_paths<'s>(block: &mut Block<'s>, part: &SegmentPart, fields: &[Option<us
         let cells = &block.cells[*slot];
         if cells.iter().any(|cell| matches!(cell, Cell::Nested(_))) {
             for offset in live {
-                column.push(top_level_ref(cells[*offset])?);
+                column.push(top_level_ref(cells[*offset], reader)?);
             }
         } else if whole {
-            column.extend(cells[..block.len].iter().map(|cell| cell_ref(*cell, &[])));
+            for cell in &cells[..block.len] {
+                column.push(cell_ref(*cell, reader, &[])?);
+            }
         } else {
-            column.extend(live.iter().map(|offset| cell_ref(cells[*offset], &[])));
+            for offset in live {
+                column.push(cell_ref(cells[*offset], reader, &[])?);
+            }
         }
         if !cells.iter().any(|cell| matches!(cell, Cell::Str(_, code) if *code != u32::MAX)) {
             continue;
@@ -234,8 +274,62 @@ fn read_paths<'s>(block: &mut Block<'s>, part: &SegmentPart, fields: &[Option<us
 }
 
 /// The columns [`read_paths`] read, as a block hands them out; the paths
-/// `wanted` leaves out are empty.
-fn project<'b, 's>(block: &'b Block<'s>, paths: &[(usize, &[FieldPathSegment])], columns: &'b [Vec<Option<ProjectedValueRef<'s>>>], codes: &'b [Vec<u32>], coded: &[Option<u64>], wanted: impl Fn(usize) -> bool) -> (Vec<BlockColumn<'b, 's>>, Vec<Option<BlockCodes<'b>>>) {
+/// `wanted` leaves out are empty. The strings of typed slots are resolved
+/// into `strings` (one per path, once per block), from `readers`, but at the
+/// paths `coded_only` selects when they come from a dictionary: those
+/// columns are left empty, their codes given (with the text of each code
+/// at the paths `with_texts` selects). A path of strings read from a shared text gives their spans there too,
+/// and is left empty at the paths `shared_only` selects.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn project<'b, 'r: 'b>(block: &'b Block<'_>, readers: &'r [Option<ColumnReader<'_>>], paths: &[(usize, &[FieldPathSegment])], columns: &'b [Vec<Option<ProjectedValueRef<'r>>>], codes: &'b [Vec<u32>], coded: &[Option<u64>], strings: &'b mut [Vec<&'r str>], wanted: impl Fn(usize) -> bool, coded_only: impl Fn(usize) -> bool, with_texts: impl Fn(usize) -> bool, shared_only: bool) -> StorageResult<(Vec<BlockColumn<'b, 'r>>, Vec<Option<BlockCodes<'b>>>, Vec<Option<crate::storage::SharedStrings<'b>>>)> {
+    let unresolved = |path: usize, slot: usize| coded_only(path) && coded[path].is_some() && block.is_typed[slot] && block.typed[slot].strings.is_empty();
+    let mut pointed = vec![false; paths.len()];
+    for (path, ((slot, rest), strings)) in paths.iter().zip(strings.iter_mut()).enumerate() {
+        // Buffers start each block empty: one already filled was resolved by
+        // the gate's projection of this block.
+        if wanted(path) && strings.is_empty() && block.is_typed[*slot] && rest.is_empty() && !matches!(block.typed[*slot].kind, K_SIGNED | K_UNSIGNED | K_FLOAT | K_DATE | K_TIMESTAMP) && !unresolved(path, *slot) {
+            let reader = readers[*slot].as_ref().ok_or_else(|| super::codec::corrupt("string reader"))?;
+            let typed = &block.typed[*slot];
+            // Strings of a dictionary over a shared text are handed by their codes' spans alone, the codes
+            // checked as resolving them would. (Strings without one are still resolved: checking their spans
+            // costs as much.)
+            if shared_only && typed.strings.is_empty() && reader.shared_text()?.is_some() {
+                let entries = reader.dictionary()?.len();
+                if !typed.codes.iter().all(|code| (*code as usize) < entries) {
+                    return Err(super::codec::corrupt("string range"));
+                }
+                pointed[path] = true;
+                continue;
+            }
+            // Exact-size passes (no check of room per string); a bad code or
+            // span reads "" and fails the block after.
+            let mut bad = false;
+            if typed.strings.is_empty() {
+                match reader.mapped_dictionary()? {
+                    Some(dictionary) => strings.extend(typed.codes.iter().map(|code| dictionary.get(*code as usize).copied().unwrap_or_else(|| { bad = true; "" }))),
+                    None => {
+                        let (dictionary, text) = (reader.dictionary()?, reader.text()?);
+                        strings.extend(typed.codes.iter().map(|code| dictionary.get(*code as usize).and_then(|span| text.get(span.range())).unwrap_or_else(|| { bad = true; "" })));
+                    }
+                }
+            } else {
+                // A block's strings follow one another in the text.
+                let (first, last) = (typed.strings[0].range(), typed.strings[typed.strings.len() - 1].range());
+                let (text, from) = reader.text_at(first.start..last.end.max(first.start))?;
+                strings.extend(typed.strings.iter().map(|span| span.range()).map(|range| range.start.checked_sub(from).zip(range.end.checked_sub(from)).and_then(|(start, end)| text.get(start..end)).unwrap_or_else(|| { bad = true; "" })));
+            }
+            if bad {
+                return Err(super::codec::corrupt("string range"));
+            }
+        }
+    }
+    let strings: &'b [Vec<&'r str>] = strings;
+    let shared = paths.iter().zip(strings).zip(&pointed).map(|(((slot, _), strings), pointed)| {
+        let (Some(reader), true) = (readers[*slot].as_ref(), *pointed || !strings.is_empty()) else { return Ok(None) };
+        let typed = &block.typed[*slot];
+        let Some(text) = reader.shared_text()? else { return Ok(None) };
+        Ok(Some(if typed.strings.is_empty() { crate::storage::SharedStrings { text, spans: reader.dictionary()?, codes: Some(&typed.codes) } } else { crate::storage::SharedStrings { text, spans: &typed.strings, codes: None } }))
+    }).collect::<StorageResult<Vec<_>>>()?;
     let block_columns = columns.iter().zip(paths).enumerate().map(|(path, (column, (slot, rest)))| {
         if !wanted(path) {
             return BlockColumn::Values(&[]);
@@ -246,15 +340,22 @@ fn project<'b, 's>(block: &'b Block<'s>, paths: &[(usize, &[FieldPathSegment])],
         let typed = &block.typed[*slot];
         match typed.kind {
             K_SIGNED => BlockColumn::Signed(&typed.signed),
+            K_DATE => BlockColumn::Dates(&typed.signed),
+            K_TIMESTAMP => BlockColumn::Timestamps(&typed.signed),
             K_UNSIGNED => BlockColumn::Unsigned(&typed.unsigned),
             K_FLOAT => BlockColumn::Floats(&typed.floats),
-            _ => BlockColumn::Strings(&typed.strings),
+            _ if unresolved(path, *slot) => BlockColumn::Values(&[]),
+            _ => BlockColumn::Strings(&strings[path]),
         }
     }).collect();
     let block_codes = coded.iter().zip(codes).zip(paths).enumerate().map(|(path, ((dictionary, codes), (slot, _)))| {
-        dictionary.filter(|_| wanted(path)).map(|dictionary| BlockCodes { dictionary, codes: if block.is_typed[*slot] { &block.typed[*slot].codes } else { codes } })
-    }).collect();
-    (block_columns, block_codes)
+        // A string dictionary's identifier has kind 0 ([`read_paths`]).
+        let empty = |dictionary: u64| if dictionary >> 56 == 0 { readers[*slot].as_ref().map_or(BlockCodes::NONE, ColumnReader::empty_code) } else { BlockCodes::NONE };
+        // A column handed by its codes alone gives the text of each code.
+        let texts = match readers[*slot].as_ref().filter(|_| with_texts(path) && unresolved(path, *slot)) { Some(reader) => reader.dictionary_texts()?, None => None };
+        Ok(dictionary.filter(|_| wanted(path)).map(|dictionary| BlockCodes { dictionary, codes: if block.is_typed[*slot] { &block.typed[*slot].codes } else { codes }, empty: empty(dictionary), texts }))
+    }).collect::<StorageResult<_>>()?;
+    Ok((block_columns, block_codes, shared))
 }
 
 /// A sorted cursor over one part.
@@ -262,6 +363,9 @@ enum Cursor<'s> {
     Segment(Box<SegmentCursor<'s>>),
     Delta { rows: Vec<(u128, &'s DeltaRow)>, at: usize },
 }
+
+/// Groups a forward scan asks the system to read ahead of the one it reads.
+const PREFETCH_GROUPS: usize = 8;
 
 struct SegmentCursor<'s> {
     part: &'s SegmentPart,
@@ -271,24 +375,47 @@ struct SegmentCursor<'s> {
     versions: bool,
     /// Next (group, block) to load, in emission order.
     position: Option<(usize, usize)>,
-    /// Groups left out (empty: none).
-    skipped: Vec<bool>,
+    /// Readers of the current group's columns.
+    readers: Readers<'s>,
+    /// Decides the groups left out, each when the scan reaches it (`None`: none).
+    skip: Option<GroupSkip<'s>>,
     /// Per layout path, the slot of the leaf column serving it whole
     /// (`None`: read below its top-level slot). Empty unless pruned.
     leaves: Vec<Option<usize>>,
     block: Block<'s>,
     live: Vec<usize>,
+    /// Whether `live` is `0..live.len()`: a block of the same rows, none dead, keeps it as it is.
+    counting: bool,
     at: usize,
+    /// Groups read ahead so far ([`Segment::prefetch`]), forward scans only.
+    prefetched: usize,
+    /// The group past the last one read, forward scans only.
+    end: usize,
 }
 
-/// The strings of one chunk, from its dictionary ([`crate::storage::GroupStrings`]).
-#[derive(Debug)]
-struct ChunkStrings<'s> { segment: &'s Segment, group: usize, field: usize }
+/// The test of [`SegmentCursor::pruned`] on the facts of each path, run when
+/// the scan reaches a group: what the scan read before may decide it (a
+/// bounded sort's frontier).
+struct GroupSkip<'s> {
+    test: &'s dyn Fn(&[Option<GroupFacts<'_>>]) -> bool,
+    /// Per path, the column of its facts and whether they are its whole value's.
+    paths: Vec<(Option<usize>, bool)>,
+    /// The last group decided, and whether it is left out.
+    decided: Option<(usize, bool)>,
+}
 
-impl crate::storage::GroupStrings for ChunkStrings<'_> {
-    fn any(&self, test: &mut dyn FnMut(&str) -> bool) -> Option<bool> {
+/// The strings or integers of one chunk, from its dictionary ([`crate::storage::GroupValues`]).
+#[derive(Debug)]
+struct ChunkValues<'s> { segment: &'s Segment, group: usize, field: usize }
+
+impl crate::storage::GroupValues for ChunkValues<'_> {
+    fn any_string(&self, test: &mut dyn FnMut(&str) -> bool) -> Option<bool> {
         let column = self.segment.column(self.group, self.field).ok()??;
-        Some(column.dictionary_strings().ok()??.iter().any(|string| test(string)))
+        Some(column.dictionary_strings().ok()??.into_iter().any(test))
+    }
+
+    fn any_signed(&self, low: i64, high: i64) -> Option<bool> {
+        self.segment.column(self.group, self.field).ok()??.any_signed(low, high)
     }
 }
 
@@ -303,13 +430,22 @@ fn group_facts(stats: &super::column::ChunkStats) -> GroupFacts<'_> {
         (has(K_STRING), PhysicalKind::String),
         (has(K_NESTED), PhysicalKind::Array),
         (has(K_NESTED), PhysicalKind::Object),
+        (has(K_DATE), PhysicalKind::Date),
+        (has(K_TIMESTAMP), PhysicalKind::Timestamp),
     ] {
         if present {
             kinds.push(kind);
         }
     }
-    GroupFacts { missing: has(K_MISSING), kinds, bounds: &stats.bounds, strings: None }
+    GroupFacts { missing: has(K_MISSING), exact: false, kinds, bounds: &stats.bounds, values: None }
 }
+
+/// Groups of a scan part: a segment's rows are read by as many workers as it holds parts, ~128 K rows each, a
+/// few segments holding all the rows a selective scan keeps.
+const PART_GROUPS: usize = 2;
+
+/// Parts of a segment for the workers of a scan ([`PART_GROUPS`] groups each, one at least).
+fn part_groups(segment: &Segment) -> usize { segment.group_count().div_ceil(PART_GROUPS).max(1) }
 
 fn blocks_in(segment: &Segment, group: usize) -> StorageResult<usize> { Ok(segment.group_rows(group).1.div_ceil(BLOCK)) }
 
@@ -319,12 +455,12 @@ impl<'s> SegmentCursor<'s> {
         let segment = &part.segment;
         let fields = match (columns, layout) {
             (Columns::Paths, Some(layout)) => layout.names.iter().map(|name| segment.field_index(name)).collect(),
-            _ => (0..segment.fields().len()).map(Some).collect::<Vec<_>>(),
+            _ => (0..segment.fields.len()).map(Some).collect::<Vec<_>>(),
         };
         let groups = segment.group_count();
         let position = if groups == 0 { None } else if reverse { Some((groups - 1, blocks_in(segment, groups - 1)?.saturating_sub(1))) } else { Some((0, 0)) };
         let slots = fields.len();
-        let mut cursor = Self { part, fields, reverse, ids, versions, position, skipped: Vec::new(), leaves: Vec::new(), block: Block::new(slots, typed), live: Vec::with_capacity(BLOCK), at: 0 };
+        let mut cursor = Self { part, fields, reverse, ids, versions, position, readers: Vec::new(), skip: None, leaves: Vec::new(), block: Block::new(slots, typed), live: Vec::with_capacity(BLOCK), counting: false, at: 0, prefetched: position.map_or(0, |(group, _)| group), end: groups };
         cursor.fill()?;
         Ok(cursor)
     }
@@ -334,8 +470,8 @@ impl<'s> SegmentCursor<'s> {
     /// A nested path the segment holds as a leaf reads that leaf's column,
     /// in a slot of its own; a top-level slot no path reads is not decoded.
     /// `number_codes`: [`ScanOptions::number_codes`] of `layout`'s paths.
-    /// `lazy`: see [`Block::lazy`].
-    fn pruned(part: &'s SegmentPart, layout: &Layout<'_>, ids: bool, number_codes: u64, lazy: bool, skip: &dyn Fn(&[Option<GroupFacts<'_>>]) -> bool) -> StorageResult<Self> {
+    /// `lazy`: see [`Block::lazy`]. Reads the segment's `groups` only.
+    fn pruned(part: &'s SegmentPart, groups: std::ops::Range<usize>, layout: &Layout<'_>, ids: bool, number_codes: u64, lazy: bool, skip: &'s dyn Fn(&[Option<GroupFacts<'_>>]) -> bool) -> StorageResult<Self> {
         let segment = &part.segment;
         let mut fields = layout.names.iter().map(|name| segment.field_index(name)).collect::<Vec<_>>();
         let mut read = vec![false; fields.len()];
@@ -351,21 +487,10 @@ impl<'s> SegmentCursor<'s> {
                 *field = None;
             }
         }
-        let empty = FieldBounds::default();
-        let skipped = (0..segment.group_count()).map(|group| {
-            // Statistics describe the whole value of a column: a leaf's
-            // are its path's, a top-level field's are not a nested path's.
-            let chunks = layout.paths.iter().zip(&leaves).map(|((slot, rest), leaf)| {
-                let (field, rest) = match leaf { Some(leaf) => (fields[*leaf], &[][..]), None => (fields[*slot], *rest) };
-                (field.filter(|field| segment.has_column(group, *field)).map(|field| ChunkStrings { segment, group, field }), rest.is_empty())
-            }).collect::<Vec<_>>();
-            let facts = chunks.iter().map(|(chunk, whole)| match chunk {
-                Some(chunk) => segment.stats(group, chunk.field).filter(|_| *whole).map(|stats| GroupFacts { strings: Some(chunk), ..group_facts(stats) }),
-                None => Some(GroupFacts { missing: true, kinds: Vec::new(), bounds: &empty, strings: None }),
-            }).collect::<Vec<_>>();
-            skip(&facts)
-        }).collect::<Vec<_>>();
-        let groups = segment.group_count();
+        // Statistics describe the whole value of a column: a leaf's are its
+        // path's, a top-level field's are not a nested path's.
+        let paths = layout.paths.iter().zip(&leaves).map(|((slot, rest), leaf)| match leaf { Some(leaf) => (fields[*leaf], true), None => (fields[*slot], rest.is_empty()) }).collect();
+        let skip = Some(GroupSkip { test: skip, paths, decided: None });
         let slots = fields.len();
         let mut block = Block::new(slots, true);
         block.lazy = lazy;
@@ -378,42 +503,82 @@ impl<'s> SegmentCursor<'s> {
                 }
             }
         }
-        let mut cursor = Self { part, fields, reverse: false, ids, versions: ids, position: (groups > 0).then_some((0, 0)), skipped, leaves, block, live: Vec::with_capacity(BLOCK), at: 0 };
+        let mut cursor = Self { part, fields, reverse: false, ids, versions: ids, position: (groups.start < groups.end).then_some((groups.start, 0)), readers: Vec::new(), skip, leaves, block, live: Vec::with_capacity(BLOCK), counting: false, at: 0, prefetched: groups.start, end: groups.end };
         cursor.fill()?;
         Ok(cursor)
     }
 
+    /// Whether `group` is left out ([`GroupSkip`]), decided once.
+    fn skips(&mut self, group: usize) -> bool {
+        let Some(skip) = self.skip.as_mut() else { return false };
+        if let Some((decided, skipped)) = skip.decided.filter(|(decided, _)| *decided == group) {
+            debug_assert_eq!(decided, group);
+            return skipped;
+        }
+        let segment = &self.part.segment;
+        let empty = FieldBounds::default();
+        let chunks = skip.paths.iter().map(|(field, whole)| (field.filter(|field| segment.has_column(group, *field)).map(|field| ChunkValues { segment, group, field }), *whole)).collect::<Vec<_>>();
+        let (first, rows) = segment.group_rows(group);
+        let exact = self.part.dead.as_ref().is_none_or(|dead| !dead.any_in(first, rows as u64));
+        let facts = chunks.iter().map(|(chunk, whole)| match chunk {
+            Some(chunk) => segment.stats(group, chunk.field).filter(|_| *whole).map(|stats| GroupFacts { values: Some(chunk), exact, ..group_facts(stats) }),
+            None => Some(GroupFacts { missing: true, exact, kinds: Vec::new(), bounds: &empty, values: None }),
+        }).collect::<Vec<_>>();
+        let skipped = (skip.test)(&facts);
+        skip.decided = Some((group, skipped));
+        skipped
+    }
+
     /// Loads blocks until one has a live row; leaves `live` empty at the end.
     fn fill(&mut self) -> StorageResult<()> {
-        self.live.clear();
+        crate::cancel::check()?;
         self.at = 0;
         let segment = &self.part.segment;
         while let Some((group, block)) = self.position {
-            if self.skipped.get(group).copied().unwrap_or(false) {
+            if self.skips(group) {
                 self.position = if self.reverse {
                     if group > 0 { Some((group - 1, blocks_in(segment, group - 1)?.saturating_sub(1))) } else { None }
-                } else if group + 1 < segment.group_count() { Some((group + 1, 0)) } else { None };
+                } else if group + 1 < self.end { Some((group + 1, 0)) } else { None };
                 continue;
             }
             self.position = if self.reverse {
                 if block > 0 { Some((group, block - 1)) } else if group > 0 { Some((group - 1, blocks_in(segment, group - 1)?.saturating_sub(1))) } else { None }
-            } else if block + 1 < blocks_in(segment, group)? { Some((group, block + 1)) } else if group + 1 < segment.group_count() { Some((group + 1, 0)) } else { None };
+            } else if block + 1 < blocks_in(segment, group)? { Some((group, block + 1)) } else if group + 1 < self.end { Some((group + 1, 0)) } else { None };
             let (group_first, group_len) = segment.group_rows(group);
             let first_row = group_first + (block * BLOCK) as u64;
             let len = BLOCK.min(group_len - block * BLOCK);
             match self.part.dead.as_deref() {
-                None => self.live.extend(0..len),
-                Some(dead) => self.live.extend((0..len).filter(|offset| !dead.contains(first_row + *offset as u64))),
+                None if !self.reverse => {
+                    if !(self.counting && self.live.len() == len) {
+                        self.live.clear();
+                        self.live.extend(0..len);
+                        self.counting = true;
+                    }
+                }
+                dead => {
+                    self.live.clear();
+                    self.counting = false;
+                    self.live.extend((0..len).filter(|offset| dead.is_none_or(|dead| !dead.contains(first_row + *offset as u64))));
+                    if self.reverse {
+                        self.live.reverse();
+                    }
+                }
             }
             if self.live.is_empty() {
                 continue;
             }
-            if self.reverse {
-                self.live.reverse();
+            // The groups after this one are asked for while this one is read
+            // (from this one: those left out before it are not).
+            self.prefetched = self.prefetched.max(group);
+            while !self.reverse && self.prefetched < self.end && self.prefetched <= group + PREFETCH_GROUPS {
+                segment.prefetch(self.prefetched, &self.fields, self.ids);
+                self.prefetched += 1;
             }
-            self.block.load(segment, &self.fields, group, block, self.ids, self.versions)?;
+            self.block.load(&mut self.readers, segment, &self.fields, group, block, self.ids, self.versions)?;
             return Ok(());
         }
+        self.live.clear();
+        self.counting = false;
         Ok(())
     }
 }
@@ -450,7 +615,7 @@ impl<'s> Cursor<'s> {
         match self {
             Self::Segment(cursor) => {
                 let part: &'s SegmentPart = cursor.part;
-                Row::Segment { segment: &part.segment, at: cursor.live[cursor.at], block: &mut cursor.block }
+                Row::Segment { segment: &part.segment, at: cursor.live[cursor.at], block: &mut cursor.block, readers: &cursor.readers }
             }
             Self::Delta { rows, at } => Row::Delta { key: rows[*at].0, row: rows[*at].1 },
         }
@@ -459,7 +624,7 @@ impl<'s> Cursor<'s> {
 
 /// One visible row.
 enum Row<'s, 'b> {
-    Segment { segment: &'s Segment, block: &'b mut Block<'s>, at: usize },
+    Segment { segment: &'s Segment, block: &'b mut Block<'s>, readers: &'b [Option<ColumnReader<'s>>], at: usize },
     Delta { key: u128, row: &'s DeltaRow },
 }
 
@@ -485,15 +650,15 @@ impl<'s> Row<'s, '_> {
                 None => row.document.clone(),
                 Some(fields) => Arc::new(project_document(&row.document, fields)),
             }),
-            Self::Segment { segment, block, at } => {
+            Self::Segment { segment, block, readers, at } => {
                 let mut document = Document::new();
                 let names: Vec<FieldName> = match layout {
                     Some(layout) => layout.names.iter().map(|name| FieldName::from(*name)).collect(),
-                    None => segment.fields().to_vec(),
+                    None => segment.fields.to_vec(),
                 };
                 for (slot, name) in names.into_iter().enumerate() {
                     let cell = block.cells[slot][*at];
-                    if let Some(value) = cell_value(cell, Some(&mut block.caches[slot]))? {
+                    if let Some(value) = cell_value(cell, readers[slot].as_ref(), Some(&mut block.caches[slot]))? {
                         document.insert(name, value);
                     }
                 }
@@ -501,6 +666,28 @@ impl<'s> Row<'s, '_> {
                     (Some(layout), Some(fields)) if !layout.only_top_level() => project_document(&document, fields),
                     _ => document,
                 }))
+            }
+        }
+    }
+
+    /// Whether the row holds each top-level field of `scope` as that text, read from `layout`'s columns, or every
+    /// column ([`Columns::All`]) without one.
+    fn holds(&mut self, scope: &[(String, String)], layout: Option<&Layout<'_>>) -> StorageResult<bool> {
+        match self {
+            Self::Delta { row, .. } => Ok(scope.iter().all(|(field, value)| row.document.get(field).and_then(Value::as_str) == Some(value.as_str()))),
+            Self::Segment { segment, block, readers, at } => {
+                for (field, value) in scope {
+                    let slot = match layout {
+                        Some(layout) => layout.names.iter().position(|name| *name == field),
+                        None => segment.fields.iter().position(|name| name.as_str() == field),
+                    };
+                    let Some(slot) = slot else { return Ok(false) };
+                    let cell = cell_value(block.cells[slot][*at], readers[slot].as_ref(), Some(&mut block.caches[slot]))?;
+                    if cell.as_ref().and_then(Value::as_str) != Some(value.as_str()) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             }
         }
     }
@@ -513,10 +700,10 @@ impl<'s> Row<'s, '_> {
                     out[index] = fields[index].resolve_value(&row.document).cloned();
                 }
             }
-            Self::Segment { block, at, .. } => {
+            Self::Segment { block, readers, at, .. } => {
                 for index in range {
                     let (slot, rest) = layout.paths[index];
-                    let value = cell_value(block.cells[slot][*at], Some(&mut block.caches[slot]))?;
+                    let value = cell_value(block.cells[slot][*at], readers[slot].as_ref(), Some(&mut block.caches[slot]))?;
                     out[index] = if rest.is_empty() { value } else { value.and_then(|value| resolve(&value, rest).cloned()) };
                 }
             }
@@ -527,15 +714,22 @@ impl<'s> Row<'s, '_> {
     /// Visits borrowed values of each requested path.
     /// Visits borrowed values of each requested path. `refs` is a buffer
     /// reused across rows; rows holding nested values use their own.
-    fn with_refs<T>(&mut self, layout: &Layout<'_>, fields: &[FieldPath], refs: &mut Vec<Option<ProjectedValueRef<'s>>>, visit: impl for<'a> FnOnce(&[Option<ProjectedValueRef<'a>>]) -> StorageResult<T>) -> StorageResult<T> {
-        refs.clear();
+    fn with_refs<T>(&mut self, layout: &Layout<'_>, fields: &[FieldPath], stash: &mut Vec<Option<ProjectedValueRef<'static>>>, visit: impl for<'a> FnOnce(&[Option<ProjectedValueRef<'a>>]) -> StorageResult<T>) -> StorageResult<T> {
+        let mut refs = recycle(vec![std::mem::take(stash)]).pop().unwrap_or_default();
+        let visited = self.fill_refs(layout, fields, &mut refs, visit);
+        *stash = recycle(vec![refs]).pop().unwrap_or_default();
+        visited
+    }
+
+    /// [`Self::with_refs`] into `refs` (empty).
+    fn fill_refs<'r, T>(&'r self, layout: &Layout<'_>, fields: &[FieldPath], refs: &mut Vec<Option<ProjectedValueRef<'r>>>, visit: impl for<'a> FnOnce(&[Option<ProjectedValueRef<'a>>]) -> StorageResult<T>) -> StorageResult<T> {
         match self {
             Self::Delta { row, .. } => {
                 let document: &'s Document = &row.document;
                 refs.extend(fields.iter().map(|path| path.resolve_value(document).map(value_ref)));
                 visit(refs)
             }
-            Self::Segment { block, at, .. } => {
+            Self::Segment { block, readers, at, .. } => {
                 let at = *at;
                 if layout.paths.iter().any(|(slot, _)| matches!(block.cells[*slot][at], Cell::Nested(_))) {
                     let mut nested = Vec::new();
@@ -547,12 +741,14 @@ impl<'s> Row<'s, '_> {
                     }
                     let mut nested_values = nested.iter();
                     let values = layout.paths.iter().map(|(slot, rest)| match block.cells[*slot][at] {
-                        Cell::Nested(_) => nested_values.next().and_then(Option::as_ref).map(value_ref),
-                        cell => cell_ref(cell, rest),
-                    }).collect::<Vec<_>>();
+                        Cell::Nested(_) => Ok(nested_values.next().and_then(Option::as_ref).map(value_ref)),
+                        cell => cell_ref(cell, readers[*slot].as_ref(), rest),
+                    }).collect::<StorageResult<Vec<_>>>()?;
                     return visit(&values);
                 }
-                refs.extend(layout.paths.iter().map(|(slot, rest)| cell_ref(block.cells[*slot][at], rest)));
+                for (slot, rest) in &layout.paths {
+                    refs.push(cell_ref(block.cells[*slot][at], readers[*slot].as_ref(), rest)?);
+                }
                 visit(refs)
             }
         }
@@ -561,27 +757,30 @@ impl<'s> Row<'s, '_> {
 
 /// Borrowed value of a whole top-level cell (nested values decoded, owned).
 #[inline]
-fn top_level_ref(cell: Cell<'_>) -> StorageResult<Option<ProjectedValueRef<'_>>> {
+fn top_level_ref<'r>(cell: Cell<'_>, reader: Option<&'r ColumnReader<'_>>) -> StorageResult<Option<ProjectedValueRef<'r>>> {
     Ok(match cell {
         Cell::Nested(bytes) => Some(ProjectedValueRef::Owned(decode_value(&mut Reader::new(bytes))?)),
-        cell => cell_ref(cell, &[]),
+        cell => cell_ref(cell, reader, &[])?,
     })
 }
 
+/// Borrowed value of a cell decoded by `reader`, whose strings it borrows.
 #[inline]
-fn cell_ref<'s>(cell: Cell<'s>, rest: &[FieldPathSegment]) -> Option<ProjectedValueRef<'s>> {
+fn cell_ref<'r>(cell: Cell<'_>, reader: Option<&'r ColumnReader<'_>>, rest: &[FieldPathSegment]) -> StorageResult<Option<ProjectedValueRef<'r>>> {
     if !rest.is_empty() {
-        return None;
+        return Ok(None);
     }
-    match cell {
+    Ok(match cell {
         Cell::Missing | Cell::Nested(_) => None,
         Cell::Null => Some(ProjectedValueRef::Null),
         Cell::Bool(value) => Some(ProjectedValueRef::Bool(value)),
         Cell::Signed(value) => Some(ProjectedValueRef::Signed(value)),
         Cell::Unsigned(value) => Some(ProjectedValueRef::Unsigned(value)),
         Cell::Float(value) => Some(ProjectedValueRef::Float(value)),
-        Cell::Str(text, _) => Some(ProjectedValueRef::String(text)),
-    }
+        Cell::Str(span, _) => Some(ProjectedValueRef::String(reader.ok_or_else(|| super::codec::corrupt("string reader"))?.str(span)?)),
+        Cell::Date(days) => Some(ProjectedValueRef::Owned(Value::Date(days))),
+        Cell::Timestamp(millis) => Some(ProjectedValueRef::Owned(Value::Timestamp(millis))),
+    })
 }
 
 fn resolve<'v>(value: &'v Value, rest: &[FieldPathSegment]) -> Option<&'v Value> {
@@ -600,7 +799,7 @@ fn value_ref(value: &Value) -> ProjectedValueRef<'_> {
         Value::Number(crate::Number::Unsigned(value)) => ProjectedValueRef::Unsigned(*value),
         Value::Number(crate::Number::Float(value)) => ProjectedValueRef::Float(*value),
         Value::String(value) => ProjectedValueRef::String(value),
-        Value::Array(_) | Value::Object(_) => ProjectedValueRef::Owned(value.clone()),
+        Value::Array(_) | Value::Object(_) | Value::Date(_) | Value::Timestamp(_) => ProjectedValueRef::Owned(value.clone()),
     }
 }
 
@@ -674,14 +873,26 @@ pub(super) fn visit_live(parts: Vec<SegmentPart>, delta: BTreeMap<u128, DeltaRow
     })
 }
 
-/// Every live row of a segment, with its document when `documents` (history).
-pub(super) fn part_rows(part: &SegmentPart, documents: bool, emit: &mut dyn FnMut(DocumentId, DocumentVersion, Option<Arc<Document>>) -> StorageResult<bool>) -> StorageResult<()> {
+/// Every live row of a segment, with its document when `documents` (history); with a `scope`, a row not holding
+/// each of its top-level fields as that text, told from those columns alone, comes without (it keeps its position).
+/// With `fields`, only these top-level fields (and those of `scope`) are read: the other columns are not decoded.
+pub(super) fn part_rows(part: &SegmentPart, documents: bool, scope: &[(String, String)], fields: Option<&[String]>, emit: &mut dyn FnMut(DocumentId, DocumentVersion, Option<Arc<Document>>) -> StorageResult<bool>) -> StorageResult<()> {
     let collection = Collection { segments: vec![part.clone()], ..Collection::default() };
-    let none: [FieldPath; 0] = [];
-    let layout = Layout::new(&none);
-    let (columns, layout) = if documents { (Columns::All, None) } else { (Columns::Paths, Some(&layout)) };
+    // The columns read: none (identifiers and versions), those named, or every one.
+    let named = match fields {
+        Some(fields) => fields.iter().map(String::as_str).chain(scope.iter().map(|(field, _)| field.as_str())).collect::<Vec<_>>(),
+        None if documents || !scope.is_empty() => Vec::new(),
+        None => scope.iter().map(|(field, _)| field.as_str()).collect(),
+    };
+    let paths = named.iter().filter_map(|name| FieldPath::try_from_segments([*name]).ok()).fold(Vec::<FieldPath>::new(), |mut paths, path| { if !paths.contains(&path) { paths.push(path); } paths });
+    let layout = Layout::new(&paths);
+    let every = fields.is_none() && (documents || !scope.is_empty());
+    let (columns, layout) = if every { (Columns::All, None) } else { (Columns::Paths, Some(&layout)) };
     walk(&collection, columns, layout, Order::Id(ScanDirection::Forward), true, true, &mut |row| {
-        let document = if documents { Some(row.document(None, None)?) } else { None };
+        if !scope.is_empty() && !row.holds(scope, layout)? {
+            return emit(row.id(), row.version(), None);
+        }
+        let document = if documents { Some(row.document(layout, None)?) } else { None };
         emit(row.id(), row.version(), document)
     })
 }
@@ -689,15 +900,13 @@ pub(super) fn part_rows(part: &SegmentPart, documents: bool, emit: &mut dyn FnMu
 /// An immutable view of the store at one generation.
 #[derive(Debug)]
 pub(super) struct Snapshot {
-    state: Arc<State>,
+    pub(crate) state: Arc<State>,
 }
 
 impl Snapshot {
     pub(super) const fn new(state: Arc<State>) -> Self { Self { state } }
 
     pub(super) fn generation(&self) -> u64 { self.state.generation }
-
-    pub(super) fn state(&self) -> &State { &self.state }
 
     fn collection(&self, collection: &CollectionId) -> Option<&Collection> { self.state.collections.get(collection).map(AsRef::as_ref) }
 
@@ -721,8 +930,7 @@ impl Snapshot {
 }
 
 fn physical_kinds(counts: &[u64; super::FACTS]) -> Vec<PhysicalKind> {
-    [PhysicalKind::Null, PhysicalKind::Bool, PhysicalKind::Number, PhysicalKind::String, PhysicalKind::Array, PhysicalKind::Object]
-        .into_iter().zip(counts).filter(|(_, count)| **count > 0).map(|(kind, _)| kind).collect()
+    PhysicalKind::ALL.into_iter().zip(counts).filter(|(_, count)| **count > 0).map(|(kind, _)| kind).collect()
 }
 
 impl StorageRead for Snapshot {
@@ -746,24 +954,28 @@ impl StorageRead for Snapshot {
         Ok(Some(FieldFacts::new(collection.live, fields)))
     }
 
+    fn projected_blocks_in_order(&self, collection: &CollectionId) -> bool {
+        // Segments in order of their smallest identifier, then the delta in key order.
+        self.collection(collection).is_none_or(|collection| !collection.overlapping && collection.delta.first_key().is_none_or(|first| collection.segments.last().is_none_or(|last| last.segment.max_id() < first)))
+    }
+
     fn field_bounds(&self, collection: &CollectionId) -> StorageResult<Option<BTreeMap<String, FieldBounds>>> {
         let mut bounds = BTreeMap::<String, FieldBounds>::new();
         let Some(collection) = self.collection(collection) else { return Ok(Some(bounds)) };
         let (mut unknown, mut strings_unknown) = (BTreeSet::new(), BTreeSet::new());
         for part in &collection.segments {
             let segment = &part.segment;
-            for (field, name) in segment.fields().iter().enumerate() {
-                for group in 0..segment.group_count() {
-                    if !segment.has_column(group, field) {
-                        continue;
-                    }
-                    match segment.stats(group, field) {
-                        None => { unknown.insert(name.as_str().to_owned()); }
-                        Some(stats) => {
-                            if stats.kinds & (1 << K_STRING) != 0 && stats.bounds.string.is_none() {
-                                strings_unknown.insert(name.as_str().to_owned());
-                            }
-                            bounds.entry(name.as_str().to_owned()).or_default().merge(&stats.bounds);
+            for (name, summary) in segment.fields.iter().zip(segment.field_bounds()) {
+                match summary {
+                    super::segment::FieldSummary::Absent => {}
+                    super::segment::FieldSummary::Unknown => { unknown.insert(name.as_str().to_owned()); }
+                    super::segment::FieldSummary::Known { bounds: known, strings_unknown: strings } => {
+                        if *strings {
+                            strings_unknown.insert(name.as_str().to_owned());
+                        }
+                        match bounds.get_mut(name.as_str()) {
+                            Some(merged) => merged.merge(known),
+                            None => { bounds.insert(name.as_str().to_owned(), known.clone()); }
                         }
                     }
                 }
@@ -861,9 +1073,6 @@ impl StorageRead for Snapshot {
         }
     }
 
-    fn scan(&self, collection: &CollectionId, options: ScanOptions) -> StorageResult<Vec<StoredDocument>> {
-        crate::helpers::collect_scan(|visit| self.scan_each(collection, options, visit))
-    }
 
     fn scan_each(&self, collection: &CollectionId, options: ScanOptions, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
         self.walk_limited(collection, options, Columns::All, None, Order::Id(options.direction()), true, true, &mut |row| {
@@ -882,6 +1091,11 @@ impl StorageRead for Snapshot {
 
     fn supports_projected_blocks(&self) -> bool { true }
 
+    fn shared(&self) -> Option<Box<dyn StorageRead + Send + Sync + '_>> { Some(Box::new(Self { state: Arc::clone(&self.state) })) }
+
+    /// One part per segment, then the rows outside segments.
+    fn scan_parts(&self, collection: &CollectionId) -> usize { self.collection(collection).map_or(1, |collection| collection.segments.iter().map(|part| part_groups(&part.segment)).sum::<usize>() + 1) }
+
     fn scan_projected_blocks_each(&self, collection: &CollectionId, options: ScanOptions, fields: &[FieldPath], skip: &dyn Fn(&[Option<GroupFacts<'_>>]) -> bool, gate: Option<BlockGate<'_>>, visitor: &mut dyn for<'a> FnMut(&ProjectedBlock<'_, 'a>) -> StorageResult<bool>) -> StorageResult<()> {
         let layout = Layout::new(fields);
         let Some(collection) = self.collection(collection) else { return Ok(()) };
@@ -892,47 +1106,70 @@ impl StorageRead for Snapshot {
         // A refused block would still count against a scan limit.
         let mut gate = gate.filter(|_| options.limit().is_none());
         let mut ids = Vec::with_capacity(BLOCK);
-        let mut columns = (0..fields.len()).map(|_| Vec::with_capacity(BLOCK)).collect::<Vec<Vec<Option<ProjectedValueRef<'_>>>>>();
+        // Buffers of borrowed values, reused block after block ([`recycle`]).
+        let mut stash = (0..fields.len()).map(|_| Vec::with_capacity(BLOCK)).collect::<Vec<Vec<Option<ProjectedValueRef<'static>>>>>();
+        let mut string_stash = (0..fields.len()).map(|_| Vec::new()).collect::<Vec<Vec<&'static str>>>();
         let mut codes = (0..fields.len()).map(|_| Vec::<u32>::with_capacity(BLOCK)).collect::<Vec<_>>();
         let mut coded = vec![None::<u64>; fields.len()];
         let locators = options.locators();
+        let only_fields = gate.as_ref().map_or_else(Vec::new, |gate| gate.only.clone());
+        let only = |path: usize| only_fields.get(path) == Some(&true);
+        let coded_fields = gate.as_ref().map_or_else(Vec::new, |gate| gate.coded.clone());
+        let coded_for_gate = |path: usize| only(path) || coded_fields.get(path) == Some(&true);
+        // A segment is read as parts of PART_GROUPS groups ([`part_groups`]), in order; the delta is the last part.
+        let mut parts = 0;
+        let wanted = |index: usize| options.part().is_none_or(|part| part as usize == index);
         for part in &collection.segments {
-            let mut cursor = SegmentCursor::pruned(part, &layout, locators, options.number_codes(), gate.is_some(), skip)?;
+            let (first, count) = (parts, part_groups(&part.segment));
+            parts += count;
+            let groups = part.segment.group_count();
+            let Some(groups) = (match options.part() { None => Some(0..groups), Some(at) => (at as usize).checked_sub(first).filter(|at| *at < count).map(|at| at * PART_GROUPS..((at + 1) * PART_GROUPS).min(groups)) }) else { continue };
+            let mut cursor = SegmentCursor::pruned(part, groups, &layout, locators, options.number_codes(), gate.is_some(), skip)?;
             let paths = layout.paths.iter().zip(&cursor.leaves).map(|(path, leaf)| leaf.map_or(*path, |slot| (slot, &[][..]))).collect::<Vec<_>>();
             while !cursor.live.is_empty() {
-                let live = &cursor.live[..cursor.live.len().min(remaining)];
-                // Every row of the block is live: read the cells in place.
-                let whole = live.len() == cursor.block.len;
-                // The gate's columns first; the others only for a block it admits.
-                let gated = gate.as_ref().map(|gate| gate.fields.clone());
-                if let Some(gate) = gate.as_mut() {
-                    let admitted = |path: usize| gate.fields[path];
-                    read_paths(&mut cursor.block, part, &cursor.fields, &paths, live, whole, admitted, &mut columns, &mut codes, &mut coded)?;
-                    let complete = paths.iter().all(|(slot, rest)| rest.is_empty() && cursor.block.uniform(*slot));
-                    let (block_columns, block_codes) = project(&cursor.block, &paths, &columns, &codes, &coded, admitted);
-                    if !(gate.admit)(&ProjectedBlock { rows: live.len(), ids: &[], columns: &block_columns, codes: &block_codes, complete })? {
-                        cursor.fill()?;
-                        continue;
+                let (mut columns, mut strings) = (recycle(std::mem::take(&mut stash)), recycle_strings(std::mem::take(&mut string_stash)));
+                // Whether the scan goes on.
+                let more = 'block: {
+                    let live = &cursor.live[..cursor.live.len().min(remaining)];
+                    let (block, readers) = (&mut cursor.block, &cursor.readers);
+                    // Every row of the block is live: read the cells in place.
+                    let whole = live.len() == block.len;
+                    // The gate's columns first; the others only for a block it admits.
+                    let gated = gate.as_ref().map(|gate| gate.fields.clone());
+                    if let Some(gate) = gate.as_mut() {
+                        let admitted = |path: usize| gate.fields[path];
+                        prepare_paths(block, readers, &paths, live, whole, admitted)?;
+                        read_paths(block, readers, part, &cursor.fields, &paths, live, whole, admitted, &mut columns, &mut codes, &mut coded)?;
+                        let complete = paths.iter().all(|(slot, rest)| rest.is_empty() && block.uniform(readers, *slot));
+                        let (block_columns, block_codes, _) = project(block, readers, &paths, &columns, &codes, &coded, &mut strings, admitted, coded_for_gate, |path| coded_fields.get(path) == Some(&true), false)?;
+                        if !(gate.admit)(&ProjectedBlock { complete, ..ProjectedBlock::new(live.len(), &[], &block_columns, &block_codes) })? {
+                            break 'block true;
+                        }
                     }
-                }
-                read_paths(&mut cursor.block, part, &cursor.fields, &paths, live, whole, |path| gated.as_ref().is_none_or(|gated| !gated[path]), &mut columns, &mut codes, &mut coded)?;
-                cursor.block.locate();
-                let block = &cursor.block;
-                ids.clear();
-                if locators && whole {
-                    ids.extend(block.ids[..block.len].iter().zip(&block.versions[..block.len]).map(|(id, version)| (id_of(*id), DocumentVersion::new(*version))));
-                } else if locators {
-                    ids.extend(live.iter().map(|offset| (id_of(block.ids[*offset]), DocumentVersion::new(block.versions[*offset]))));
-                }
-                let (block_columns, block_codes) = project(block, &paths, &columns, &codes, &coded, |_| true);
-                remaining -= live.len();
-                if !visitor(&ProjectedBlock { rows: live.len(), ids: &ids, columns: &block_columns, codes: &block_codes, complete: false })? || remaining == 0 {
+                    let rest = |path: usize| gated.as_ref().is_none_or(|gated| !gated[path]);
+                    prepare_paths(block, readers, &paths, live, whole, rest)?;
+                    read_paths(block, readers, part, &cursor.fields, &paths, live, whole, rest, &mut columns, &mut codes, &mut coded)?;
+                    block.locate()?;
+                    ids.clear();
+                    if locators && whole {
+                        ids.extend(block.ids[..block.len].iter().zip(&block.versions[..block.len]).map(|(id, version)| (id_of(*id), DocumentVersion::new(*version))));
+                    } else if locators {
+                        ids.extend(live.iter().map(|offset| (id_of(block.ids[*offset]), DocumentVersion::new(block.versions[*offset]))));
+                    }
+                    let (block_columns, block_codes, shared) = project(block, readers, &paths, &columns, &codes, &coded, &mut strings, |path| !only(path), |_| false, |_| false, options.shared_strings())?;
+                    remaining -= live.len();
+                    visitor(&ProjectedBlock { shared: &shared, ..ProjectedBlock::new(live.len(), &ids, &block_columns, &block_codes) })? && remaining > 0
+                };
+                (stash, string_stash) = (recycle(columns), recycle_strings(strings));
+                if !more {
                     return Ok(());
                 }
                 cursor.fill()?;
             }
         }
-        let rows = collection.delta.iter().collect::<Vec<_>>();
+        let mut columns = recycle(stash);
+        // The rows outside segments are the last part.
+        let rows = if wanted(parts) { collection.delta.iter().collect::<Vec<_>>() } else { Vec::new() };
         for chunk in rows.chunks(BLOCK) {
             let chunk = &chunk[..chunk.len().min(remaining)];
             ids.clear();
@@ -946,7 +1183,7 @@ impl StorageRead for Snapshot {
             remaining -= chunk.len();
             let no_codes = vec![None; columns.len()];
             let block_columns = columns.iter().map(|column| BlockColumn::Values(column)).collect::<Vec<_>>();
-            if !crate::storage::visit_gated(&mut gate, &ProjectedBlock { rows: chunk.len(), ids: &ids, columns: &block_columns, codes: &no_codes, complete: false }, visitor)? || remaining == 0 {
+            if !crate::storage::visit_gated(&mut gate, &ProjectedBlock::new(chunk.len(), &ids, &block_columns, &no_codes), visitor)? || remaining == 0 {
                 return Ok(());
             }
         }
@@ -986,10 +1223,10 @@ impl StorageRead for Snapshot {
                         *value = path.resolve_value(&delta.document).cloned();
                     }
                 }
-                Row::Segment { segment, block, at } => {
+                Row::Segment { segment, block, readers, at } => {
                     for (index, (slot, rest)) in layout.paths.iter().enumerate() {
                         let column = segment.field_index(layout.names[*slot]);
-                        let value = match column { Some(column) => cell_value(block.cells[column][*at], Some(&mut block.caches[column]))?, None => None };
+                        let value = match column { Some(column) => cell_value(block.cells[column][*at], readers[column].as_ref(), Some(&mut block.caches[column]))?, None => None };
                         values[index] = if rest.is_empty() { value } else { value.and_then(|value| resolve(&value, rest).cloned()) };
                     }
                 }

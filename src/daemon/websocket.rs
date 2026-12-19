@@ -7,7 +7,7 @@
 //! keep what the socket did not take, `Error::Io(WouldBlock)` telling it, for the next `write` or `flush`.
 #![cfg_attr(rustfmt, rustfmt_skip)]
 
-use std::{fmt, io::{self, Read, Write}, net::TcpStream, sync::{Arc, OnceLock}};
+use std::{io::{self, Read, Write}, net::TcpStream, sync::{Arc, OnceLock}};
 
 use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use sha1::{Digest, Sha1};
@@ -32,27 +32,17 @@ const PONG: u8 = 0xA;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Message { Text(String), Binary(Vec<u8>), Ping(Vec<u8>), Pong(Vec<u8>), Close(Option<u16>) }
 
+crate::helpers::described! {
 #[derive(Debug)]
 pub(super) enum Error {
-    Io(io::Error),
+    Io(error: io::Error) => "{error}",
     /// The close handshake is over: nothing more comes.
-    ConnectionClosed,
+    ConnectionClosed => "websocket connection closed",
     /// A message written after the close.
-    AlreadyClosed,
-    Protocol(String),
-    Handshake(String),
+    AlreadyClosed => "websocket already closed",
+    Protocol(message: String) => "websocket protocol error: {message}",
+    Handshake(message: String) => "websocket handshake failed: {message}",
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(formatter, "{error}"),
-            Self::ConnectionClosed => formatter.write_str("websocket connection closed"),
-            Self::AlreadyClosed => formatter.write_str("websocket already closed"),
-            Self::Protocol(message) => write!(formatter, "websocket protocol error: {message}"),
-            Self::Handshake(message) => write!(formatter, "websocket handshake failed: {message}"),
-        }
-    }
 }
 
 impl std::error::Error for Error {}
@@ -125,6 +115,9 @@ pub(super) fn connect_with(url: &str, tls: Arc<ClientConfig>) -> Result<WebSocke
     };
     let (host, port) = host_and_port(authority, if secure { 443 } else { 80 }).ok_or_else(|| Error::Handshake(format!("invalid host in {url:?}")))?;
     let tcp = TcpStream::connect((host, port))?;
+    // Frames leave as they are written: with Nagle, a reply in several small frames waited for the peer's delayed ACK,
+    // about 40 ms on each small exchange through the Gateway (wip/ASK_LATENCE_R730.md).
+    tcp.set_nodelay(true)?;
     let stream = if secure {
         let name = ServerName::try_from(host.to_owned()).map_err(|error| Error::Handshake(format!("invalid TLS server name {host:?}: {error}")))?;
         let connection = ClientConnection::new(tls, name).map_err(|error| Error::Handshake(error.to_string()))?;
@@ -487,6 +480,7 @@ mod tests {
     /// One frame as a server writes it (unmasked, under 126 bytes).
     fn raw(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> { let mut frame = vec![if fin { 0x80 } else { 0 } | opcode, payload.len() as u8]; frame.extend_from_slice(payload); frame }
 
+    #[test] fn a_client_sends_its_frames_at_once() { let (mut client, _server) = pair(); assert!(client.get_mut().tcp().nodelay().unwrap()); }
     #[test] fn the_accept_key_is_the_one_of_the_rfc() { assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="); }
     #[test] fn hosts_are_read_with_or_without_port_and_brackets() { assert_eq!(host_and_port("gw.example:8443", 443), Some(("gw.example", 8443))); assert_eq!(host_and_port("gw.example", 443), Some(("gw.example", 443))); assert_eq!(host_and_port("[::1]:9", 80), Some(("::1", 9))); assert_eq!(host_and_port("[::1]", 80), Some(("::1", 80))); assert_eq!((host_and_port("", 80), host_and_port("h:port", 80)), (None, None)); assert!(matches!(connect("http://h/"), Err(Error::Handshake(_)))); }
     #[test] fn messages_cross_both_ways_whatever_their_length() { let (mut client, mut server) = pair(); let echo = thread::spawn(move || { while let Ok(message) = server.read() { if server.send(message).is_err() { break; } } }); for length in [0, 1, 125, 126, 65_535, 65_536, 3 * 1024 * 1024] { let bytes = (0..length).map(|index| (index % 251) as u8).collect::<Vec<_>>(); client.send(Message::Binary(bytes.clone())).unwrap(); assert_eq!(client.read().unwrap(), Message::Binary(bytes), "{length}"); } client.send(Message::Text("héllo".into())).unwrap(); assert_eq!(client.read().unwrap(), Message::Text("héllo".into())); client.close().unwrap(); assert_eq!(client.read().unwrap(), Message::Close(None)); echo.join().unwrap(); }

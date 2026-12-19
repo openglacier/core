@@ -4,7 +4,7 @@
 use super::*;
 use super::serve::{diverged, ensure_operation_resource_authorized, failed, reply, require_identity, routing_error, Handled, Stop};
 
-pub(super) fn handle_core_operation(writer: &mut TcpStream, settings: &ConnectionSettings, engine: Option<&Engine>, authentication: &ConnectionAuth, operation: RoutedOperation) -> Handled {
+pub(super) fn handle_core_operation(writer: &mut Writer, settings: &ConnectionSettings, engine: Option<&Engine>, authentication: &ConnectionAuth, operation: RoutedOperation) -> Handled {
     match operation {
         RoutedOperation::CoreHealth(Routed { id, .. }) => {
             reply(writer, id, serde_json::json!({ "healthy": true, "version": PROTOCOL_VERSION, "authRequired": settings.authorization_mode.is_enforced(), "classicAuthEnabled": settings.classic_auth_enabled, "allowPublic": settings.allow_public, "classicAuthEmail": settings.classic_auth_enabled && settings.classic_auth_email, "passwordReset": settings.password_reset_available(), "capabilities": settings.service_capabilities.names(), "publishedCapabilities": settings.published_capabilities.names(), "compiledCapabilities": ServiceCapabilities::compiled().names(), "buildFeatures": build_profile::feature_names(), }))?;
@@ -43,13 +43,14 @@ pub(super) fn handle_core_operation(writer: &mut TcpStream, settings: &Connectio
 }
 
 #[cfg(feature = "db-engine")]
-fn handle_fabric_resource_operation(writer: &mut TcpStream, settings: &ConnectionSettings, engine: &Engine, authentication: &ConnectionAuth, operation: RoutedOperation) -> Handled {
-    let principal = authentication.principal();
+fn handle_fabric_resource_operation(writer: &mut Writer, settings: &ConnectionSettings, engine: &Engine, authentication: &ConnectionAuth, operation: RoutedOperation) -> Handled {
+    let cx = Cx { engine, id: operation.id() };
+    let principal = &authentication.principal;
     let (id, assignments, capability) = match operation {
         RoutedOperation::FabricResourceList(Routed { id, .. }) => {
             require_identity(principal, id, "an authenticated identity is required to inspect Fabric defaults")?;
-            let assignments = load_fabric_defaults(engine, id)?;
-            let eligible_devices = active_devices_for_assignments(engine, id, &assignments);
+            let assignments = load_fabric_defaults(cx)?;
+            let eligible_devices = active_devices_for_assignments(cx, &assignments);
             let can_manage = !settings.authorization_mode.is_enforced()
                 || authorize_connection(engine, principal, AuthorizationAction::FabricManage, "_fabric_resources");
             reply(writer, id, serde_json::json!({
@@ -68,8 +69,8 @@ fn handle_fabric_resource_operation(writer: &mut TcpStream, settings: &Connectio
             if capability == "auth" {
                 reject!(id, "fabric.resource.auth_reserved", "auth authorities are managed by Fabric trust and cannot be configured as a resource default");
             }
-            let _node_device = load_device_credential(engine, id, &node_identity_id, &node_device_id)?;
-            let current = load_fabric_defaults(engine, id)?;
+            let _node_device = load_device_credential(cx, &node_identity_id, &node_device_id)?;
+            let current = load_fabric_defaults(cx)?;
             let assignments = upsert_resource_assignment(
                 current, assigned_by, &node_identity_id, &node_device_id, &capability,
                 role.as_deref(), service_role.as_deref(), storage_role.as_deref(),
@@ -81,12 +82,12 @@ fn handle_fabric_resource_operation(writer: &mut TcpStream, settings: &Connectio
             if capability == "auth" {
                 reject!(id, "fabric.resource.auth_reserved", "auth authorities are managed by Fabric trust and cannot be configured as a resource default");
             }
-            let current = load_fabric_defaults(engine, id)?;
+            let current = load_fabric_defaults(cx)?;
             (id, remove_resource_assignment(current, &node_identity_id, &node_device_id, &capability), capability)
         }
         other => return diverged(other.id()),
     };
-    save_fabric_defaults(engine, id, &assignments)?;
+    save_fabric_defaults(cx, &assignments)?;
     publish_durable_event(engine, Audience::Global, "fabric.resources.updated", serde_json::json!({"fabricId": FABRIC_DEFAULTS_ID, "capability": capability}));
     Ok(reply(writer, id, serde_json::json!({ "fabricId": FABRIC_DEFAULTS_ID, "assignments": assignments }))?)
 }
@@ -94,7 +95,7 @@ fn handle_fabric_resource_operation(writer: &mut TcpStream, settings: &Connectio
 /// Streams `result` to its end: the terminal frame, or the error of a failed run.
 /// A write failure met while streaming wins over the run's own outcome.
 #[cfg(any(feature = "llm", feature = "agent"))]
-fn finish_stream<T, E: fmt::Display>(writer: &mut TcpStream, id: RequestId, stream_error: Option<ConnectionError>, result: Result<T, E>, code: impl FnOnce(&E) -> String, complete: impl FnOnce(T) -> JsonValue) -> Handled {
+fn finish_stream<T, E: fmt::Display>(writer: &mut Writer, id: RequestId, stream_error: Option<ConnectionError>, result: Result<T, E>, code: impl FnOnce(&E) -> String, complete: impl FnOnce(T) -> JsonValue) -> Handled {
     if let Some(error) = stream_error { return Err(error.into()); }
     let response = match result {
         Ok(value) => StreamResponse::complete(id, Some(complete(value))),
@@ -105,7 +106,7 @@ fn finish_stream<T, E: fmt::Display>(writer: &mut TcpStream, id: RequestId, stre
 
 /// Writes one partial frame from inside a streaming callback, keeping the first failure.
 #[cfg(any(feature = "llm", feature = "agent"))]
-fn stream_partial(writer: &mut TcpStream, id: RequestId, partial: JsonValue, stream_error: &mut Option<ConnectionError>) -> bool {
+fn stream_partial(writer: &mut Writer, id: RequestId, partial: JsonValue, stream_error: &mut Option<ConnectionError>) -> bool {
     match write_stream_response(writer, &StreamResponse::partial(id, partial)) {
         Ok(()) => true,
         Err(error) => {
@@ -116,7 +117,7 @@ fn stream_partial(writer: &mut TcpStream, id: RequestId, partial: JsonValue, str
 }
 
 #[cfg(feature = "llm")]
-pub(super) fn handle_llm_operation(writer: &mut TcpStream, settings: &ConnectionSettings, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
+pub(super) fn handle_llm_operation(writer: &mut Writer, settings: &ConnectionSettings, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
     let service = settings.llm_service.as_ref()
         .expect("llm operation routed without an enabled llm provider");
     match operation {
@@ -124,15 +125,16 @@ pub(super) fn handle_llm_operation(writer: &mut TcpStream, settings: &Connection
             reply(writer, id, serde_json::to_value(service.status()).expect("llm status serializes"))?;
         }
         RoutedOperation::LlmGenerate(Routed { id, input }) => {
+            super::activity::note_fields(|| serde_json::json!({"model": service.status().model}));
             let owner = llm_run_owner(authentication, delegation);
-            let mut run = match service.schedule(owner) {
+            let mut run = match service.schedule(owner, input.background) {
                 Ok(run) => run,
                 Err(error) => {
                     write_stream_response(writer, &StreamResponse::error(Some(id), WireError::new(error.code(), error.to_string())))?;
                     return Ok(());
                 }
             };
-            let run_id = run.run_id();
+            let run_id = run.run_id;
             write_stream_response(writer, &StreamResponse::partial(id, serde_json::json!({
                 "type": "run",
                 "runId": run_id,
@@ -141,6 +143,7 @@ pub(super) fn handle_llm_operation(writer: &mut TcpStream, settings: &Connection
             let mut stream_error = None;
             let result = service.generate(&mut run, &input, |event| {
                 let partial = match event {
+                    LlmGenerationEvent::Draft(text) => serde_json::json!({"type": "draft", "runId": run_id, "text": text}),
                     LlmGenerationEvent::Text(text) => serde_json::json!({
                         "type":"token",
                         "runId":run_id,
@@ -163,11 +166,14 @@ pub(super) fn handle_llm_operation(writer: &mut TcpStream, settings: &Connection
                 "completionTokens": statistics.completion_tokens,
                 "elapsedMs": statistics.elapsed_ms,
                 "finishReason": statistics.finish_reason,
+                "draftTokens": statistics.draft_tokens,
+                "acceptedDraftTokens": statistics.accepted_tokens,
             }));
         }
         RoutedOperation::LlmEmbed(Routed { id, input }) => {
             let owner = llm_run_owner(authentication, delegation);
-            let result = service.schedule(owner).and_then(|mut run| service.embed(&mut run, &input.input, input.normalize));
+            let result = service.schedule(owner, false).and_then(|mut run| service.embed(&mut run, &input.input, input.normalize));
+            super::activity::note_fields(|| serde_json::json!({"model": service.status().model, "promptTokens": result.as_ref().ok().map(|embeddings| embeddings.prompt_tokens)}));
             match result {
                 Ok(embeddings) => reply(writer, id, serde_json::json!({
                     "model": service.status().model,
@@ -193,7 +199,7 @@ pub(super) fn handle_llm_operation(writer: &mut TcpStream, settings: &Connection
 }
 
 #[cfg(feature = "agent")]
-pub(super) fn handle_agent_operation(writer: &mut TcpStream, settings: &ConnectionSettings, engine: Option<&Engine>, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
+pub(super) fn handle_agent_operation(writer: &mut Writer, settings: &ConnectionSettings, engine: Option<&Engine>, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
     let service = settings.agent_service.as_ref()
         .expect("agent operation routed without an enabled agent provider");
     let (id, input) = match operation {
@@ -226,7 +232,7 @@ pub(super) fn handle_agent_operation(writer: &mut TcpStream, settings: &Connecti
         let Some(engine) = engine else {
             reject!(id, "agent.context_unavailable", "standalone agent.run requires a local database engine to validate its execution context");
         };
-        resolve_query_execution_context(engine, id, authentication.principal(), requested.clone())?
+        resolve_query_execution_context(Cx { engine, id }, &authentication.principal, requested.clone())?
     };
 
     let mut invoker = if let Some(delegated) = delegation {
@@ -234,8 +240,8 @@ pub(super) fn handle_agent_operation(writer: &mut TcpStream, settings: &Connecti
             reject!(id, "agent.gateway_delegation_missing", "Gateway did not provide an Agent sub-call delegation token");
         };
         #[cfg(feature = "fabric")]
-        match GatewayAgentInvoker::connect(settings, token) {
-            Ok(invoker) => OgdAgentInvoker::Gateway(Box::new(invoker)),
+        match DelegatedAgentInvoker::new(LocalAgentInvoker { settings, engine, context: &execution_context, owner: agent_owner(&execution_context.principal, &execution_context) }, delegated.local, token) {
+            Ok(invoker) => OgdAgentInvoker::Delegated(Box::new(invoker)),
             Err(error) => {
                 write_stream_response(writer, &StreamResponse::error(Some(id), WireError::new(error.code(), error.to_string())))?;
                 return Ok(());
@@ -244,23 +250,7 @@ pub(super) fn handle_agent_operation(writer: &mut TcpStream, settings: &Connecti
         #[cfg(not(feature = "fabric"))]
         return Err(routing_error(id, "Gateway-delegated agent.run requires the fabric feature").into());
     } else {
-        let principal = match authentication.principal() {
-            Principal::Anonymous => "anonymous".to_owned(),
-            Principal::Identity { identity_id, device_id } => {
-                format!("{identity_id}/{device_id}")
-            }
-        };
-        let owner = format!(
-            "agent:{principal}|{}|{}",
-            execution_context.place_id,
-            execution_context.app_instance_id.as_deref().unwrap_or(""),
-        );
-        OgdAgentInvoker::Local(LocalAgentInvoker {
-            settings,
-            engine,
-            context: &execution_context,
-            owner,
-        })
+        OgdAgentInvoker::Local(LocalAgentInvoker { settings, engine, context: &execution_context, owner: agent_owner(&authentication.principal, &execution_context) })
     };
 
     write_stream_response(writer, &StreamResponse::partial(id, serde_json::json!({
@@ -269,14 +259,14 @@ pub(super) fn handle_agent_operation(writer: &mut TcpStream, settings: &Connecti
         "stateless":true,
     })))?;
     let mut stream_error = None;
+    // The model of a Place is kept per reader: what place.schema shows depends on who asks.
+    let reader = delegation.map_or_else(|| format!("{:?}", authentication.principal), |delegated| format!("{:?}|{:?}", delegated.principal, delegated.place_role));
     match input {
         AgentWork::Run(input) => {
-            let result = service.run(&input, &mut invoker, |event| stream_partial(writer, id, event, &mut stream_error));
+            let result = service.run_in(&input, Some(&reader), &mut invoker, |event| stream_partial(writer, id, event, &mut stream_error));
             finish_stream(writer, id, stream_error, result, |error| error.code().to_owned(), |statistics| serde_json::to_value(statistics).expect("agent statistics serialize"))
         }
         AgentWork::App(input) => {
-            // The model of a Place is kept per reader: what place.schema shows depends on who asks.
-            let reader = delegation.map_or_else(|| format!("{:?}", authentication.principal()), |delegated| format!("{:?}|{:?}", delegated.principal, delegated.place_role));
             let result = crate::service::generate::run(&input, &reader, &mut invoker, |event| stream_partial(writer, id, event, &mut stream_error));
             finish_stream(writer, id, stream_error, result, |error| error.code().to_owned(), |result| result)
         }
@@ -287,7 +277,8 @@ pub(super) fn handle_agent_operation(writer: &mut TcpStream, settings: &Connecti
 enum AgentWork { Run(crate::operation::AgentRunInput), App(crate::operation::AgentAppInput) }
 
 #[cfg(feature = "database")]
-pub(super) fn handle_database_operation(writer: &mut TcpStream, settings: &ConnectionSettings, engine: &Engine, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
+pub(super) fn handle_database_operation(writer: &mut Writer, settings: &ConnectionSettings, engine: &Engine, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
+    let cx = Cx { engine, id: operation.id() };
     match operation {
         RoutedOperation::QueryStages(Routed { id, .. }) => {
             use crate::query::{Arguments, Effect, Flow, STAGE_CATALOG};
@@ -313,24 +304,41 @@ pub(super) fn handle_database_operation(writer: &mut TcpStream, settings: &Conne
                 });
                 if !delegated {
                     resolve_query_execution_context(
-                        engine,
-                        id,
-                        authentication.principal(),
+                        cx,
+                        &authentication.principal,
                         RequestedExecutionContext {
                             place_id: place_id.to_owned(),
                             app_instance_id: app_instance_id.clone(),
                             as_profile: None,
+                            as_of: None,
                         },
                     )?;
                 }
             } else {
-                ensure_operation_resource_authorized(settings, engine, authentication.principal(), id, OperationKind::CollectionsList, "*")?;
+                ensure_operation_resource_authorized(settings, cx, &authentication.principal, OperationKind::CollectionsList, "*")?;
             }
 
             let collections = list_storage_collections(
                 engine, stats, place_id.as_deref(), app_instance_id.as_deref(),
             ).map_err(failed(id, "collections.failed"))?;
             reply(writer, id, serde_json::json!({"collections": collections}))?;
+        }
+        RoutedOperation::CollectionsDescribe(Routed { id, input: CollectionsDescribeInput { collection, place_id, app_instance_id } }) => {
+            let requested = place_id.map(|place_id| RequestedExecutionContext { place_id, app_instance_id, ..RequestedExecutionContext::default() });
+            let context = super::query_ops::execution_context(cx, &authentication.principal, delegation, requested)?;
+            if context.is_none() {
+                ensure_operation_resource_authorized(settings, cx, &authentication.principal, OperationKind::CollectionsDescribe, "*")?;
+            }
+            let scope = context.as_ref().map(ExecutionContext::scope);
+            let (profile, stale) = crate::describe::describe(engine, scope.as_ref(), &collection).map_err(failed(id, "collections.describe_failed"))?;
+            let profile = crate::describe::to_json(&profile, stale);
+            reply(writer, id, match &context { Some(context) => super::place_ops::with_declared_fields(cx, &context.principal, &context.place_id, &collection, profile), None => profile })?;
+        }
+        RoutedOperation::PlaceLinks(Routed { id, input: PlaceLinksInput { place_id, app_instance_id, collections: only, from, to } }) => {
+            let requested = RequestedExecutionContext { place_id: place_id.clone(), app_instance_id: app_instance_id.clone(), ..RequestedExecutionContext::default() };
+            let context = super::query_ops::execution_context(cx, &authentication.principal, delegation, Some(requested))?;
+            let input = PlaceLinksInput { place_id, app_instance_id, collections: only, from, to };
+            reply(writer, id, super::place_ops::place_links_for(cx, context.as_ref(), &input)?)?;
         }
         RoutedOperation::StorageStats(Routed { id, .. }) => {
             let data = if let Some(storage) = settings.glacier_storage.as_ref() {
@@ -359,22 +367,51 @@ pub(super) fn handle_database_operation(writer: &mut TcpStream, settings: &Conne
             };
             reply(writer, id, data)?;
         }
-        // Maintenance of the store, run nightly like a backup: pending rows go to segments, then the history
-        // gives back the versions no Place reads any more (`historyDays` of its pool, wip/HISTORIQUE_RETENTION.md).
+        // Maintenance of the store, run nightly like a backup: pending rows go to segments, segments an older ogd
+        // wrote are written again in the current format, then the history gives back the versions no Place reads
+        // any more (`historyDays` or `historyVersions` of its pool, wip/HISTORIQUE_RETENTION.md, wip/RETENTION_AUDIT.md), and the
+        // files the versions and trashed entries their pool keeps no more.
         RoutedOperation::StorageCompact(Routed { id, .. }) => {
             let Some(storage) = settings.glacier_storage.as_ref() else { reject!(id, "storage.compact_unsupported", "storage.compact needs the glacier storage") };
             storage.checkpoint().map_err(failed(id, "storage.compact_failed"))?;
+            let upgraded = storage.upgrade().map_err(failed(id, "storage.compact_failed"))?;
             let history = if storage.keeps_history() {
                 #[cfg(feature = "auth")]
-                let floors = super::policy_ops::history_floors(engine, id)?;
+                let floors = super::policy_ops::history_floors(cx)?;
                 #[cfg(not(feature = "auth"))]
-                let floors = std::collections::HashMap::<String, i64>::new();
-                let purged = storage.purge_history(&|place| place.and_then(|place| floors.get(place).copied())).map_err(failed(id, "storage.compact_failed"))?;
-                serde_json::json!({"places": floors.len(), "versions": purged.versions, "files": purged.files, "bytes": purged.bytes})
+                let floors = std::collections::HashMap::<String, crate::storage::history::Retention>::new();
+                // The states the snapshots of each Place keep.
+                let mut snapshots = std::collections::HashMap::<String, Vec<u64>>::new();
+                for snapshot in cx.documents("on _snapshots | select placeId, generation")? {
+                    if let (Some(place), Some(generation)) = (snapshot.str_field("placeId"), snapshot.u64_field("generation")) { snapshots.entry(place.to_owned()).or_default().push(generation); }
+                }
+                // The past of the system collections (the audit of the administration) is kept as long as `_activity`.
+                let system = crate::storage::history::Retention::Since(crate::helpers::now_millis().saturating_sub(i64::try_from(super::activity::keep_days()).unwrap_or(i64::MAX / 86_400_000).saturating_mul(86_400_000)));
+                let purged = storage.purge_history(&|place| place.and_then(|place| if place.starts_with('_') { Some(system) } else { floors.get(place).copied() }), &|place| snapshots.get(place).cloned().unwrap_or_default()).map_err(failed(id, "storage.compact_failed"))?;
+                #[cfg(feature = "auth")]
+                super::policy_ops::record_history_floors(cx, &purged.floors)?;
+                // The head of the chain after the purge: og-compact logs the reply, a copy outside the store.
+                let chain = storage.history_head().map_err(failed(id, "storage.compact_failed"))?.map(|head| serde_json::json!({"generation": head.generation, "head": head.head}));
+                serde_json::json!({"places": floors.len(), "versions": purged.versions, "files": purged.files, "bytes": purged.bytes, "chain": chain})
             } else {
                 JsonValue::Null
             };
-            reply(writer, id, serde_json::json!({"backend": "glacier", "history": history, "store": storage.stats().unwrap_or_default()}))?;
+            // The files each pool keeps: replaced versions and the trash (`fileVersionDays` or `fileVersions`, `trashDays`).
+            #[cfg(all(feature = "files", feature = "auth"))]
+            let files = super::file_ops::purge_files(cx, settings, &super::policy_ops::file_retentions(cx)?)?;
+            #[cfg(not(all(feature = "files", feature = "auth")))]
+            let files = JsonValue::Null;
+            super::activity::note_fields(|| serde_json::json!({"upgraded": upgraded, "versions": history["versions"], "freedBytes": history["bytes"], "fileVersions": files["versions"], "trashed": files["trashed"], "fileBytes": files["bytes"]}));
+            reply(writer, id, serde_json::json!({"backend": "glacier", "upgraded": upgraded, "history": history, "files": files, "store": storage.stats().unwrap_or_default()}))?;
+        }
+        // The history read again against its chain (`hist/CHAIN`, wip/RETENTION_AUDIT.md R7): what was rewritten
+        // behind the store's back.
+        RoutedOperation::HistoryVerify(Routed { id, .. }) => {
+            let Some(storage) = settings.glacier_storage.as_ref() else { reject!(id, "history.verify_unsupported", "history.verify needs the glacier storage") };
+            let check = storage.verify_history().map_err(failed(id, "history.verify_failed"))?;
+            let whole = check.broken.is_none() && check.altered.is_empty() && check.unchained.is_empty();
+            super::activity::note_fields(|| serde_json::json!({"whole": whole, "commits": check.commits, "altered": check.altered.len(), "unchained": check.unchained.len()}));
+            reply(writer, id, serde_json::json!({"whole": whole, "from": check.from, "generation": check.generation, "head": check.head, "commits": check.commits, "verified": check.verified, "altered": check.altered, "unchained": check.unchained, "broken": check.broken, "before": check.before}))?;
         }
         RoutedOperation::BackupCreate(Routed { id, input: BackupCreateInput { name, parent, history } }) => {
             let path = backup_path(settings, id, &name)?;
@@ -385,6 +422,7 @@ pub(super) fn handle_database_operation(writer: &mut TcpStream, settings: &Conne
                 None if history => backup::create_with_history(engine.storage(), &path, metadata),
                 None => backup::create(engine.storage(), &path, metadata),
             }.map_err(failed(id, "backup.create_failed"))?;
+            super::activity::note_fields(|| serde_json::json!({"backupKind": if parent.is_some() { "diff" } else { "full" }, "collections": summary.collections, "documents": summary.documents}));
             reply(writer, id, serde_json::json!({"name": name, "kind": if parent.is_some() { "diff" } else { "full" }, "parent": parent, "history": history, "collections": summary.collections, "documents": summary.documents, "removed": summary.removed, "events": summary.events}))?;
         }
         RoutedOperation::BackupInspect(Routed { id, input: BackupNameInput { name } }) => {
@@ -407,6 +445,7 @@ pub(super) fn handle_database_operation(writer: &mut TcpStream, settings: &Conne
         RoutedOperation::BackupRestore(Routed { id, input: BackupRestoreInput { name, replace } }) => {
             let path = backup_path(settings, id, &name)?;
             let summary = backup::restore(engine.storage(), &path, replace).map_err(failed(id, "backup.restore_failed"))?;
+            super::activity::note_fields(|| serde_json::json!({"collections": summary.collections, "documents": summary.documents}));
             let payload = serde_json::json!({"name": name, "replace": replace, "collections": summary.collections, "documents": summary.documents});
             publish_durable_event(engine, Audience::Global, "backup.restored", payload);
             reply(writer, id, serde_json::json!({"restored": true, "name": name, "collections": summary.collections, "documents": summary.documents, "removed": summary.removed}))?;
@@ -424,7 +463,7 @@ fn backup_path(settings: &ConnectionSettings, id: RequestId, name: &str) -> Resu
 
 /// `mail.send` needs write access to the Place through a member identity, never through its public policy.
 #[cfg(feature = "mailsend")]
-pub(super) fn handle_mail_operation(writer: &mut TcpStream, settings: &ConnectionSettings, engine: Option<&Engine>, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
+pub(super) fn handle_mail_operation(writer: &mut Writer, settings: &ConnectionSettings, engine: Option<&Engine>, authentication: &ConnectionAuth, delegation: Option<&GatewayDelegation>, operation: RoutedOperation) -> Handled {
     let service = settings.mail_service.as_ref()
         .expect("mail operation routed without an enabled mail provider");
     let RoutedOperation::MailSend(Routed { id, input }) = operation else { return diverged(operation.id()) };
@@ -441,7 +480,7 @@ pub(super) fn handle_mail_operation(writer: &mut TcpStream, settings: &Connectio
             let Some(engine) = engine else {
                 reject!(id, "mail.context_unavailable", "standalone mail.send requires a local database engine to validate its Place");
             };
-            let context = resolve_query_execution_context(engine, id, authentication.principal(), input.context.clone())?;
+            let context = resolve_query_execution_context(Cx { engine, id }, &authentication.principal, input.context.clone())?;
             writer_of(&context.principal, Some(context.access))
         }
     };

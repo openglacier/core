@@ -70,7 +70,7 @@ fn value_bytes(value: &Value) -> usize {
         Value::String(text) => text.len(),
         Value::Array(items) => items.iter().map(|item| 32 + value_bytes(item)).sum(),
         Value::Object(document) => document_bytes(document),
-        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Date(_) | Value::Timestamp(_) => 0,
     }
 }
 
@@ -165,14 +165,6 @@ impl Results {
         }
     }
 
-    #[must_use]
-    pub fn stats(&self) -> ResultStats {
-        let state = lock_unpoisoned(&self.state);
-        let kept = state.slots.values().filter_map(|slot| match slot { Slot::Kept(kept) => Some(kept.rows.bytes), Slot::Running(_) => None });
-        let (kept, bytes) = kept.fold((0, 0), |(count, bytes), size| (count + 1, bytes + size));
-        ResultStats { kept, bytes, ..state.stats }
-    }
-
     /// Keeps `rows` under `key`, making room: idle rows first, then the least recently used.
     fn keep(&self, state: &mut State, key: String, rows: Arc<Rows>) {
         let now = Instant::now();
@@ -222,6 +214,7 @@ impl Drop for Lead<'_> {
 
 #[cfg(test)]
 mod tests {
+    impl super::Results { pub(crate) fn stats(&self) -> ResultStats { let state = lock_unpoisoned(&self.state); let kept = state.slots.values().filter_map(|slot| match slot { Slot::Kept(kept) => Some(kept.rows.bytes), Slot::Running(_) => None }); let (kept, bytes) = kept.fold((0, 0), |(count, bytes), size| (count + 1, bytes + size)); ResultStats { kept, bytes, ..state.stats } } }
     use super::*;
     use std::thread;
 

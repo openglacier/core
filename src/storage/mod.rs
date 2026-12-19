@@ -39,6 +39,20 @@ pub enum ProjectedValueRef<'a> {
 }
 
 impl<'a> ProjectedValueRef<'a> {
+    /// A value borrowed or held, as [`Self::borrowed`] borrows it: an owned string is kept whole.
+    #[must_use]
+    pub fn from_cow(value: std::borrow::Cow<'a, Value>) -> Self {
+        match value {
+            std::borrow::Cow::Borrowed(value) => Self::borrowed(value),
+            std::borrow::Cow::Owned(Value::Null) => Self::Null,
+            std::borrow::Cow::Owned(Value::Bool(value)) => Self::Bool(value),
+            std::borrow::Cow::Owned(Value::Number(crate::Number::Signed(value))) => Self::Signed(value),
+            std::borrow::Cow::Owned(Value::Number(crate::Number::Unsigned(value))) => Self::Unsigned(value),
+            std::borrow::Cow::Owned(Value::Number(crate::Number::Float(value))) => Self::Float(value),
+            std::borrow::Cow::Owned(other) => Self::Owned(other),
+        }
+    }
+
     /// Borrows a decoded value: scalars and strings without copying, arrays
     /// and objects as a shared (reference-counted) clone.
     #[must_use]
@@ -109,23 +123,6 @@ impl CollectionId {
     #[inline]
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// Returns whether this collection belongs to the `_og` namespace.
-    #[must_use]
-    pub fn is_system(&self) -> bool {
-        self.as_str() == "_og" || self.as_str().starts_with("_og.")
-    }
-
-    /// Returns the number of qualified name segments.
-    #[must_use]
-    pub fn segment_count(&self) -> usize {
-        self.as_str().split('.').count()
-    }
-
-    /// Iterates over qualified name segments.
-    pub fn segments(&self) -> impl Iterator<Item = &str> {
-        self.as_str().split('.')
     }
 }
 
@@ -284,17 +281,6 @@ pub enum VersionPrecondition {
     Exact(DocumentVersion),
 }
 
-impl VersionPrecondition {
-    /// Returns whether a current version satisfies this precondition.
-    #[must_use]
-    pub const fn matches(self, current: DocumentVersion) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Exact(expected) => expected.0 == current.0,
-        }
-    }
-}
-
 /// Exact per-field facts of one collection at one storage snapshot
 /// ([`StorageRead::field_facts`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -315,12 +301,6 @@ impl FieldFacts {
     #[must_use]
     pub const fn new(documents: u64, fields: std::collections::BTreeMap<String, FieldFact>) -> Self {
         Self { documents, fields }
-    }
-
-    /// Visible documents of the collection.
-    #[must_use]
-    pub const fn documents(&self) -> u64 {
-        self.documents
     }
 
     /// The top-level fields every value of which (null aside) is a number.
@@ -355,9 +335,20 @@ pub struct ProjectedBlock<'b, 'a> {
     pub columns: &'b [BlockColumn<'b, 'a>],
     /// Per column, when its strings come from a dictionary: their codes.
     pub codes: &'b [Option<BlockCodes<'b>>],
+    /// Per column (none past its end), when its strings are spans of a shared text: those spans. Under
+    /// [`ScanOptions::with_shared_strings`] such a column may be empty.
+    pub shared: &'b [Option<SharedStrings<'b>>],
     /// Every row holds a value at every column's path, known before
     /// decoding (`false` claims nothing).
     pub complete: bool,
+}
+
+impl<'b, 'a> ProjectedBlock<'b, 'a> {
+    /// A block of `rows` claiming nothing, its strings not shared.
+    #[must_use]
+    pub const fn new(rows: usize, ids: &'b [(DocumentId, DocumentVersion)], columns: &'b [BlockColumn<'b, 'a>], codes: &'b [Option<BlockCodes<'b>>]) -> Self {
+        Self { rows, ids, columns, codes, shared: &[], complete: false }
+    }
 }
 
 /// Decides from some columns of each block whether a block scan decodes the
@@ -367,6 +358,17 @@ pub struct BlockGate<'g> {
     /// and so are the locators.
     pub fields: Vec<bool>,
     pub admit: &'g mut dyn for<'a> FnMut(&ProjectedBlock<'_, 'a>) -> StorageResult<bool>,
+    /// Per field, whether `admit` alone reads it, and of a block whose strings come from a dictionary, only
+    /// their codes: the storage may then hand `admit` that column empty (its codes given), and the visitor
+    /// that column empty without codes. Empty: none.
+    pub only: Vec<bool>,
+    /// Per field, whether `admit` reads only the codes of a block whose strings come from a dictionary, the
+    /// texts of the codes given ([`BlockCodes::texts`]): the visitor still reads it whole. Empty: none.
+    pub coded: Vec<bool>,
+    /// Refuses a whole row group from the facts of each field, before it is
+    /// read (`true`: none of its rows may be admitted); asked when the scan
+    /// reaches the group, so what `admit` saw before may decide it.
+    pub groups: Option<&'g dyn Fn(&[Option<GroupFacts<'_>>]) -> bool>,
 }
 
 impl std::fmt::Debug for BlockGate<'_> {
@@ -395,6 +397,10 @@ pub enum BlockColumn<'b, 'a> {
     Unsigned(&'b [u64]),
     Floats(&'b [f64]),
     Strings(&'b [&'a str]),
+    /// Days since 1970-01-01.
+    Dates(&'b [i64]),
+    /// Epoch milliseconds.
+    Timestamps(&'b [i64]),
 }
 
 impl<'a> BlockColumn<'_, 'a> {
@@ -402,7 +408,7 @@ impl<'a> BlockColumn<'_, 'a> {
     pub const fn len(&self) -> usize {
         match self {
             Self::Values(values) => values.len(),
-            Self::Signed(values) => values.len(),
+            Self::Signed(values) | Self::Dates(values) | Self::Timestamps(values) => values.len(),
             Self::Unsigned(values) => values.len(),
             Self::Floats(values) => values.len(),
             Self::Strings(values) => values.len(),
@@ -422,6 +428,8 @@ impl<'a> BlockColumn<'_, 'a> {
             Self::Unsigned(values) => Some(ProjectedValueRef::Unsigned(values[row])),
             Self::Floats(values) => Some(ProjectedValueRef::Float(values[row])),
             Self::Strings(values) => Some(ProjectedValueRef::String(values[row])),
+            Self::Dates(values) => Some(ProjectedValueRef::Owned(Value::Date(values[row]))),
+            Self::Timestamps(values) => Some(ProjectedValueRef::Owned(Value::Timestamp(values[row]))),
         }
     }
 }
@@ -434,10 +442,61 @@ impl<'a> BlockColumn<'_, 'a> {
 pub struct BlockCodes<'b> {
     pub dictionary: u64,
     pub codes: &'b [u32],
+    /// The code of the empty string under `dictionary`, [`BlockCodes::NONE`] when it holds none.
+    pub empty: u32,
+    /// The text of each code, when the column is handed by its codes alone (its strings not resolved).
+    pub texts: Option<DictionaryTexts<'b>>,
 }
 
 impl BlockCodes<'_> {
     pub const NONE: u32 = u32::MAX;
+}
+
+/// Byte range of a string in a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSpan {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl TextSpan {
+    #[must_use]
+    pub const fn range(self) -> std::ops::Range<usize> { self.start as usize..self.end as usize }
+}
+
+/// The strings of a block's column as spans of the text they were read from, shared: a batch points into it
+/// instead of copying them ([`ProjectedBlock::shared`]). Each span was checked against the text.
+#[derive(Clone, Copy, Debug)]
+pub struct SharedStrings<'b> {
+    pub text: &'b Arc<String>,
+    /// Per row, or per dictionary code when `codes` (per row) are given.
+    pub spans: &'b [TextSpan],
+    pub codes: Option<&'b [u32]>,
+}
+
+impl SharedStrings<'_> {
+    /// The span of the string of `row` (`None`: out of range).
+    #[must_use]
+    pub fn span(&self, row: usize) -> Option<TextSpan> {
+        let at = match self.codes { Some(codes) => *codes.get(row)? as usize, None => row };
+        self.spans.get(at).copied()
+    }
+}
+
+/// The entries of a dictionary: entry `code` is `text[spans[code]]`, each span checked against the text when
+/// the dictionary was read.
+#[derive(Clone, Copy, Debug)]
+pub struct DictionaryTexts<'b> {
+    pub text: &'b str,
+    pub spans: &'b [TextSpan],
+}
+
+impl<'b> DictionaryTexts<'b> {
+    /// The text of `code` (`None`: no such entry).
+    #[must_use]
+    pub fn get(&self, code: u32) -> Option<&'b str> {
+        self.spans.get(code as usize).and_then(|span| self.text.get(span.range()))
+    }
 }
 
 /// What one row group of a stored collection holds for one top-level field
@@ -447,17 +506,23 @@ impl BlockCodes<'_> {
 pub struct GroupFacts<'a> {
     /// Some row lacks the field.
     pub missing: bool,
+    /// No row of the group is deleted: `bounds` are those of the visible
+    /// values (otherwise they may be wider).
+    pub exact: bool,
     /// Kinds of the values present.
     pub kinds: Vec<crate::model::PhysicalKind>,
     pub bounds: &'a FieldBounds,
-    /// The strings of the group, when the storage can list them (a dictionary).
-    pub strings: Option<&'a dyn GroupStrings>,
+    /// The strings and integers of the group, when the storage can list them (a dictionary).
+    pub values: Option<&'a dyn GroupValues>,
 }
 
-/// Every string a field takes in a row group, deleted rows included: never fewer than its visible ones.
-pub trait GroupStrings: std::fmt::Debug {
+/// Every string, or integer, a field takes in a row group, deleted rows included: never fewer than its visible ones.
+pub trait GroupValues: std::fmt::Debug {
     /// Whether some string of the group passes `test`; `None` when they cannot be listed.
-    fn any(&self, test: &mut dyn FnMut(&str) -> bool) -> Option<bool>;
+    fn any_string(&self, test: &mut dyn FnMut(&str) -> bool) -> Option<bool>;
+    /// Whether some number of the group, every one a signed integer, lies within `low..=high`; `None` when they
+    /// cannot be listed.
+    fn any_signed(&self, low: i64, high: i64) -> Option<bool>;
 }
 
 /// Bounds of the values one top-level field takes, per kind: every visible
@@ -471,48 +536,66 @@ pub struct FieldBounds {
     /// Smallest and largest string; also `None` when strings exist but
     /// their bounds are unknown.
     pub string: Option<(Arc<str>, Arc<str>)>,
+    /// Smallest and largest date, in days.
+    pub date: Option<(i64, i64)>,
+    /// Smallest and largest timestamp, in milliseconds.
+    pub timestamp: Option<(i64, i64)>,
+}
+
+/// Widens `bounds` to hold `value`.
+fn widen<T: PartialOrd + Copy>(bounds: &mut Option<(T, T)>, value: T) {
+    *bounds = Some(match *bounds {
+        None => (value, value),
+        Some((low, high)) => (if value < low { value } else { low }, if value > high { value } else { high }),
+    });
+}
+
+/// [`widen`] for strings, compared in place: `bound` makes a bound of `value` only when one moves.
+fn widen_text(bounds: &mut Option<(Arc<str>, Arc<str>)>, value: &str, bound: impl Fn() -> Arc<str>) {
+    match bounds {
+        None => { let bound = bound(); *bounds = Some((bound.clone(), bound)) }
+        Some((low, _)) if value < &**low => *low = bound(),
+        Some((_, high)) if value > &**high => *high = bound(),
+        Some(_) => {}
+    }
 }
 
 impl FieldBounds {
     /// Widens the bounds to hold `value`.
     pub fn add(&mut self, value: &Value) {
-        fn widen<T: PartialOrd + Copy>(bounds: &mut Option<(T, T)>, value: T) {
-            *bounds = Some(match *bounds {
-                None => (value, value),
-                Some((low, high)) => (if value < low { value } else { low }, if value > high { value } else { high }),
-            });
-        }
         match value {
-            Value::Number(crate::Number::Signed(value)) => widen(&mut self.signed, *value),
-            Value::Number(crate::Number::Unsigned(value)) => widen(&mut self.unsigned, *value),
-            Value::Number(crate::Number::Float(value)) => widen(&mut self.float, *value),
-            Value::String(value) => {
-                self.string = Some(match self.string.take() {
-                    None => (value.clone(), value.clone()),
-                    Some((low, high)) => (if value < &low { value.clone() } else { low }, if value > &high { value.clone() } else { high }),
-                });
-            }
-            _ => {}
+            Value::String(text) => widen_text(&mut self.string, text, || text.clone()),
+            value => self.add_cell(LoadCell::from(Some(value))),
+        }
+    }
+
+    /// [`Self::add`] for a borrowed cell: a string bound is copied only when it moves.
+    pub fn add_cell(&mut self, cell: LoadCell<'_>) {
+        match cell {
+            LoadCell::Signed(value) => widen(&mut self.signed, value),
+            LoadCell::Unsigned(value) => widen(&mut self.unsigned, value),
+            LoadCell::Float(value) => widen(&mut self.float, value),
+            LoadCell::Str(value) => widen_text(&mut self.string, value, || Arc::from(value)),
+            LoadCell::Date(value) => widen(&mut self.date, value),
+            LoadCell::Timestamp(value) => widen(&mut self.timestamp, value),
+            LoadCell::Missing | LoadCell::Null | LoadCell::Bool(_) | LoadCell::Nested(_) => {}
         }
     }
 
     /// Widens the bounds to hold `other`'s.
     pub fn merge(&mut self, other: &Self) {
-        for (low, high) in [other.signed].into_iter().flatten() {
-            self.add(&Value::signed(low));
-            self.add(&Value::signed(high));
+        fn join<T: PartialOrd + Copy>(bounds: &mut Option<(T, T)>, other: Option<(T, T)>) {
+            for value in other.into_iter().flat_map(|(low, high)| [low, high]) {
+                widen(bounds, value);
+            }
         }
-        for (low, high) in [other.unsigned].into_iter().flatten() {
-            self.add(&Value::unsigned(low));
-            self.add(&Value::unsigned(high));
-        }
-        for (low, high) in [other.float].into_iter().flatten() {
-            self.add(&Value::Number(crate::Number::Float(low)));
-            self.add(&Value::Number(crate::Number::Float(high)));
-        }
-        if let Some((low, high)) = &other.string {
-            self.add(&Value::String(low.clone()));
-            self.add(&Value::String(high.clone()));
+        join(&mut self.signed, other.signed);
+        join(&mut self.unsigned, other.unsigned);
+        join(&mut self.float, other.float);
+        join(&mut self.date, other.date);
+        join(&mut self.timestamp, other.timestamp);
+        for bound in other.string.iter().flat_map(|(low, high)| [low, high]) {
+            widen_text(&mut self.string, bound, || bound.clone());
         }
     }
 }
@@ -525,6 +608,8 @@ pub struct ScanOptions {
     reusable_projection: bool,
     without_locators: bool,
     number_codes: u64,
+    part: Option<u32>,
+    shared_strings: bool,
 }
 
 impl ScanOptions {
@@ -538,6 +623,8 @@ impl ScanOptions {
             reusable_projection: false,
             without_locators: false,
             number_codes: 0,
+            part: None,
+            shared_strings: false,
         }
     }
 
@@ -577,14 +664,6 @@ impl ScanOptions {
         self
     }
 
-    /// Returns whether the caller proved the projected source representation
-    /// reusable. This is a semantic hint, never a requirement to cache.
-    #[must_use]
-    #[inline]
-    pub const fn reusable_projection(self) -> bool {
-        self.reusable_projection
-    }
-
     /// Tells a block scan the caller never reads identifiers or versions:
     /// [`ProjectedBlock::ids`] may then be empty.
     #[must_use]
@@ -615,6 +694,36 @@ impl ScanOptions {
     #[inline]
     pub const fn number_codes(self) -> u64 {
         self.number_codes
+    }
+
+    /// A projected block scan whose visitor reads a column of strings through their spans alone, when they have
+    /// some ([`ProjectedBlock::shared`]): the storage may hand that column empty.
+    #[must_use]
+    #[inline]
+    pub const fn with_shared_strings(mut self) -> Self {
+        self.shared_strings = true;
+        self
+    }
+
+    #[must_use]
+    #[inline]
+    pub const fn shared_strings(self) -> bool {
+        self.shared_strings
+    }
+
+    /// Limits a projected block scan to part `part` of its collection, out of
+    /// [`StorageRead::scan_parts`]: the scan's workers each read the parts they claim.
+    #[must_use]
+    pub const fn with_part(mut self, part: u32) -> Self {
+        self.part = Some(part);
+        self
+    }
+
+    /// The one part a projected block scan reads (`None`: all of them).
+    #[must_use]
+    #[inline]
+    pub const fn part(self) -> Option<u32> {
+        self.part
     }
 }
 
@@ -649,12 +758,6 @@ impl InsertResult {
         Self { stored }
     }
 
-    /// Returns the committed document.
-    #[must_use]
-    pub const fn stored(&self) -> &StoredDocument {
-        &self.stored
-    }
-
     /// Consumes the result.
     #[must_use]
     pub fn into_stored(self) -> StoredDocument {
@@ -665,7 +768,6 @@ impl InsertResult {
 /// Result of a replace operation.
 #[derive(Clone, Debug)]
 pub struct ReplaceResult {
-    previous_version: DocumentVersion,
     stored: StoredDocument,
 }
 
@@ -673,23 +775,8 @@ impl ReplaceResult {
     /// Creates a replace result.
     #[must_use]
     #[inline]
-    pub const fn new(previous_version: DocumentVersion, stored: StoredDocument) -> Self {
-        Self {
-            previous_version,
-            stored,
-        }
-    }
-
-    /// Returns the version replaced by the operation.
-    #[must_use]
-    pub const fn previous_version(&self) -> DocumentVersion {
-        self.previous_version
-    }
-
-    /// Returns the new committed document.
-    #[must_use]
-    pub const fn stored(&self) -> &StoredDocument {
-        &self.stored
+    pub const fn new(stored: StoredDocument) -> Self {
+        Self { stored }
     }
 
     /// Consumes the result.
@@ -716,39 +803,44 @@ impl DeleteResult {
             deleted_version,
         }
     }
-
-    /// Returns the deleted identifier.
-    #[must_use]
-    pub const fn id(&self) -> &DocumentId {
-        &self.id
-    }
-
-    /// Returns the deleted committed version.
-    #[must_use]
-    pub const fn deleted_version(&self) -> DocumentVersion {
-        self.deleted_version
-    }
 }
 
 /// Degree to which a storage read capability is available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StorageSupport {
-    Unsupported,
     Supported,
     Native,
-}
-
-impl StorageSupport {
-    #[must_use]
-    pub const fn available(self) -> bool {
-        !matches!(self, Self::Unsupported)
-    }
 }
 
 /// Optional physical read paths understood by the query/storage boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StorageReadCapability {
     ProjectedValuesGatedUnordered,
+}
+
+/// The read a relaying read sends the reads of a collection to ([`StorageRead::route`]).
+pub enum Routed<'r> {
+    Borrowed(&'r dyn StorageRead),
+    Owned(Box<dyn StorageRead + 'r>),
+    Shared(Arc<dyn StorageRead + Send + Sync>),
+}
+
+impl fmt::Debug for Routed<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_str("Routed") }
+}
+
+impl<'r> std::ops::Deref for Routed<'r> {
+    type Target = dyn StorageRead + 'r;
+    fn deref(&self) -> &Self::Target {
+        match self { Self::Borrowed(read) => *read, Self::Owned(read) => read.as_ref(), Self::Shared(read) => read.as_ref() }
+    }
+}
+
+/// `$read`'s call `$call` relayed to the read [`StorageRead::route`] gives for `$collection`, if any.
+macro_rules! routed {
+    ($read:ident, $collection:ident, $($call:tt)*) => {
+        if let Some(read) = $read.route($collection)? { return read.$($call)*; }
+    };
 }
 
 /// Read-only storage interface.
@@ -765,32 +857,42 @@ pub trait StorageRead {
         StorageSupport::Supported
     }
 
+    /// The read holding `collection` when this one relays it to another (`None`: it reads it itself): every
+    /// method on a collection goes there by default, but those this read overrides.
+    fn route(&self, _collection: &CollectionId) -> StorageResult<Option<Routed<'_>>> {
+        Ok(None)
+    }
+
     /// Every top-level field present in at least one document of the
     /// collection visible to this view, in name order; `None` when the view
     /// cannot tell exactly. May list fields no visible document holds, never
     /// omit one that some visible document holds.
-    fn top_level_fields(&self, _collection: &CollectionId) -> StorageResult<Option<Vec<String>>> {
+    fn top_level_fields(&self, collection: &CollectionId) -> StorageResult<Option<Vec<String>>> {
+        routed!(self, collection, top_level_fields(collection));
         Ok(None)
     }
 
     /// Exact facts about the top-level fields of the collection visible to
     /// this view: how many documents hold each field and which physical
     /// kinds its values take; `None` when the view cannot tell exactly.
-    fn field_facts(&self, _collection: &CollectionId) -> StorageResult<Option<FieldFacts>> {
+    fn field_facts(&self, collection: &CollectionId) -> StorageResult<Option<FieldFacts>> {
+        routed!(self, collection, field_facts(collection));
         Ok(None)
     }
 
     /// A generation no later than the last commit that changed `collection`
     /// and that changes whenever it does (`None`: the view cannot tell): what
     /// was computed from the collection holds while it stays the same.
-    fn changed(&self, _collection: &CollectionId) -> StorageResult<Option<u64>> {
+    fn changed(&self, collection: &CollectionId) -> StorageResult<Option<u64>> {
+        routed!(self, collection, changed(collection));
         Ok(None)
     }
 
     /// Value bounds of the top-level fields of the collection visible to this
     /// view (see [`FieldBounds`]); `None` when the view cannot tell. A field
     /// absent from the map has unknown bounds.
-    fn field_bounds(&self, _collection: &CollectionId) -> StorageResult<Option<std::collections::BTreeMap<String, FieldBounds>>> {
+    fn field_bounds(&self, collection: &CollectionId) -> StorageResult<Option<std::collections::BTreeMap<String, FieldBounds>>> {
+        routed!(self, collection, field_bounds(collection));
         Ok(None)
     }
 
@@ -802,6 +904,7 @@ pub trait StorageRead {
         collection: &CollectionId,
         visitor: &mut dyn FnMut(DocumentId, DocumentVersion) -> StorageResult<bool>,
     ) -> StorageResult<()> {
+        routed!(self, collection, visit_row_ids(collection, visitor));
         self.scan_projected_row_refs_unordered_each(collection, ScanOptions::default(), &[], &mut |id, version, _| {
             visitor(id, version)
         })
@@ -821,6 +924,7 @@ pub trait StorageRead {
     /// visit by returning `false`. Ascending identifiers let a native store
     /// read them like a sparse scan.
     fn get_each(&self, collection: &CollectionId, ids: &[DocumentId], visitor: &mut dyn FnMut(usize, Option<StoredDocument>) -> StorageResult<bool>) -> StorageResult<()> {
+        routed!(self, collection, get_each(collection, ids, visitor));
         for (index, id) in ids.iter().enumerate() {
             if !visitor(index, self.get(collection, id)?)? {
                 break;
@@ -829,14 +933,15 @@ pub trait StorageRead {
         Ok(())
     }
 
-    /// Scans a collection using deterministic identifier ordering.
+    /// Scans a collection using deterministic identifier ordering, by default through [`Self::scan_each`] (a store
+    /// implements one of the two).
     ///
     /// Missing collections return an empty vector.
-    fn scan(
-        &self,
-        collection: &CollectionId,
-        options: ScanOptions,
-    ) -> StorageResult<Vec<StoredDocument>>;
+    fn scan(&self, collection: &CollectionId, options: ScanOptions) -> StorageResult<Vec<StoredDocument>> {
+        let mut documents = Vec::new();
+        self.scan_each(collection, options, &mut |stored| { documents.push(stored); Ok(true) })?;
+        Ok(documents)
+    }
 
     /// Visits documents without materializing the complete collection.
     ///
@@ -848,6 +953,7 @@ pub trait StorageRead {
         options: ScanOptions,
         visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>,
     ) -> StorageResult<()> {
+        routed!(self, collection, scan_each(collection, options, visitor));
         for document in self.scan(collection, options)? {
             if !visitor(document)? {
                 break;
@@ -878,6 +984,7 @@ pub trait StorageRead {
             &[Option<ProjectedValueRef<'a>>],
         ) -> StorageResult<bool>,
     ) -> StorageResult<()> {
+        routed!(self, collection, scan_projected_row_refs_unordered_each(collection, options, fields, visitor));
         self.scan_each(collection, options, &mut |stored| {
             let values = fields
                 .iter()
@@ -893,12 +1000,32 @@ pub trait StorageRead {
         false
     }
 
+    /// Whether [`Self::scan_projected_blocks_each`] gives the rows of
+    /// `collection` in identifier order, as an ordered scan does: a `limit`
+    /// then keeps the same rows on blocks.
+    fn projected_blocks_in_order(&self, collection: &CollectionId) -> bool {
+        self.route(collection).ok().flatten().is_some_and(|read| read.projected_blocks_in_order(collection))
+    }
+
+    /// This same snapshot, for the workers of a scan on other threads; `None` when the backend reads on its
+    /// caller's thread only. Its [`Self::scan_projected_blocks_each`] honours [`ScanOptions::with_part`].
+    fn shared(&self) -> Option<Box<dyn StorageRead + Send + Sync + '_>> {
+        None
+    }
+
+    /// Parts a projected block scan of `collection` divides into ([`ScanOptions::with_part`]), each read whole
+    /// by one worker: together they read every row once.
+    fn scan_parts(&self, collection: &CollectionId) -> usize {
+        self.route(collection).ok().flatten().map_or(1, |read| read.scan_parts(collection))
+    }
+
     /// Draws `count` distinct visible documents uniformly at random (from
     /// `seed`), in no particular order, reading only those: the number of
     /// visible documents and the drawn locators. `None` when the backend
     /// cannot draw by position, or `count` is not below the visible count;
     /// callers then read every locator.
-    fn sample_row_ids(&self, _collection: &CollectionId, _count: usize, _seed: u64) -> StorageResult<Option<(u64, Vec<(DocumentId, DocumentVersion)>)>> {
+    fn sample_row_ids(&self, collection: &CollectionId, count: usize, seed: u64) -> StorageResult<Option<(u64, Vec<(DocumentId, DocumentVersion)>)>> {
+        routed!(self, collection, sample_row_ids(collection, count, seed));
         Ok(None)
     }
 
@@ -916,14 +1043,15 @@ pub trait StorageRead {
         collection: &CollectionId,
         options: ScanOptions,
         fields: &[FieldPath],
-        _skip: &dyn Fn(&[Option<GroupFacts<'_>>]) -> bool,
+        skip: &dyn Fn(&[Option<GroupFacts<'_>>]) -> bool,
         mut gate: Option<BlockGate<'_>>,
         visitor: &mut dyn for<'a> FnMut(&ProjectedBlock<'_, 'a>) -> StorageResult<bool>,
     ) -> StorageResult<()> {
+        routed!(self, collection, scan_projected_blocks_each(collection, options, fields, skip, gate, visitor));
         self.scan_projected_row_refs_unordered_each(collection, options, fields, &mut |id, version, row| {
             let columns = row.iter().map(std::slice::from_ref).map(BlockColumn::Values).collect::<Vec<_>>();
             let codes = vec![None; columns.len()];
-            visit_gated(&mut gate, &ProjectedBlock { rows: 1, ids: &[(id, version)], columns: &columns, codes: &codes, complete: false }, visitor)
+            visit_gated(&mut gate, &ProjectedBlock::new(1, &[(id, version)], &columns, &codes), visitor)
         })
     }
 
@@ -946,21 +1074,9 @@ pub trait StorageRead {
             &[Option<Value>],
         ) -> StorageResult<bool>,
     ) -> StorageResult<()> {
-        let _ = gate_field_count;
-        let mut projected = Vec::with_capacity(fields.len());
-        self.scan_each(collection, options, &mut |stored| {
-            projected.clear();
-            projected.extend(
-                fields
-                    .iter()
-                    .map(|path| value_at_field_path(stored.document(), path).cloned()),
-            );
-            if gate(&projected)? {
-                visitor(*stored.id(), stored.version(), &projected)
-            } else {
-                Ok(true)
-            }
-        })
+        routed!(self, collection, scan_projected_row_values_gated_unordered_each(collection, options, fields, gate_field_count, gate, visitor));
+        let projected = std::cell::RefCell::new(Vec::with_capacity(fields.len()));
+        self.scan_projected_gated_each(collection, options, fields, &mut |values| { let mut kept = projected.borrow_mut(); kept.clear(); kept.extend_from_slice(values); drop(kept); gate(values) }, &mut |stored| visitor(*stored.id(), stored.version(), &projected.borrow()))
     }
 
     /// Visits full documents after evaluating a gate from projected scalar values.
@@ -976,6 +1092,7 @@ pub trait StorageRead {
         gate: &mut dyn FnMut(&[Option<Value>]) -> StorageResult<bool>,
         visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>,
     ) -> StorageResult<()> {
+        routed!(self, collection, scan_projected_gated_each(collection, options, fields, gate, visitor));
         let mut projected = Vec::with_capacity(fields.len());
         self.scan_each(collection, options, &mut |stored| {
             projected.clear();
@@ -997,6 +1114,7 @@ pub trait StorageRead {
     /// Backends with collection metadata should override this method so a
     /// simple unfiltered `count` can execute without scanning document values.
     fn count(&self, collection: &CollectionId) -> StorageResult<u64> {
+        routed!(self, collection, count(collection));
         let documents = self.scan(collection, ScanOptions::default())?;
         u64::try_from(documents.len())
             .map_err(|_| StorageError::backend("collection count overflow"))
@@ -1014,7 +1132,7 @@ fn project_document(document: &Document, fields: &[FieldPath]) -> Document {
 
     for path in fields {
         if let Some(value) = path.resolve_value(document) {
-            insert_projected_path(&mut projected, path.as_segments(), value.clone());
+            insert_projected_path(&mut projected, &path.segments, value.clone());
         }
     }
 
@@ -1157,11 +1275,6 @@ pub trait StorageTransaction: StorageRead {
 
     /// Commits all transaction changes atomically.
     fn commit(self: Box<Self>) -> StorageResult<CommitResult>;
-
-    /// Explicitly rolls the transaction back.
-    ///
-    /// Implementations must also roll back when the transaction is dropped.
-    fn rollback(self: Box<Self>) -> StorageResult<()>;
 }
 
 /// Root storage engine interface.
@@ -1172,6 +1285,10 @@ pub trait StorageTransaction: StorageRead {
 pub type KeyUsage = std::collections::BTreeMap<String, u64>;
 
 pub trait StorageEngine: Send + Sync {
+    /// Whether a read finds a document by identifier cheaply, so a sort may keep its keys alone and read the rows
+    /// it keeps again ([`StorageRead::get`]); not a `history`, whose rows are found by reading their generation.
+    fn gets_cheaply(&self) -> bool { true }
+
     /// Bytes held by the live documents of every collection, shared per value of the top-level
     /// string field `key` (documents without it under ""), for usage accounting. The default
     /// sizes each document as JSON; a column store shares each row group's bytes by its rows.
@@ -1194,6 +1311,8 @@ pub trait StorageEngine: Send + Sync {
 
     /// Opens a consistent read snapshot.
     fn read(&self) -> StorageResult<Box<dyn StorageRead + '_>>;
+    /// Keeps what the store caches within `governor`'s budgets.
+    fn govern(&self, _governor: &crate::memory::MemoryGovernor) {}
 
     /// Opens a read view of a past state (`as of`) or of the stored versions
     /// of a collection (`history`); see [`history`]. `cache` is shared by
@@ -1242,6 +1361,212 @@ pub trait StorageEngine: Send + Sync {
         self.apply_batch_atomic(collection, mutations)
             .map(|(_, commit)| commit)
     }
+
+    /// A load into `collection` written straight to the backend's column
+    /// storage as it comes ([`load`]); `None` when the backend has none.
+    fn column_load(&self, _collection: &CollectionId) -> StorageResult<Option<Box<dyn StorageLoad>>> {
+        Ok(None)
+    }
+}
+
+/// New documents given column by column, as `collection.load` receives
+/// them: each column holds `rows` cells (`None`: the row lacks the field).
+/// The rows get fresh identifiers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColumnBatch {
+    pub rows: usize,
+    pub columns: Vec<(crate::model::FieldName, LoadCells)>,
+}
+
+/// The cells of one loaded column: values, or the cells of one type side by
+/// side (`None`: null), as `collection.load` decodes a column of one type.
+/// Two columns are equal when their cells are, whatever their forms.
+#[derive(Clone, Debug)]
+pub enum LoadCells {
+    Values(Vec<Option<Value>>),
+    Signed(Vec<Option<i64>>),
+    Float(Vec<Option<f64>>),
+    Bool(Vec<Option<bool>>),
+    Date(Vec<Option<i64>>),
+    Timestamp(Vec<Option<i64>>),
+    /// Texts end to end in `text`, each cell its byte range there.
+    Text { text: String, cells: Vec<Option<(u32, u32)>> },
+}
+
+impl PartialEq for LoadCells {
+    fn eq(&self, other: &Self) -> bool { self.len() == other.len() && (0..self.len()).all(|row| self.cell(row) == other.cell(row)) }
+}
+
+impl Default for LoadCells {
+    fn default() -> Self { Self::Values(Vec::new()) }
+}
+
+impl LoadCells {
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Values(cells) => cells.len(),
+            Self::Signed(cells) | Self::Date(cells) | Self::Timestamp(cells) => cells.len(),
+            Self::Float(cells) => cells.len(),
+            Self::Bool(cells) => cells.len(),
+            Self::Text { cells, .. } => cells.len(),
+        }
+    }
+
+    /// The cell of `row` (past the end: missing).
+    #[must_use]
+    pub fn cell(&self, row: usize) -> LoadCell<'_> {
+        fn typed<T: Copy>(cell: Option<&Option<T>>, of: fn(T) -> LoadCell<'static>) -> LoadCell<'static> { cell.map_or(LoadCell::Missing, |cell| cell.map_or(LoadCell::Null, of)) }
+        match self {
+            Self::Values(cells) => cells.get(row).map_or(LoadCell::Missing, |cell| LoadCell::from(cell.as_ref())),
+            Self::Signed(cells) => typed(cells.get(row), LoadCell::Signed),
+            Self::Date(cells) => typed(cells.get(row), LoadCell::Date),
+            Self::Timestamp(cells) => typed(cells.get(row), LoadCell::Timestamp),
+            Self::Float(cells) => typed(cells.get(row), LoadCell::Float),
+            Self::Bool(cells) => typed(cells.get(row), LoadCell::Bool),
+            Self::Text { text, cells } => cells.get(row).map_or(LoadCell::Missing, |cell| cell.map_or(LoadCell::Null, |(start, end)| LoadCell::Str(text.get(start as usize..end as usize).unwrap_or_default()))),
+        }
+    }
+
+    /// Appends the cells of `rows` (past the end: missing).
+    pub fn extend_cells<'a>(&'a self, rows: std::ops::Range<usize>, out: &mut Vec<LoadCell<'a>>) {
+        fn typed<'a, T: Copy>(cells: &[Option<T>], rows: std::ops::Range<usize>, of: fn(T) -> LoadCell<'a>, out: &mut Vec<LoadCell<'a>>) {
+            let len = rows.len();
+            let start = out.len();
+            out.extend(cells.get(rows).unwrap_or_default().iter().map(|cell| cell.map_or(LoadCell::Null, of)));
+            out.resize(start + len, LoadCell::Missing);
+        }
+        match self {
+            Self::Signed(cells) => typed(cells, rows, LoadCell::Signed, out),
+            Self::Date(cells) => typed(cells, rows, LoadCell::Date, out),
+            Self::Timestamp(cells) => typed(cells, rows, LoadCell::Timestamp, out),
+            Self::Float(cells) => typed(cells, rows, LoadCell::Float, out),
+            Self::Bool(cells) => typed(cells, rows, LoadCell::Bool, out),
+            Self::Values(_) | Self::Text { .. } => out.extend(rows.map(|row| self.cell(row))),
+        }
+    }
+
+    /// The cells as values (`None`: missing).
+    #[must_use]
+    pub fn into_values(self) -> Vec<Option<Value>> {
+        match self {
+            Self::Values(cells) => cells,
+            typed => (0..typed.len()).map(|row| typed.cell(row).to_value()).collect(),
+        }
+    }
+
+    /// The bytes the cells hold, as a load reserves them: 32 a cell and the bytes of its text.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Values(cells) => cells.iter().map(|cell| 32 + cell.as_ref().and_then(Value::as_str).map_or(0, str::len)).sum(),
+            Self::Text { text, cells } => 32 * cells.len() + text.len(),
+            typed => 32 * typed.len(),
+        }
+    }
+}
+
+/// One cell of a loaded column or of a document field, borrowed: a scalar as
+/// itself, an array or an object as its value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoadCell<'a> {
+    Missing,
+    Null,
+    Bool(bool),
+    Signed(i64),
+    Unsigned(u64),
+    Float(f64),
+    Str(&'a str),
+    Nested(&'a Value),
+    Date(i64),
+    Timestamp(i64),
+}
+
+impl<'a> From<Option<&'a Value>> for LoadCell<'a> {
+    fn from(value: Option<&'a Value>) -> Self {
+        match value {
+            None => Self::Missing,
+            Some(Value::Null) => Self::Null,
+            Some(Value::Bool(value)) => Self::Bool(*value),
+            Some(Value::Number(crate::Number::Signed(value))) => Self::Signed(*value),
+            Some(Value::Number(crate::Number::Unsigned(value))) => Self::Unsigned(*value),
+            Some(Value::Number(crate::Number::Float(value))) => Self::Float(*value),
+            Some(Value::String(text)) => Self::Str(text),
+            Some(value @ (Value::Array(_) | Value::Object(_))) => Self::Nested(value),
+            Some(Value::Date(days)) => Self::Date(*days),
+            Some(Value::Timestamp(millis)) => Self::Timestamp(*millis),
+        }
+    }
+}
+
+impl LoadCell<'_> {
+    /// The cell as a value (`None`: missing).
+    #[must_use]
+    pub fn to_value(self) -> Option<Value> {
+        Some(match self {
+            Self::Missing => return None,
+            Self::Null => Value::Null,
+            Self::Bool(value) => Value::Bool(value),
+            Self::Signed(value) => Value::signed(value),
+            Self::Unsigned(value) => Value::unsigned(value),
+            Self::Float(value) => Value::Number(crate::Number::Float(value)),
+            Self::Str(text) => Value::string(text),
+            Self::Nested(value) => value.clone(),
+            Self::Date(days) => Value::Date(days),
+            Self::Timestamp(millis) => Value::Timestamp(millis),
+        })
+    }
+}
+
+impl ColumnBatch {
+    /// Refuses a column of another length than `rows`, or a field named twice.
+    pub fn check(&self) -> StorageResult<()> {
+        let mut names: Vec<&str> = self.columns.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        if self.columns.iter().any(|(_, cells)| cells.len() != self.rows) || names.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(StorageError::backend("a loaded batch holds a column of another length than its rows, or a field twice"));
+        }
+        Ok(())
+    }
+
+    /// The documents of the rows, in order.
+    pub fn into_documents(self) -> impl Iterator<Item = Document> {
+        let mut columns: Vec<_> = self.columns.into_iter().map(|(name, cells)| (name, cells.into_values().into_iter())).collect();
+        (0..self.rows).map(move |_| {
+            let mut document = Document::new();
+            for (name, cells) in &mut columns {
+                if let Some(value) = cells.next().flatten() { document.insert(name.clone(), value); }
+            }
+            document
+        })
+    }
+}
+
+/// A load in progress ([`load`]): batches pushed, then committed together by
+/// `finish`. Dropped unfinished, it leaves nothing behind.
+pub trait StorageLoad: Send {
+    /// Adds rows; a batch whose columns do not all hold `rows` cells is refused.
+    fn push(&mut self, batch: ColumnBatch) -> StorageResult<()>;
+    /// Commits every row pushed, at once.
+    fn finish(self: Box<Self>) -> StorageResult<CommitResult>;
+}
+
+/// Starts a load into `collection`: the backend's column load, or rows kept
+/// as documents and inserted as one batch by `finish`.
+pub fn load(storage: Arc<dyn StorageEngine>, collection: &CollectionId) -> StorageResult<Box<dyn StorageLoad>> {
+    struct Rows { storage: Arc<dyn StorageEngine>, collection: CollectionId, ids: UuidV7Generator, mutations: Vec<StorageMutation> }
+    impl StorageLoad for Rows {
+        fn push(&mut self, batch: ColumnBatch) -> StorageResult<()> {
+            batch.check()?;
+            self.mutations.extend(self.ids.reserve(batch.rows).zip(batch.into_documents()).map(|(id, document)| StorageMutation::insert(id, Arc::new(document))));
+            Ok(())
+        }
+        fn finish(self: Box<Self>) -> StorageResult<CommitResult> { self.storage.apply_batch_atomic_summary(&self.collection, self.mutations) }
+    }
+    Ok(match storage.column_load(collection)? {
+        Some(load) => load,
+        None => Box::new(Rows { storage, collection: collection.clone(), ids: UuidV7Generator::new(), mutations: Vec::new() }),
+    })
 }
 
 /// Summary returned after a successful transaction commit.
@@ -1280,19 +1605,6 @@ impl CommitResult {
     #[must_use]
     pub const fn deleted(self) -> u64 {
         self.deleted
-    }
-
-    /// Returns the total number of committed mutations.
-    #[must_use]
-    pub const fn total(self) -> u64 {
-        self.inserted + self.replaced + self.deleted
-    }
-
-    /// Returns whether the transaction committed no mutations.
-    #[must_use]
-    #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.total() == 0
     }
 }
 
@@ -1381,6 +1693,12 @@ impl StorageError {
         Self::backend("history: this store does not keep history (`as of` and `history` need OGD_HISTORY=on, or the glacier backend)")
     }
 
+    /// The query reading was cancelled ([`crate::cancel`]).
+    #[must_use]
+    pub const fn cancelled() -> Self {
+        Self::new(StorageErrorKind::Cancelled)
+    }
+
     /// Creates a transaction-closed error.
     #[must_use]
     pub const fn transaction_closed() -> Self {
@@ -1398,110 +1716,51 @@ impl StorageError {
 
 impl fmt::Display for StorageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            StorageErrorKind::InvalidCollectionId { value, reason } => {
-                write!(
-                    formatter,
-                    "invalid collection identifier {value:?}: {reason}"
-                )
-            }
-            StorageErrorKind::InvalidDocumentId { value, reason } => {
-                write!(formatter, "invalid document identifier {value:?}: {reason}")
-            }
-            StorageErrorKind::InvalidCommittedVersion => {
-                formatter.write_str("committed document version must not be zero")
-            }
-            StorageErrorKind::VersionOverflow => formatter.write_str("document version overflow"),
-            StorageErrorKind::DocumentAlreadyExists { collection, id } => {
-                write!(
-                    formatter,
-                    "document {id} already exists in collection {collection}"
-                )
-            }
-            StorageErrorKind::DocumentNotFound { collection, id } => {
-                write!(
-                    formatter,
-                    "document {id} was not found in collection {collection}"
-                )
-            }
-            StorageErrorKind::VersionConflict {
-                collection,
-                id,
-                expected,
-                actual,
-            } => {
-                write!(
-                    formatter,
-                    "version conflict for document {id} in collection {collection}: expected {expected}, actual {actual}"
-                )
-            }
-            StorageErrorKind::TransactionClosed => {
-                formatter.write_str("storage transaction is already closed")
-            }
-            StorageErrorKind::TransactionConflict { message } => {
-                write!(formatter, "storage transaction conflict: {message}")
-            }
-            StorageErrorKind::Backend { message } => {
-                write!(formatter, "storage backend error: {message}")
-            }
-        }
+        self.kind.fmt(formatter)
     }
 }
 
 impl StdError for StorageError {}
 
+crate::helpers::described! {
 /// Detailed storage error category.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StorageErrorKind {
     /// Invalid logical collection identifier.
-    InvalidCollectionId { value: Arc<str>, reason: Arc<str> },
-
+    InvalidCollectionId { value: Arc<str>, reason: Arc<str> } => "invalid collection identifier {value:?}: {reason}",
     /// Invalid immutable document identifier.
-    InvalidDocumentId { value: Arc<str>, reason: Arc<str> },
-
+    InvalidDocumentId { value: Arc<str>, reason: Arc<str> } => "invalid document identifier {value:?}: {reason}",
     /// Version zero was used for a committed snapshot.
-    InvalidCommittedVersion,
-
+    InvalidCommittedVersion => "committed document version must not be zero",
     /// A document version could not be incremented.
-    VersionOverflow,
-
+    VersionOverflow => "document version overflow",
     /// Insert attempted to reuse an existing identifier.
-    DocumentAlreadyExists {
-        collection: CollectionId,
-        id: DocumentId,
-    },
-
+    DocumentAlreadyExists { collection: CollectionId, id: DocumentId } => "document {id} already exists in collection {collection}",
     /// Replace or delete targeted a missing document.
-    DocumentNotFound {
-        collection: CollectionId,
-        id: DocumentId,
-    },
-
+    DocumentNotFound { collection: CollectionId, id: DocumentId } => "document {id} was not found in collection {collection}",
     /// Optimistic version precondition failed.
-    VersionConflict {
-        collection: CollectionId,
-        id: DocumentId,
-        expected: DocumentVersion,
-        actual: DocumentVersion,
-    },
-
+    VersionConflict { collection: CollectionId, id: DocumentId, expected: DocumentVersion, actual: DocumentVersion } => "version conflict for document {id} in collection {collection}: expected {expected}, actual {actual}",
     /// Operation attempted on a completed transaction.
-    TransactionClosed,
-
+    TransactionClosed => "storage transaction is already closed",
     /// Snapshot isolation detected a concurrent write conflict.
-    TransactionConflict { message: Arc<str> },
-
+    TransactionConflict { message: Arc<str> } => "storage transaction conflict: {message}",
     /// Concrete backend failure.
-    Backend { message: Arc<str> },
+    Backend { message: Arc<str> } => "storage backend error: {message}",
+    /// The query reading was cancelled.
+    Cancelled => "query cancelled",
+}
 }
 
 #[cfg(test)]
 mod tests {
+    impl super::CollectionId { pub(crate) fn segment_count(&self) -> usize { self.as_str().split('.').count() } pub(crate) fn segments(&self) -> impl Iterator<Item = &str> { self.as_str().split('.') } }
+    impl super::CommitResult { pub(crate) const fn is_empty(self) -> bool { self.total() == 0 } pub(crate) const fn total(self) -> u64 { self.inserted + self.replaced + self.deleted } }
+    impl super::VersionPrecondition { pub(crate) const fn matches(self, current: DocumentVersion) -> bool { match self { Self::Any => true, Self::Exact(expected) => expected.0 == current.0, } } }
     use super::*;
 
-    #[test] fn parses_collection_identifier() { let id = CollectionId::parse("users").unwrap(); assert_eq!(id.as_str(), "users"); assert_eq!(id.segment_count(), 1); assert!(!id.is_system()); }
-    #[test] fn parses_system_collection_identifier() { let id = CollectionId::parse("_og.events").unwrap(); assert_eq!(id.segments().collect::<Vec<_>>(), vec!["_og", "events"]); assert!(id.is_system()); }
+    #[test] fn parses_collection_identifier() { let id = CollectionId::parse("users").unwrap(); assert_eq!(id.as_str(), "users"); assert_eq!(id.segment_count(), 1); }
+    #[test] fn parses_system_collection_identifier() { let id = CollectionId::parse("_og.events").unwrap(); assert_eq!(id.segments().collect::<Vec<_>>(), vec!["_og", "events"]); }
     #[test] fn rejects_empty_collection_identifier() { let error = CollectionId::parse("").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidCollectionId { .. } )); }
     #[test] fn rejects_empty_collection_segment() { let error = CollectionId::parse("_og..events").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidCollectionId { .. } )); }
     #[test] fn rejects_invalid_collection_start() { let error = CollectionId::parse("2users").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidCollectionId { .. } )); }

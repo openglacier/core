@@ -101,8 +101,13 @@ pub fn decode_operation_request(bytes: &[u8]) -> Result<OperationRequest, Protoc
             maximum: MAX_REQUEST_BYTES,
         });
     }
-    let incoming = rmp_serde::from_slice::<IncomingRequest>(bytes)
-        .map_err(ProtocolError::InvalidMessagePackDecode)?;
+    // Decoded once as an operation, rather than buffered then tried form by
+    // form (`IncomingRequest`, untagged): only a request without `op` is
+    // read again, as the legacy query form.
+    let incoming = match rmp_serde::from_slice::<OperationRequest>(bytes) {
+        Ok(request) => IncomingRequest::Operation(request),
+        Err(error) => IncomingRequest::Query(rmp_serde::from_slice::<QueryRequest>(bytes).map_err(|_| ProtocolError::InvalidMessagePackDecode(error))?),
+    };
     incoming.into_operation()
 }
 

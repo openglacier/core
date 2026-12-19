@@ -11,6 +11,8 @@ blocs: kpi | courbe | barres | tableau | classement | repartition | ecarts | obj
 top: nombre
 tri: <mesure|ecart> asc|desc
 note: 12 mots maximum, dans la langue de la demande, uniquement si tu as dû interpréter (terme ambigu, table choisie)
+cles: 3 à 5 mesures de la même table, celles de la demande d'abord, puis celles qui l'éclairent : les indicateurs clés en tête de l'App
+objet: une phrase de 20 mots maximum, dans la langue de la demande : ce que l'analyse montre et ce qu'elle aide à comprendre ou à décider ; sans chiffre ni date
 
 Valeurs par défaut, à ne pas écrire : periode: dernier, gran: ytd, cmp: n1.
 Règles :
@@ -30,4 +32,4 @@ Taux de marge ou prix moyen sur les ventes (par client, article, famille…) : v
 « les N derniers mois » : periode: Nm ; « les N derniers trimestres » : periode: (3 × N)m, gran: trimestre.
 Évolution, tendance ou historique sans période donnée : periode: 12m, gran: mois. Saisonnalité, analyse saisonnière : periode: 36m, gran: mois.
 « Par activité », « l'activité la plus … » : l'activité est le département (entity), avec une note.
-Tour suivant : periode, gran, cmp, top et tri n'ont qu'une valeur, toujours « =clé: valeur ».
+Tour suivant : periode, gran, cmp, top et tri n'ont qu'une valeur, toujours « =clé: valeur » ; termine par « =objet: », la phrase de l'analyse ainsi modifiée.

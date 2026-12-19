@@ -2,12 +2,12 @@
 //! Execution rows, statistics and errors, and the bounded structures the
 //! executors share (top-N selection, reservoir, spilled rows).
 
-use std::{cmp::Ordering, error::Error as StdError, fmt, sync::Arc};
+use std::{cmp::Ordering, error::Error as StdError, sync::Arc};
 
 use crate::{
     helpers::{enforce_document_scope, unix_time_nanos, PLACE_SCOPE_FIELD},
     memory::{MemoryClass, MemoryGovernor, MemoryReservation, MemoryReservationError},
-    model::{compare_for_sort, CoercionPolicy, Document, Number, Value},
+    model::{compare_for_sort, Document, Number, Value},
     storage::{
         CommitResult, DocumentId, DocumentVersion, ProjectedValueRef, StorageEngine,
         StorageError, StorageMutation, StoredDocument, VersionPrecondition,
@@ -26,10 +26,17 @@ pub struct DocumentScope {
     app_instance_id: Option<Arc<str>>,
     /// Values each field may hold in the rows read, when present, see
     /// [`Self::with_filters`].
-    filters: Arc<[(Arc<str>, Arc<[Value]>)]>,
+    pub(crate) filters: Arc<[(Arc<str>, Arc<[Value]>)]>,
 }
 
 impl DocumentScope {
+    /// The read-only `plan` reading only the rows of this scope (of its
+    /// Place alone, with `place_only`), see [`super::scoped_read_plan`].
+    /// The Place it keeps.
+    #[must_use]
+    pub fn place_id(&self) -> &str {
+        &self.place_id
+    }
     /// Creates a Place + `AppInstance` scope.
     #[must_use]
     pub fn new(place_id: impl Into<Arc<str>>, app_instance_id: impl Into<Arc<str>>) -> Self {
@@ -65,14 +72,6 @@ impl DocumentScope {
         self.app_instance_id.as_deref()
     }
 
-    /// The read-only `plan` reading only the rows of this scope (of its
-    /// Place alone, with `place_only`), see [`super::scoped_read_plan`].
-    /// The Place it keeps.
-    #[must_use]
-    pub fn place_id(&self) -> &str {
-        &self.place_id
-    }
-
     pub(crate) fn read_plan(&self, plan: &PhysicalPlan, place_only: bool) -> Option<PhysicalPlan> {
         super::scope::scoped_plan(plan, &self.place_id, self.app_instance_id.as_deref().filter(|_| !place_only), &self.filters)
     }
@@ -83,10 +82,8 @@ impl DocumentScope {
     /// write cannot reach rows its writer does not read.
     pub(crate) fn enforce(&self, collection: &str, document: &Document) -> Result<Arc<Document>, String> {
         for (field, values, strict) in super::scope::filters_of(&self.filters, collection) {
-            match document.get(field).filter(|value| !value.is_null()) {
-                Some(value) if values.contains(value) => {}
-                None if !strict => {}
-                _ => return Err(format!("this row is outside your access in the Place: {field} must be one of {}", crate::helpers::value_to_json(&Value::array(values.iter().cloned())))),
+            if !Self::admits(document.get(field), values, strict) {
+                return Err(Self::outside(field, values));
             }
         }
         Ok(Arc::new(if let Some(app_instance_id) = self.app_instance_id.as_deref() { enforce_document_scope(document, &self.place_id, app_instance_id) } else {
@@ -96,10 +93,36 @@ impl DocumentScope {
         }))
     }
 
-    /// Its filters, keyed `<field>` or `<collection>:<field>` (strict).
-    #[must_use]
-    pub fn filters(&self) -> &[(Arc<str>, Arc<[Value]>)] {
-        &self.filters
+    /// [`Self::enforce`] for the rows of a loaded batch, column by column.
+    pub(crate) fn enforce_columns(&self, collection: &str, batch: &mut crate::storage::ColumnBatch) -> Result<(), String> {
+        for (field, values, strict) in super::scope::filters_of(&self.filters, collection) {
+            let admitted = match batch.columns.iter().find(|(name, _)| name.as_str() == field) {
+                Some((_, cells)) => (0..cells.len()).all(|row| Self::admits(cells.cell(row).to_value().as_ref(), values, strict)),
+                None => batch.rows == 0 || !strict,
+            };
+            if !admitted {
+                return Err(Self::outside(field, values));
+            }
+        }
+        let rows = batch.rows;
+        let mut scoped = |name: &str, value: &str| {
+            batch.columns.retain(|(field, _)| field.as_str() != name);
+            batch.columns.push((name.into(), crate::storage::LoadCells::Values(vec![Some(Value::string(value)); rows])));
+        };
+        scoped(PLACE_SCOPE_FIELD, &self.place_id);
+        if let Some(app_instance_id) = self.app_instance_id.as_deref() {
+            scoped(crate::helpers::APP_INSTANCE_SCOPE_FIELD, app_instance_id);
+        }
+        Ok(())
+    }
+
+    /// Whether a row holding `value` in a filtered field stays within the filter.
+    fn admits(value: Option<&Value>, values: &[Value], strict: bool) -> bool {
+        value.filter(|value| !value.is_null()).map_or(!strict, |value| values.contains(value))
+    }
+
+    fn outside(field: &str, values: &[Value]) -> String {
+        format!("this row is outside your access in the Place: {field} must be one of {}", crate::helpers::value_to_json(&Value::array(values.iter().cloned())))
     }
 }
 
@@ -119,18 +142,6 @@ impl PreparedInsertDocument {
     #[inline]
     pub const fn new(id: DocumentId, document: Arc<Document>) -> Self {
         Self { id, document }
-    }
-
-    /// Returns the immutable identifier.
-    #[must_use]
-    pub const fn id(&self) -> &DocumentId {
-        &self.id
-    }
-
-    /// Returns the document payload.
-    #[must_use]
-    pub fn document(&self) -> &Document {
-        &self.document
     }
 
     /// Consumes the payload.
@@ -156,18 +167,6 @@ impl SyntheticDocument {
     #[inline]
     pub const fn new(id: DocumentId, document: Arc<Document>) -> Self {
         Self { id, document }
-    }
-
-    /// Returns its deterministic result identifier.
-    #[must_use]
-    pub const fn id(&self) -> &DocumentId {
-        &self.id
-    }
-
-    /// Returns its document.
-    #[must_use]
-    pub fn document(&self) -> &Document {
-        &self.document
     }
 
     /// Consumes the synthetic payload.
@@ -295,22 +294,11 @@ pub trait IncrementalGroupAccumulator: Send {
     /// Consumes one document belonging to this group.
     fn push(&mut self, document: &Document) -> ExecutionResult<()>;
 
-    /// Consumes the physical input values resolved by `group_field_layout`.
-    ///
-    /// The default reports that direct value aggregation is unavailable so
-    /// runtimes opt in explicitly without changing legacy group semantics.
-    fn push_projected_values(&mut self, _values: &[Option<Value>]) -> ExecutionResult<bool> {
-        Ok(false)
-    }
-
-    /// Consumes storage-borrowed scalar values when the runtime can aggregate
-    /// without forcing per-row owned materialization.
-    fn push_projected_value_refs(
-        &mut self,
-        _values: &[Option<crate::storage::ProjectedValueRef<'_>>],
-        _source_slots: &[usize],
-    ) -> ExecutionResult<bool> {
-        Ok(false)
+    /// A new, empty accumulator of the same group, sharing what describes the
+    /// group (`None`: the runtime builds each one): a `group` creates one per
+    /// group without parsing its measures again.
+    fn fresh(&self) -> Option<Box<dyn IncrementalGroupAccumulator>> {
+        None
     }
 
     /// The same group semantics as a [`super::DenseGroups`] holding every
@@ -377,10 +365,10 @@ pub enum CustomOperatorResult {
 pub(crate) fn execute_insert( storage: &dyn StorageEngine, runtime: &QueryRuntime, plan: &PhysicalPlan, document: &InsertDocument, scope: Option<&DocumentScope>, ) -> ExecutionResult<ExecutionOutput> {
     let (id, mut document) = runtime.prepare_insert(document)?.into_parts();
     if let Some(scope) = scope {
-        document = scope.enforce(plan.source().collection().as_str(), document.as_ref()).map_err(ExecutionError::evaluation)?;
+        document = scope.enforce(plan.source.collection.as_str(), document.as_ref()).map_err(ExecutionError::evaluation)?;
     }
     let mut transaction = storage.begin().map_err(ExecutionError::storage)?;
-    let result = transaction.insert(plan.source().collection(), id, document).map_err(ExecutionError::storage)?;
+    let result = transaction.insert(&plan.source.collection, id, document).map_err(ExecutionError::storage)?;
     let mut row = ExecutionRow::from_stored(result.into_stored());
     row.document = Arc::new(row.evaluation_document());
     let commit = transaction.commit().map_err(ExecutionError::storage)?;
@@ -390,12 +378,12 @@ pub(crate) fn execute_insert( storage: &dyn StorageEngine, runtime: &QueryRuntim
 /// Imports the chunks of a streaming `load` in one atomic batch; a `compact`
 /// import returns no row.
 /// Loads the rows of `chunks`; in a scope, each row gets its scope fields and none may replace a stored document.
-pub(crate) fn execute_streaming_load( storage: &dyn StorageEngine, runtime: &QueryRuntime, plan: &PhysicalPlan, (mode, chunks): (PhysicalLoadMode, &[Arc<str>]), memory_governor: &MemoryGovernor, compact: bool, scope: Option<&DocumentScope>, ) -> ExecutionResult<ExecutionOutput> {
+pub(crate) fn execute_streaming_load( storage: &dyn StorageEngine, runtime: &QueryRuntime, plan: &PhysicalPlan, (mode, chunks, dates): (PhysicalLoadMode, &[Arc<str>], &[Arc<str>]), memory_governor: &MemoryGovernor, compact: bool, scope: Option<&DocumentScope>, ) -> ExecutionResult<ExecutionOutput> {
     let chunk_bytes = chunks.iter().map(|chunk| chunk.len()).sum::<usize>();
     let _reservation = reserve_import_memory(memory_governor, chunk_bytes.saturating_mul(if compact { 2 } else { 3 }))?;
     let read = storage.read().map_err(ExecutionError::storage)?;
-    let collection = plan.source().collection();
-    let mutations = runtime.prepare_streaming_load(collection, read.as_ref(), mode, chunks)?.into_iter().map(|mutation| match (mutation, scope) {
+    let collection = &plan.source.collection;
+    let mutations = runtime.prepare_streaming_load(collection, read.as_ref(), mode, chunks, dates)?.into_iter().map(|mutation| match (mutation, scope) {
         (StreamingLoadMutation::Insert { id, document }, None) => Ok(StorageMutation::insert(id, document)),
         (StreamingLoadMutation::Insert { id, document }, Some(scope)) => Ok(StorageMutation::insert(id, scope.enforce(collection.as_str(), &document).map_err(ExecutionError::evaluation)?)),
         (StreamingLoadMutation::Replace { id, document, precondition }, None) => Ok(StorageMutation::replace(id, document, precondition)),
@@ -446,10 +434,7 @@ impl RowSpool {
     }
 
     #[must_use]
-    pub const fn len(&self) -> usize { self.rows }
-
-    #[must_use]
-    pub const fn is_empty(&self) -> bool { self.rows == 0 }
+    pub(crate) const fn len(&self) -> usize { self.rows }
 
     fn each(&self, visit: &mut dyn FnMut(ExecutionRow) -> ExecutionResult<()>) -> ExecutionResult<()> {
         let io = |error: std::io::Error| ExecutionError::evaluation(format!("rows of the write: {error}"));
@@ -538,18 +523,18 @@ impl ExecutionOutput {
         self.commit.is_some()
     }
 
-    /// Returns whether no row was emitted.
-    #[must_use]
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// Returns the number of emitted rows.
     #[must_use]
     #[inline]
     pub fn len(&self) -> usize {
         self.spool.as_ref().map_or(self.rows.len(), |spool| spool.len())
+    }
+
+    /// Returns whether no row was emitted.
+    #[must_use]
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -572,8 +557,8 @@ pub struct ExecutionRow {
     id: DocumentId,
     version: DocumentVersion,
     document: Arc<Document>,
-    changed: bool,
-    origin: ExecutionRowOrigin,
+    pub(crate) changed: bool,
+    pub(crate) origin: ExecutionRowOrigin,
 }
 
 impl ExecutionRow {
@@ -666,18 +651,6 @@ impl ExecutionRow {
     #[must_use]
     pub fn shared_document(&self) -> Arc<Document> {
         Arc::clone(&self.document)
-    }
-
-    /// Returns whether a row-local mutating operator replaced the document.
-    #[must_use]
-    pub const fn changed(&self) -> bool {
-        self.changed
-    }
-
-    /// Returns the row origin.
-    #[must_use]
-    pub const fn origin(&self) -> ExecutionRowOrigin {
-        self.origin
     }
 
     /// Returns whether this row corresponds to a stored source document.
@@ -777,48 +750,30 @@ ProjectedValueRef::Float(_)) => 0,
     }
 }
 
+crate::helpers::named! {
 /// Physical execution strategy selected at runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExecutionStrategy {
-    CollectionScan,
-    PrimaryKeyLookup,
-    DirectCount,
-    StreamingCount,
-    TopN,
-    InMemorySort,
-    ExternalSort,
-    InMemoryDistinct,
-    ExternalDistinct,
-    InMemoryGroup,
-    ExternalGroup,
-    InMemoryPivot,
+    CollectionScan => "collection_scan",
+    PrimaryKeyLookup => "primary_key_lookup",
+    DirectCount => "direct_count",
+    StreamingCount => "streaming_count",
+    TopN => "top_n",
+    InMemorySort => "in_memory_sort",
+    ExternalSort => "external_sort",
+    InMemoryDistinct => "in_memory_distinct",
+    ExternalDistinct => "external_distinct",
+    InMemoryGroup => "in_memory_group",
+    ExternalGroup => "external_group",
+    InMemoryPivot => "in_memory_pivot",
     /// Rows were read as partial documents holding only the fields the query reads.
-    PartialDocuments,
+    PartialDocuments => "partial_documents",
     /// A lookup matched rows through an equality index built once.
-    HashJoin,
+    HashJoin => "hash_join",
+}
 }
 
 impl ExecutionStrategy {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::CollectionScan => "collection_scan",
-            Self::PrimaryKeyLookup => "primary_key_lookup",
-            Self::DirectCount => "direct_count",
-            Self::StreamingCount => "streaming_count",
-            Self::TopN => "top_n",
-            Self::InMemorySort => "in_memory_sort",
-            Self::ExternalSort => "external_sort",
-            Self::InMemoryDistinct => "in_memory_distinct",
-            Self::ExternalDistinct => "external_distinct",
-            Self::InMemoryGroup => "in_memory_group",
-            Self::ExternalGroup => "external_group",
-            Self::InMemoryPivot => "in_memory_pivot",
-            Self::PartialDocuments => "partial_documents",
-            Self::HashJoin => "hash_join",
-        }
-    }
-
     const fn bit(self) -> u16 {
         match self {
             Self::CollectionScan => 1 << 0,
@@ -967,151 +922,60 @@ impl ExecutionStatistics {
     }
 }
 
+crate::helpers::described! {
 /// Execution error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExecutionError {
-    kind: ExecutionErrorKind,
+#[non_exhaustive]
+pub enum ExecutionError {
+    /// Storage operation failed.
+    Storage(error: StorageError) => "storage execution error: {error}",
+    /// Expression evaluation failed.
+    Evaluation { message: Arc<str> } => "expression evaluation failed: {message}",
+    /// Document mutation failed.
+    Mutation { message: Arc<str> } => "document mutation failed: {message}",
+    /// No runtime implementation exists for an operator.
+    UnsupportedOperator { operator: Arc<str>, reason: Arc<str> } => "physical operator {operator:?} is unsupported: {reason}",
+    /// A statistics counter exceeded `u64`.
+    CounterOverflow => "execution statistics counter overflow",
+    /// A governed execution operator could not obtain its memory budget.
+    MemoryLimitExceeded { operator: Arc<str>, requested_bytes: usize, current_bytes: usize, limit_bytes: Option<usize> } => "query memory limit exceeded for {operator}: requested {requested_bytes} bytes with {current_bytes} bytes already reserved{}" (limit_bytes.map(|limit| format!("; limit is {limit} bytes")).unwrap_or_default()),
+}
 }
 
 impl ExecutionError {
-    /// Creates an execution error.
-    #[must_use]
-    #[inline]
-    pub const fn new(kind: ExecutionErrorKind) -> Self {
-        Self { kind }
-    }
-
-    /// Returns the detailed error category.
-    #[must_use]
-    #[inline]
-    pub const fn kind(&self) -> &ExecutionErrorKind {
-        &self.kind
-    }
-
     /// Wraps a storage error.
     #[must_use]
     pub const fn storage(error: StorageError) -> Self {
-        Self::new(ExecutionErrorKind::Storage(error))
+        Self::Storage(error)
     }
 
     /// Creates an evaluation error.
     #[must_use]
     pub fn evaluation(message: impl Into<Arc<str>>) -> Self {
-        Self::new(ExecutionErrorKind::Evaluation {
-            message: message.into(),
-        })
+        Self::Evaluation { message: message.into() }
     }
 
     /// Creates a mutation error.
     #[must_use]
     pub fn mutation(message: impl Into<Arc<str>>) -> Self {
-        Self::new(ExecutionErrorKind::Mutation {
-            message: message.into(),
-        })
+        Self::Mutation { message: message.into() }
     }
 
     /// Creates an unsupported-operator error.
     #[must_use]
-    pub fn unsupported_operator( operator: impl Into<Arc<str>>, reason: impl Into<Arc<str>>, ) -> Self {
-        Self::new(ExecutionErrorKind::UnsupportedOperator {
-            operator: operator.into(),
-            reason: reason.into(),
-        })
+    pub fn unsupported_operator(operator: impl Into<Arc<str>>, reason: impl Into<Arc<str>>) -> Self {
+        Self::UnsupportedOperator { operator: operator.into(), reason: reason.into() }
     }
 
-    const fn counter_overflow() -> Self {
-        Self::new(ExecutionErrorKind::CounterOverflow)
-    }
-
-    fn memory_limit(operator: &str, error: MemoryReservationError) -> Self {
-        Self::new(ExecutionErrorKind::MemoryLimitExceeded {
-            operator: Arc::from(operator),
-            requested_bytes: error.requested_bytes,
-            current_bytes: error.current_bytes,
-            limit_bytes: error.limit_bytes,
-        })
-    }
-}
-
-impl fmt::Display for ExecutionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            ExecutionErrorKind::Storage(error) => {
-                write!(formatter, "storage execution error: {error}")
-            }
-            ExecutionErrorKind::Evaluation { message } => {
-                write!(formatter, "expression evaluation failed: {message}")
-            }
-            ExecutionErrorKind::Mutation { message } => {
-                write!(formatter, "document mutation failed: {message}")
-            }
-            ExecutionErrorKind::UnsupportedOperator { operator, reason } => {
-                write!(
-                    formatter,
-                    "physical operator {operator:?} is unsupported: {reason}",
-                )
-            }
-            ExecutionErrorKind::CounterOverflow => {
-                formatter.write_str("execution statistics counter overflow")
-            }
-            ExecutionErrorKind::MemoryLimitExceeded {
-                operator,
-                requested_bytes,
-                current_bytes,
-                limit_bytes,
-            } => {
-                write!(
-                    formatter,
-                    "query memory limit exceeded for {operator}: requested {requested_bytes} bytes with {current_bytes} bytes already reserved"
-                )?;
-                if let Some(limit_bytes) = limit_bytes {
-                    write!(formatter, "; limit is {limit_bytes} bytes")?;
-                }
-                Ok(())
-            }
-        }
+    pub(crate) fn memory_limit(operator: &str, error: MemoryReservationError) -> Self {
+        Self::MemoryLimitExceeded { operator: Arc::from(operator), requested_bytes: error.requested_bytes, current_bytes: error.current_bytes, limit_bytes: error.limit_bytes }
     }
 }
 
 impl StdError for ExecutionError {
-    #[inline]
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match &self.kind {
-            ExecutionErrorKind::Storage(error) => Some(error),
-            _ => None,
-        }
+        match self { Self::Storage(error) => Some(error), _ => None }
     }
-}
-
-/// Detailed execution error category.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ExecutionErrorKind {
-    /// Storage operation failed.
-    Storage(StorageError),
-
-    /// Expression evaluation failed.
-    Evaluation { message: Arc<str> },
-
-    /// Document mutation failed.
-    Mutation { message: Arc<str> },
-
-    /// No runtime implementation exists for an operator.
-    UnsupportedOperator {
-        operator: Arc<str>,
-        reason: Arc<str>,
-    },
-
-    /// A statistics counter exceeded `u64`.
-    CounterOverflow,
-
-    /// A governed execution operator could not obtain its memory budget.
-    MemoryLimitExceeded {
-        operator: Arc<str>,
-        requested_bytes: usize,
-        current_bytes: usize,
-        limit_bytes: Option<usize>,
-    },
 }
 
 /// Uniform random sample of at most `capacity` items from a stream of unknown
@@ -1121,7 +985,7 @@ pub enum ExecutionErrorKind {
 #[derive(Debug)]
 pub struct Reservoir<T> {
     capacity: usize,
-    seen: u64,
+    pub(crate) seen: u64,
     state: u64,
     /// `W` of algorithm L.
     weight: f64,
@@ -1176,12 +1040,6 @@ impl<T> Reservoir<T> {
     fn draw_skip(&mut self) -> u64 {
         let skip = (self.uniform().ln() / (1.0 - self.weight).ln()).floor();
         if skip.is_finite() && skip >= 0.0 { skip.min(u64::MAX as f64) as u64 } else { 0 }
-    }
-
-    /// Number of items offered so far.
-    #[must_use]
-    pub const fn seen(&self) -> u64 {
-        self.seen
     }
 
     #[must_use]
@@ -1292,7 +1150,7 @@ impl<T> TopSelection<T> {
 #[derive(Debug)]
 pub struct BoundedTopN {
     selection: TopSelection<(usize, ExecutionRow)>,
-    live_bytes: usize,
+    pub(crate) live_bytes: usize,
 }
 
 impl BoundedTopN {
@@ -1302,11 +1160,6 @@ impl BoundedTopN {
             selection: TopSelection::new(limit),
             live_bytes: 0,
         }
-    }
-
-    #[must_use]
-    pub(crate) const fn live_bytes(&self) -> usize {
-        self.live_bytes
     }
 
     /// Pushes a candidate while deferring size estimation until the candidate is
@@ -1350,6 +1203,8 @@ pub struct ProjectedTopNWinner {
     id: DocumentId,
     version: DocumentVersion,
     values: Vec<Option<Value>>,
+    /// The part of a parallel scan the row comes from (0 otherwise).
+    part: u32,
 }
 
 impl ProjectedTopNWinner {
@@ -1382,7 +1237,7 @@ impl BoundedProjectedTopN {
         Self { selection: TopSelection::new(limit) }
     }
 
-    pub(crate) fn push_refs( &mut self, keys: &[SortKey], slots: &[usize], id: DocumentId, version: DocumentVersion, values: &[Option<ProjectedValueRef<'_>>], ) -> ExecutionResult<()> {
+    pub(crate) fn push_refs( &mut self, keys: &[SortKey], slots: &[usize], (id, version, part): (DocumentId, DocumentVersion, u32), values: &[Option<ProjectedValueRef<'_>>], ) -> ExecutionResult<()> {
         if self.selection.limit > 0 && (slots.len() != keys.len() || slots.iter().any(|slot| *slot >= values.len())) {
             return Err(ExecutionError::evaluation(
                 "projected Top-N slots do not match its sort-key layout",
@@ -1391,7 +1246,7 @@ impl BoundedProjectedTopN {
         self.selection.offer(
             values,
             |values, worst| Ok(compare_projected_refs_to_owned(keys, slots, values, &worst.values)? == Ordering::Less),
-            |values| Ok(ProjectedTopNWinner { id, version, values: materialize_projected_slots(values, slots) }),
+            |values| Ok(ProjectedTopNWinner { id, version, values: materialize_projected_slots(values, slots), part }),
             |left, right| compare_owned_projected_rows(keys, &left.values, &right.values),
         )?;
         Ok(())
@@ -1402,6 +1257,18 @@ impl BoundedProjectedTopN {
     #[must_use]
     pub(crate) fn boundary(&self) -> Option<&[Option<Value>]> {
         self.selection.worst().map(|worst| worst.values.as_slice())
+    }
+
+    /// The selection of the rows the workers of a parallel scan kept, each from the parts it read: offered again
+    /// in the order of their parts, they tie as on one scan.
+    pub(crate) fn merged(keys: &[SortKey], limit: usize, workers: Vec<Self>) -> ExecutionResult<Self> {
+        let mut winners = workers.into_iter().flat_map(|worker| worker.selection.into_arrival_order()).collect::<Vec<_>>();
+        winners.sort_by_key(|winner| winner.part);
+        let mut merged = Self::new(limit);
+        for winner in winners {
+            merged.selection.offer(winner, |winner, worst| Ok(compare_owned_projected_rows(keys, &winner.values, &worst.values)? == Ordering::Less), Ok, |left, right| compare_owned_projected_rows(keys, &left.values, &right.values))?;
+        }
+        Ok(merged)
     }
 
     pub(crate) fn into_sorted_winners( self, keys: &[SortKey], ) -> ExecutionResult<Vec<ProjectedTopNWinner>> {
@@ -1486,7 +1353,7 @@ fn compare_projected_ref_value( left: Option<&ProjectedValueRef<'_>>, right: Opt
             left.partial_cmp(right).ok_or_else(|| {
                 ExecutionError::evaluation(format!(
                     "cannot sort field {}: incompatible values",
-                    key.field()
+                    key.field
                 ))
             })?
         }
@@ -1511,13 +1378,12 @@ pub(crate) fn compare_sort_values( left: Option<&Value>, right: Option<&Value>, 
 }
 
 fn sort_order(left: &Value, right: &Value, key: &SortKey) -> ExecutionResult<Ordering> {
-    compare_for_sort(left, right, CoercionPolicy::Numeric)
-        .map(|comparison| comparison.into_ordering())
-        .map_err(|error| ExecutionError::evaluation(format!("cannot sort field {}: {error}", key.field())))
+    compare_for_sort(left, right)
+        .map_err(|error| ExecutionError::evaluation(format!("cannot sort field {}: {error}", key.field)))
 }
 
 const fn directed(ordering: Ordering, key: &SortKey) -> Ordering {
-    match key.direction() {
+    match key.direction {
         super::SortDirection::Ascending => ordering,
         super::SortDirection::Descending => ordering.reverse(),
     }
@@ -1544,7 +1410,7 @@ fn spill_document_encoded_len(document: &Document) -> usize {
 fn spill_value_encoded_len(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(_) => 1,
-        Value::Number(_) => 1 + 8,
+        Value::Number(_) | Value::Date(_) | Value::Timestamp(_) => 1 + 8,
         Value::String(value) => 1usize.saturating_add(8).saturating_add(value.len()),
         Value::Array(values) => values
             .iter()
@@ -1559,7 +1425,7 @@ fn spill_value_encoded_len(value: &Value) -> usize {
 /// documents, each row's sort values looked up once.
 pub fn stable_sort( _runtime: &QueryRuntime, keys: &[SortKey], rows: &mut [ExecutionRow], ) -> ExecutionResult<()> {
     let mut failure = None;
-    let values = rows.iter().flat_map(|row| keys.iter().map(|key| super::runtime_materializer::path_value(row.document(), key.field()))).collect::<Vec<_>>();
+    let values = rows.iter().flat_map(|row| keys.iter().map(|key| super::runtime_materializer::path_value(row.document(), &key.field))).collect::<Vec<_>>();
     let mut order = (0..rows.len()).collect::<Vec<_>>();
     order.sort_by(|left, right| {
         let (left, right) = (&values[left * keys.len()..][..keys.len()], &values[right * keys.len()..][..keys.len()]);
@@ -1585,8 +1451,8 @@ pub fn encode_execution_row_into( row: &ExecutionRow, output: &mut Vec<u8>, ) ->
     output.clear();
     output.extend_from_slice(row.id().as_bytes());
     output.extend_from_slice(&row.version().get().to_be_bytes());
-    output.push(u8::from(row.changed()));
-    output.push(row.origin() as u8);
+    output.push(u8::from(row.changed));
+    output.push(row.origin as u8);
     super::codec::encode_document(output, row.document());
     Ok(())
 }
@@ -1607,9 +1473,9 @@ pub fn decode_execution_row(bytes: &[u8]) -> ExecutionResult<ExecutionRow> {
     Ok(ExecutionRow::from_spill(id, version, document, changed, origin))
 }
 
-pub(crate) fn streaming_load_specification(plan: &PhysicalPlan) -> Option<(PhysicalLoadMode, &[Arc<str>])> {
+pub(crate) fn streaming_load_specification(plan: &PhysicalPlan) -> Option<(PhysicalLoadMode, &[Arc<str>], &[Arc<str>])> {
     plan.operators().iter().find_map(|operator| match operator {
-        PhysicalOperator::StreamingLoad { mode, chunks } => Some((*mode, chunks.as_ref())),
+        PhysicalOperator::StreamingLoad { mode, chunks, dates } => Some((*mode, chunks.as_ref(), dates.as_ref())),
         _ => None,
     })
 }
@@ -1630,11 +1496,13 @@ pub(crate) fn insert_document(plan: &PhysicalPlan) -> Option<&InsertDocument> {
 }
 
 fn usize_to_u64(value: usize) -> ExecutionResult<u64> {
-    u64::try_from(value).map_err(|_| ExecutionError::counter_overflow())
+    u64::try_from(value).map_err(|_| ExecutionError::CounterOverflow)
 }
 
 #[cfg(test)]
 mod tests {
+    impl super::PreparedInsertDocument { pub(crate) fn document(&self) -> &Document { &self.document } pub(crate) const fn id(&self) -> &DocumentId { &self.id } }
+    impl super::SyntheticDocument { pub(crate) fn document(&self) -> &Document { &self.document } }
     impl super::ExecutionStatistics { pub(crate) const fn mutated(self) -> u64 { self.inserted + self.replaced + self.deleted } }
     use super::*;
     use crate::{query::PhysicalSubPipeline, storage::{ScanOptions, StorageRead, StorageTransaction}};
@@ -1661,6 +1529,8 @@ mod tests {
     #[test] fn union_on_empty_secondary_collection_is_a_noop() { let storage = MemoryStorage::new(); let nested = PhysicalSubPipeline::empty(); let union = PhysicalOperator::union( CollectionId::parse("archived_users").unwrap(), None::<&str>, nested, ) .unwrap(); let plan = PhysicalPlan::new(source(), [union]).unwrap(); let output = crate::engine::Engine::new(Arc::new(storage)).execute_physical(&plan) .unwrap(); assert!(output.is_empty()); assert!(!output.committed()); }
     #[test] fn lookup_on_empty_input_does_not_call_runtime() { let storage = MemoryStorage::new(); let lookup = PhysicalOperator::lookup( CollectionId::parse("workspace").unwrap(), Some("w"), "public", PhysicalSubPipeline::empty(), ) .unwrap(); let plan = PhysicalPlan::new(source(), [lookup]).unwrap(); let output = crate::engine::Engine::new(Arc::new(storage)).execute_physical(&plan) .unwrap(); assert!(output.is_empty()); }
     #[test] fn typed_insert_commits_one_document() { let storage = MemoryStorage::new(); let document = InsertDocument::parse(r#"{name:"Alice"}"#).unwrap(); let plan = PhysicalPlan::new(source(), [PhysicalOperator::insert(document)]).unwrap(); let output = crate::engine::Engine::new(Arc::new(storage)).execute_physical(&plan) .unwrap(); assert!(output.committed()); assert_eq!(output.len(), 1); assert_eq!(output.rows()[0].document().get("name"), Some(&Value::from("Alice"))); }
+    #[test] fn rows_given_as_json_store_the_strict_iso_texts_of_their_date_fields_as_dates() { let engine = crate::engine::Engine::new(Arc::new(MemoryStorage::new())); let scope = DocumentScope::new("p", "i"); engine.insert_rows(Some(&scope), "given", vec![serde_json::json!({"d": "2026-03-09", "e": "2026-03-09"}), serde_json::json!({"d": "2026-03-09T10:00:00"}), serde_json::json!({"d": "31/12/2026"})], &["d".to_owned()]).unwrap(); let rows = engine.execute(&crate::query::PlannerPipeline::from_ast("on given | sort d", &crate::query::parse("on given | sort d").unwrap()).unwrap()).unwrap(); let values = rows.output().rows().iter().map(|row| (row.document().get("d").cloned(), row.document().get("e").cloned())).collect::<Vec<_>>(); assert_eq!(values, [(Some(Value::string("2026-03-09T10:00:00")), None), (Some(Value::string("31/12/2026")), None), (Some(Value::date(20_521)), Some(Value::string("2026-03-09")))]); }
+    #[test] fn rows_given_as_json_are_stored_as_the_text_of_an_insert_stores_them() { let engine = crate::engine::Engine::new(Arc::new(MemoryStorage::new())); let scope = DocumentScope::new("p", "i"); let rows = serde_json::json!([{"t": "a \"q\" | b, é\nc", "f": 0.1, "w": 2.0, "n": -3, "u": u64::MAX, "z": null, "o": {"k": [1, "x"]}, "b": true}, {"t": "values [1]"}]); let read = |collection: &str| { let mut rows = crate::view::execute(&engine, Some(&scope), &format!("on {collection} | drop _id"), true).unwrap(); rows.sort_by_key(ToString::to_string); rows }; crate::view::execute(&engine, Some(&scope), &format!("on told | insert {rows}"), false).unwrap(); engine.insert_rows(Some(&scope), "given", rows.as_array().unwrap().clone(), &[]).unwrap(); assert_eq!(read("given"), read("told")); assert_eq!((read("given").len(), read("given")[0]["_place"].as_str(), read("given")[0]["_app_instance"].as_str()), (2, Some("p"), Some("i"))); assert!(engine.insert_rows(Some(&scope), "_places", vec![serde_json::json!({"a": 1})], &[]).is_err()); let stored = serde_json::json!({"_id": "019fb7ae-9588-7057-830a-01bdb143b7ce", "n": 1}); engine.insert_rows(Some(&scope), "given", vec![stored.clone()], &[]).unwrap(); assert!(engine.insert_rows(Some(&scope), "given", vec![stored], &[]).unwrap_err().to_string().contains("cannot replace a stored document")); let before = read("given").len(); assert!(engine.insert_rows(Some(&scope), "given", vec![serde_json::json!({"n": 1}), serde_json::json!(2)], &[]).is_err()); assert_eq!(read("given").len(), before); }
     #[test] fn scoped_streaming_load_stamps_the_scope_and_never_replaces() { let engine = crate::engine::Engine::new(Arc::new(MemoryStorage::new())); let plan = |n: i64| PhysicalPlan::new(source(), [PhysicalOperator::streaming_load(PhysicalLoadMode::Merge, [format!(r#"[{{"_id":"019fb7ae-9588-7057-830a-01bdb143b7ce","n":{n}}}]"#)]).unwrap()]).unwrap(); let scope = DocumentScope::new("p", "i"); let output = engine.execute_physical_scoped(&plan(1), &scope).unwrap(); assert_eq!(crate::helpers::document_to_json(output.rows()[0].document())["_place"], "p"); assert!(engine.execute_physical_scoped(&plan(2), &scope).unwrap_err().to_string().contains("cannot replace a stored document")); }
     #[test] fn streaming_load_of_empty_chunks_commits_no_mutation() { let storage = MemoryStorage::new(); let operator = PhysicalOperator::streaming_load(PhysicalLoadMode::Merge, ["[]", "[]"]) .unwrap(); let plan = PhysicalPlan::new(source(), [operator]).unwrap(); let output = crate::engine::Engine::new(Arc::new(storage)).execute_physical(&plan) .unwrap(); assert!(output.committed()); assert_eq!(output.statistics().mutated(), 0); assert_eq!(output.statistics().scanned(), 0); }
     #[test] fn pivot_of_empty_collection_is_empty() { use crate::query::plan_values::{PivotAggregate, PivotSpecification, PivotValue}; let specification = PivotSpecification::new( [ExpressionFieldPath::new(["region"]).unwrap()], [ExpressionFieldPath::new(["month"]).unwrap()], [PivotValue::new( ExpressionFieldPath::new(["revenue"]).unwrap(), PivotAggregate::Sum, None::<&str>, ) .unwrap()], ) .unwrap(); let storage = MemoryStorage::new(); let plan = PhysicalPlan::new(source(), [PhysicalOperator::pivot(specification)]).unwrap(); let output = crate::engine::Engine::new(Arc::new(storage)).execute_physical(&plan) .unwrap(); assert!(output.is_empty()); }
@@ -1668,6 +1538,6 @@ mod tests {
     #[test] fn place_document_scope_forces_place_without_overwriting_app_instance() { let scope = DocumentScope::for_place("place-a"); let document = Document::from_fields([ ("_place", Value::from("place-evil")), ("_app_instance", Value::from("app-2")), ("name", Value::from("item")), ]); let scoped = scope.enforce("c", &document).unwrap(); assert_eq!(scoped.get("_place"), Some(&Value::from("place-a"))); assert_eq!(scoped.get("_app_instance"), Some(&Value::from("app-2"))); assert_eq!(scoped.get("name"), Some(&Value::from("item"))); }
     #[test] fn execution_public_types_are_send_and_sync() { fn assert_send_and_sync<T: Send + Sync>() {} assert_send_and_sync::<DocumentScope>(); assert_send_and_sync::<ExecutionOutput>(); assert_send_and_sync::<ExecutionRow>(); assert_send_and_sync::<ExecutionRowOrigin>(); assert_send_and_sync::<ExecutionError>(); assert_send_and_sync::<ExecutionStatistics>(); assert_send_and_sync::<PreparedInsertDocument>(); assert_send_and_sync::<SyntheticDocument>(); assert_send_and_sync::<StreamingLoadMutation>(); }
     #[test] fn top_selection_keeps_the_stable_sorted_prefix() { let mut seed = 0x9e37_79b9_u64; let random: Vec<u32> = (0..500).map(|_| { seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1); (seed >> 40) as u32 % 13 }).collect(); for keys in [random, (0..300).collect(), (0..300).rev().collect()] { for limit in [0_usize, 1, 3, 7, 50, 200, 1000] { let mut selection = TopSelection::new(limit); for (position, key) in keys.iter().enumerate() { selection.offer((*key, position), |row, worst| Ok(row.0 < worst.0), Ok, |left, right| Ok(left.0.cmp(&right.0))).unwrap(); } let mut expected: Vec<(u32, usize)> = keys.iter().copied().zip(0..).collect(); expected.sort_by_key(|row| row.0); expected.truncate(limit); assert_eq!(selection.worst().copied(), (limit > 0 && limit <= keys.len()).then(|| *expected.last().unwrap())); let mut kept = selection.into_arrival_order(); kept.sort_by_key(|row| row.0); assert_eq!(kept, expected, "limit {limit}"); } } }
-    #[test] fn reservoir_samples_every_position_uniformly() { let (capacity, length, rounds) = (4_usize, 40_usize, 20_000_usize); let mut hits = vec![0_u32; length]; for _ in 0..rounds { let mut reservoir = Reservoir::new(capacity); for value in 0..length { reservoir.push(value); } assert_eq!(reservoir.seen(), length as u64); for value in reservoir.into_items() { hits[value] += 1; } } let expected = (rounds * capacity / length) as f64; for (position, hit) in hits.iter().enumerate() { assert!((f64::from(*hit) - expected).abs() < expected * 0.1, "position {position}: {hit} hits, expected ~{expected}"); } }
-    #[test] fn reservoir_keeps_a_bounded_sample_of_distinct_inputs() { let mut reservoir = Reservoir::new(5); for value in 0..1000 { reservoir.push(value); } assert_eq!(reservoir.seen(), 1000); let mut items = reservoir.into_items(); assert_eq!(items.len(), 5); items.sort_unstable(); items.dedup(); assert_eq!(items.len(), 5); let mut small = Reservoir::new(5); small.push(1); assert_eq!(small.into_items(), [1]); assert!(Reservoir::<u8>::new(0).into_items().is_empty()); }
+    #[test] fn reservoir_samples_every_position_uniformly() { let (capacity, length, rounds) = (4_usize, 40_usize, 20_000_usize); let mut hits = vec![0_u32; length]; for _ in 0..rounds { let mut reservoir = Reservoir::new(capacity); for value in 0..length { reservoir.push(value); } assert_eq!(reservoir.seen, length as u64); for value in reservoir.into_items() { hits[value] += 1; } } let expected = (rounds * capacity / length) as f64; for (position, hit) in hits.iter().enumerate() { assert!((f64::from(*hit) - expected).abs() < expected * 0.1, "position {position}: {hit} hits, expected ~{expected}"); } }
+    #[test] fn reservoir_keeps_a_bounded_sample_of_distinct_inputs() { let mut reservoir = Reservoir::new(5); for value in 0..1000 { reservoir.push(value); } assert_eq!(reservoir.seen, 1000); let mut items = reservoir.into_items(); assert_eq!(items.len(), 5); items.sort_unstable(); items.dedup(); assert_eq!(items.len(), 5); let mut small = Reservoir::new(5); small.push(1); assert_eq!(small.into_items(), [1]); assert!(Reservoir::<u8>::new(0).into_items().is_empty()); }
 }

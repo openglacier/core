@@ -3,16 +3,17 @@
 use std::{error, fmt};
 pub type Result<T> = std::result::Result<T, Error>;
 
+crate::helpers::described! {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
-    NonFiniteNumber { value: f64 },
-    EmptyFieldPath,
-    EmptyFieldPathSegment { index: usize },
-    OperationNotFound { operation: String },
-    OperationAlreadyRegistered { operation: String },
-    InvalidOperationPayload { operation: String, reason: String },
-    CapabilityUnavailable { operation: String, required: String },
+    NonFiniteNumber { value: f64 } => "numeric values must be finite; received {value}",
+    EmptyFieldPath => "field path must not be empty",
+    EmptyFieldPathSegment { index: usize } => "field path segment at index {index} must not be empty",
+    OperationNotFound { operation: String } => "operation {operation:?} is not registered",
+    InvalidOperationPayload { operation: String, reason: String } => "invalid payload for operation {operation:?}: {reason}",
+    CapabilityUnavailable { operation: String, required: String } => "operation {operation:?} requires unavailable capability {required}",
+}
 }
 
 impl Error {
@@ -23,157 +24,62 @@ impl Error {
             Self::EmptyFieldPath => "validation.empty_field_path",
             Self::EmptyFieldPathSegment { .. } => "validation.empty_field_path_segment",
             Self::OperationNotFound { .. } => "operation.not_found",
-            Self::OperationAlreadyRegistered { .. } => "operation.already_registered",
             Self::InvalidOperationPayload { .. } => "operation.invalid_payload",
             Self::CapabilityUnavailable { .. } => "capability.unavailable",
         }
     }
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NonFiniteNumber { value } => { write!(formatter, "numeric values must be finite; received {value}") },
-            Self::EmptyFieldPath => formatter.write_str("field path must not be empty"),
-            Self::EmptyFieldPathSegment { index } => { write!( formatter, "field path segment at index {index} must not be empty" ) },
-            Self::OperationNotFound { operation } => { write!(formatter, "operation {operation:?} is not registered") },
-            Self::OperationAlreadyRegistered { operation } => { write!(formatter, "operation {operation:?} is already registered") },
-            Self::InvalidOperationPayload { operation, reason } => { write!( formatter, "invalid payload for operation {operation:?}: {reason}" ) },
-            Self::CapabilityUnavailable { operation, required } => { write!(formatter, "operation {operation:?} requires unavailable capability {required}") }
-        }
-    }
-}
-
 impl error::Error for Error {}
 
-
+crate::helpers::described! {
 /// Failures produced while validating, encoding, or decoding protocol messages.
 #[derive(Debug)]
 pub enum ProtocolError {
-    /// The peer used an unsupported protocol version.
-    UnsupportedVersion {
-        /// Version received from the peer.
-        received: u16,
-
-        /// Version supported by this implementation.
-        supported: u16,
-    },
-
+    /// The peer used an unsupported protocol version (the version received, the one supported here).
+    UnsupportedVersion { received: u16, supported: u16 } => "unsupported protocol version {received}; supported version is {supported}",
     /// The request contained only whitespace.
-    EmptyQuery,
-
+    EmptyQuery => "query must not be empty",
     /// The operation name contained only whitespace.
-    EmptyOperation,
-
-    /// A message exceeded its configured wire limit.
-    MessageTooLarge {
-        /// Kind of message being processed.
-        kind: MessageKind,
-
-        /// Actual encoded size.
-        actual: usize,
-
-        /// Maximum accepted encoded size.
-        maximum: usize,
-    },
-
+    EmptyOperation => "operation must not be empty",
+    /// A message exceeded its configured wire limit: its kind, its encoded size and the maximum accepted.
+    MessageTooLarge { kind: MessageKind, actual: usize, maximum: usize } => "{kind} message is {actual} bytes; maximum is {maximum} bytes",
     /// A server-to-client value could not be projected to the JS-safe wire representation.
-    InvalidWireProjection(serde_json::Error),
-
+    InvalidWireProjection(error: serde_json::Error) => "message cannot be projected to the wire representation: {error}",
     /// A server-to-client integer cannot be represented exactly by JavaScript.
-    UnsafeJavaScriptInteger { value: String },
-
+    UnsafeJavaScriptInteger { value: String } => "integer {value} exceeds JavaScript safe integer range",
     /// A `MessagePack` payload could not be decoded.
-    InvalidMessagePackDecode(rmp_serde::decode::Error),
-
+    InvalidMessagePackDecode(error: rmp_serde::decode::Error) => "message is not valid MessagePack: {error}",
     /// A value could not be encoded as `MessagePack`.
-    InvalidMessagePackEncode(rmp_serde::encode::Error),
-
+    InvalidMessagePackEncode(error: rmp_serde::encode::Error) => "message cannot be encoded as MessagePack: {error}",
     /// A payload length was zero or otherwise invalid.
-    InvalidPayloadLength { length: usize },
-
+    InvalidPayloadLength { length: usize } => "invalid payload length {length}",
     /// A decoded message used the wrong top-level kind.
-    InvalidMessageKind { expected: &'static str, received: String },
+    InvalidMessageKind { expected: &'static str, received: String } => "invalid message kind {received:?}; expected {expected:?}",
 }
-
-impl fmt::Display for ProtocolError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnsupportedVersion {
-                received,
-                supported,
-            } => write!(
-                formatter,
-                "unsupported protocol version {received}; supported version is {supported}"
-            ),
-            Self::EmptyQuery => formatter.write_str("query must not be empty"),
-            Self::EmptyOperation => formatter.write_str("operation must not be empty"),
-            Self::MessageTooLarge {
-                kind,
-                actual,
-                maximum,
-            } => write!(
-                formatter,
-                "{kind} message is {actual} bytes; maximum is {maximum} bytes"
-            ),
-            Self::InvalidWireProjection(error) => {
-                write!(formatter, "message cannot be projected to the wire representation: {error}")
-            }
-            Self::UnsafeJavaScriptInteger { value } => {
-                write!(formatter, "integer {value} exceeds JavaScript safe integer range")
-            }
-            Self::InvalidMessagePackDecode(error) => {
-                write!(formatter, "message is not valid MessagePack: {error}")
-            }
-            Self::InvalidMessagePackEncode(error) => {
-                write!(formatter, "message cannot be encoded as MessagePack: {error}")
-            }
-            Self::InvalidPayloadLength { length } => {
-                write!(formatter, "invalid payload length {length}")
-            }
-            Self::InvalidMessageKind { expected, received } => {
-                write!(formatter, "invalid message kind {received:?}; expected {expected:?}")
-            }
-        }
-    }
 }
 
 impl error::Error for ProtocolError {
-    #[inline]
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::InvalidWireProjection(error) => Some(error),
             Self::InvalidMessagePackDecode(error) => Some(error),
             Self::InvalidMessagePackEncode(error) => Some(error),
-            Self::UnsupportedVersion { .. }
-            | Self::EmptyQuery
-            | Self::EmptyOperation
-            | Self::MessageTooLarge { .. }
-            | Self::InvalidPayloadLength { .. }
-            | Self::InvalidMessageKind { .. }
-            | Self::UnsafeJavaScriptInteger { .. } => None,
+            _ => None,
         }
     }
 }
 
+crate::helpers::named! {
 /// Protocol message category used in diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageKind {
     /// Client-to-server request.
-    Request,
+    Request => "request",
     /// Server-to-client response.
-    Response,
+    Response => "response",
 }
-
-impl fmt::Display for MessageKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Request => formatter.write_str("request"),
-            Self::Response => formatter.write_str("response"),
-        }
-    }
 }
-
 
 /// Error returned when standard RFC 4648 Base64 input is malformed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,29 +87,35 @@ pub struct Base64DecodeError;
 impl fmt::Display for Base64DecodeError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("invalid base64 data") } }
 impl error::Error for Base64DecodeError {}
 
+crate::helpers::described! {
 /// Authentication failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthError { Random(String), NoPendingChallenge, ChallengeMismatch, ChallengeExpired, DeviceMismatch, UnsupportedAlgorithm(String), UnsupportedEncoding(String), InvalidBase64, InvalidPublicKey, InvalidSignature }
-impl fmt::Display for AuthError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self {
-        Self::Random(reason) => write!(f, "cannot generate authentication challenge: {reason}"),
-        Self::NoPendingChallenge => f.write_str("no authentication challenge is pending"),
-        Self::ChallengeMismatch => f.write_str("authentication challenge does not match"),
-        Self::ChallengeExpired => f.write_str("authentication challenge has expired"),
-        Self::DeviceMismatch => f.write_str("device credential does not match the pending challenge"),
-        Self::UnsupportedAlgorithm(value) => write!(f, "unsupported public-key algorithm {value:?}"),
-        Self::UnsupportedEncoding(value) => write!(f, "unsupported public-key encoding {value:?}"),
-        Self::InvalidBase64 => f.write_str("invalid base64 authentication material"),
-        Self::InvalidPublicKey => f.write_str("invalid Ed25519 public key"),
-        Self::InvalidSignature => f.write_str("invalid Ed25519 signature"),
-    } }
+pub enum AuthError {
+    Random(reason: String) => "cannot generate authentication challenge: {reason}",
+    NoPendingChallenge => "no authentication challenge is pending",
+    ChallengeMismatch => "authentication challenge does not match",
+    ChallengeExpired => "authentication challenge has expired",
+    DeviceMismatch => "device credential does not match the pending challenge",
+    UnsupportedAlgorithm(value: String) => "unsupported public-key algorithm {value:?}",
+    UnsupportedEncoding(value: String) => "unsupported public-key encoding {value:?}",
+    InvalidBase64 => "invalid base64 authentication material",
+    InvalidPublicKey => "invalid Ed25519 public key",
+    InvalidSignature => "invalid Ed25519 signature",
+}
 }
 impl error::Error for AuthError {}
 
+crate::helpers::described! {
 /// Backup and restore failure.
 #[derive(Debug)]
-pub enum BackupError { Io(std::io::Error), Storage(crate::storage::StorageError), Encode(rmp_serde::encode::Error), Decode(rmp_serde::decode::Error), Invalid(String) }
-impl fmt::Display for BackupError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self { Self::Io(e) => write!(f, "I/O error: {e}"), Self::Storage(e) => write!(f, "storage error: {e}"), Self::Encode(e) => write!(f, "backup encode error: {e}"), Self::Decode(e) => write!(f, "backup decode error: {e}"), Self::Invalid(e) => write!(f, "invalid backup: {e}"), } } }
+pub enum BackupError {
+    Io(error: std::io::Error) => "I/O error: {error}",
+    Storage(error: crate::storage::StorageError) => "storage error: {error}",
+    Encode(error: rmp_serde::encode::Error) => "backup encode error: {error}",
+    Decode(error: rmp_serde::decode::Error) => "backup decode error: {error}",
+    Invalid(reason: String) => "invalid backup: {reason}",
+}
+}
 impl error::Error for BackupError {}
 impl From<std::io::Error> for BackupError { fn from(value: std::io::Error) -> Self { Self::Io(value) } }
 impl From<crate::storage::StorageError> for BackupError { fn from(value: crate::storage::StorageError) -> Self { Self::Storage(value) } }
@@ -226,7 +138,6 @@ pub struct MemoryReservationError { pub class: crate::memory::MemoryClass, pub r
 impl fmt::Display for MemoryReservationError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.limit_bytes { Some(limit) => write!(f, "memory reservation rejected for {}: requested {} bytes with {} bytes already reserved; limit is {} bytes", self.class, self.requested_bytes, self.current_bytes, limit), None => write!(f, "memory reservation rejected for {}: byte accounting overflow", self.class), } } }
 impl error::Error for MemoryReservationError {}
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,8 +151,6 @@ mod tests {
     #[test] fn empty_field_path_segment_has_a_readable_message() { let error = Error::EmptyFieldPathSegment { index: 2 }; assert_eq!( error.to_string(), "field path segment at index 2 must not be empty" ); }
     #[test] fn operation_not_found_has_expected_code() { let error = Error::OperationNotFound { operation: "test".into(), }; assert_eq!(error.code(), "operation.not_found"); }
     #[test] fn operation_not_found_has_a_readable_message() { let error = Error::OperationNotFound { operation: "test".into(), }; assert_eq!(error.to_string(), r#"operation "test" is not registered"#); }
-    #[test] fn operation_already_registered_has_expected_code() { let error = Error::OperationAlreadyRegistered { operation: "test".into(), }; assert_eq!(error.code(), "operation.already_registered"); }
-    #[test] fn operation_already_registered_has_a_readable_message() { let error = Error::OperationAlreadyRegistered { operation: "test".into(), }; assert_eq!( error.to_string(), r#"operation "test" is already registered"# ); }
     #[test] fn invalid_operation_payload_has_expected_code() { let error = Error::InvalidOperationPayload { operation: "test".into(), reason: "missing field".into(), }; assert_eq!(error.code(), "operation.invalid_payload"); }
     #[test] fn invalid_operation_payload_has_a_readable_message() { let error = Error::InvalidOperationPayload { operation: "test".into(), reason: "missing field".into(), }; assert_eq!( error.to_string(), r#"invalid payload for operation "test": missing field"# ); }
     #[test] fn capability_unavailable_has_expected_code() { let error = Error::CapabilityUnavailable { operation: "file.list".into(), required: "files".into() }; assert_eq!(error.code(), "capability.unavailable"); }

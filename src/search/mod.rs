@@ -36,13 +36,7 @@ pub fn near(a: &str, b: &str) -> bool {
     if a.len() < 5 || b.len() < 5 { return false; }
     let limit = if a.len().min(b.len()) >= 8 { 2 } else { 1 };
     if a.len().abs_diff(b.len()) > limit { return false; }
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut current = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() { current[j + 1] = (previous[j] + usize::from(ca != cb)).min(previous[j + 1] + 1).min(current[j] + 1); }
-        previous = current;
-    }
-    previous[b.len()] <= limit
+    crate::helpers::edits(&a, &b) <= limit
 }
 
 /// Words that never find anything on their own: linking and question words, French and English.

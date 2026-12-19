@@ -9,8 +9,6 @@ use super::{StorageError, StorageResult};
 pub struct DocumentId([u8; 16]);
 
 impl DocumentId {
-    pub const BYTE_LEN: usize = 16;
-
     #[must_use]
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
@@ -83,6 +81,12 @@ impl DocumentId {
             ordinal & 0xffff,
             mix64(namespace ^ ordinal.rotate_left(17)),
         )
+    }
+
+    /// The low 16 bits of the ordinal of an identifier [`Self::synthetic`] built, which it keeps as they are.
+    #[must_use]
+    pub(crate) fn synthetic_low_bits(&self) -> u64 {
+        (u64::from(u16::from_be_bytes([self.0[6], self.0[7]]) & 0x0fff) << 4) | u64::from(self.0[15] & 0x0f)
     }
 
     #[cfg(test)]
@@ -274,13 +278,7 @@ const fn mix64(mut value: u64) -> u64 {
 
 fn random_node() -> u64 {
     let mut bytes = [0u8; 8];
-    if std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| {
-            use std::io::Read;
-            f.read_exact(&mut bytes)
-        })
-        .is_ok()
-    {
+    if getrandom::fill(&mut bytes).is_ok() {
         return u64::from_le_bytes(bytes);
     }
     let pid = u64::from(std::process::id());
@@ -291,4 +289,5 @@ fn random_node() -> u64 {
 mod tests {
     use super::*;
     #[test] fn generated_ids_are_v7_unique_and_ordered() { let g = UuidV7Generator::new(); let ids: Vec<_> = g.reserve(10_000).collect(); assert!(ids.windows(2).all(|w| w[0] < w[1])); assert!(ids .iter() .all(|id| DocumentId::parse(id.to_string()).unwrap() == *id)); }
+    #[test] fn synthetic_ids_keep_the_low_bits_of_their_ordinal() { for ordinal in [1u64, 15, 16, 65_535, 65_536, 65_537, 25_000_017, u64::MAX] { assert_eq!(DocumentId::synthetic(0x6772_6f75_7073, ordinal).synthetic_low_bits(), ordinal & 0xffff); } }
 }

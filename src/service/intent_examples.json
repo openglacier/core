@@ -2,22 +2,22 @@
  {
   "id": "E1",
   "q": "Quel est le résultat net du T2 2026 comparé au budget ?",
-  "a": "but: comparer\nmesures: rt\nperiode: 2026-T2\ngran: trimestre\ncmp: budget\nblocs: kpi, ecarts"
+  "a": "but: comparer\nmesures: rt\nperiode: 2026-T2\ngran: trimestre\ncmp: budget\nblocs: kpi, ecarts\ncles: rt, ca, marge, rex, tr\nobjet: Situer le résultat net du trimestre face au budget et voir d'où vient l'écart."
  },
  {
   "id": "E2",
   "q": "quantity sold by product over the last 12 months",
-  "a": "but: decomposer\nmesures: ventes.quantity\ndims: ventes.article\nperiode: 12m\ngran: mois\nblocs: barres, tableau"
+  "a": "but: decomposer\nmesures: ventes.quantity\ndims: ventes.article\nperiode: 12m\ngran: mois\nblocs: barres, tableau\ncles: ventes.quantity, ventes.revenue, ventes.margin, ventes.tm\nobjet: Show which products drive the volumes sold and how they change month by month."
  },
  {
   "id": "E3",
   "q": "les investissements et les capitaux propres sur 2 ans",
-  "a": "but: tendance\nmesures: capex, cap\nperiode: 24m\ngran: mois\nblocs: kpi, courbe"
+  "a": "but: tendance\nmesures: capex, cap\nperiode: 24m\ngran: mois\nblocs: kpi, courbe\ncles: capex, cap, treso, flux_activite\nobjet: Suivre l'effort d'investissement et la solidité des capitaux propres qui le financent."
  },
  {
   "id": "E4",
   "q": "Who are our 3 biggest client groups by margin?",
-  "a": "but: classer\nmesures: ventes.margin\ndims: ventes.client_group\nblocs: classement\ntop: 3\ntri: ventes.margin desc"
+  "a": "but: classer\nmesures: ventes.margin\ndims: ventes.client_group\nblocs: classement\ntop: 3\ntri: ventes.margin desc\ncles: ventes.margin, ventes.revenue, ventes.tm\nobjet: Rank the client groups that bring in the most margin, to see who matters most."
  },
  {
   "id": "E5",
@@ -27,24 +27,24 @@
  {
   "id": "E6",
   "q": "et la performance ?",
-  "a": "but: synthese\nmesures: ca, marge, rt\nblocs: kpi, courbe\nnote: « performance » est ambigu : activité, marge et résultat affichés."
+  "a": "but: synthese\nmesures: ca, marge, rt\nblocs: kpi, courbe\nnote: « performance » est ambigu : activité, marge et résultat affichés.\ncles: ca, marge, rt, tm, tr\nobjet: Donner une vue d'ensemble de l'activité, de la marge et du résultat."
  },
  {
   "id": "E7",
   "prev_q": "CA par mois en 2025",
-  "prev_a": "but: tendance\nmesures: ca\nperiode: 2025\ngran: mois\nblocs: courbe",
+  "prev_a": "but: tendance\nmesures: ca\nperiode: 2025\ngran: mois\nblocs: courbe\ncles: ca, marge, tm, rt\nobjet: Suivre le chiffre d'affaires mois par mois.",
   "q": "ajoute la marge et enlève la comparaison",
-  "a": "+mesures: marge\n=cmp: aucun"
+  "a": "+mesures: marge\n=cmp: aucun\n=objet: Suivre le chiffre d'affaires et la marge mois par mois."
  },
  {
   "id": "E8",
   "q": "explain the fall in net income last quarter",
-  "a": "but: expliquer\nmesures: rt, ca, cos, opex\nperiode: dernier-T\ngran: trimestre\nblocs: cascade, ecarts"
+  "a": "but: expliquer\nmesures: rt, ca, cos, opex\nperiode: dernier-T\ngran: trimestre\nblocs: cascade, ecarts\ncles: rt, ca, marge, opex, tr\nobjet: Explain what pulled net income down, between sales, costs and overheads."
  },
  {
   "id": "E9",
   "q": "chiffre d'affaires du client Dupont en 2026 et en 2025",
   "values": "ventes.client=DUPONT SA",
-  "a": "but: comparer\nmesures: ventes.revenue\nfiltres: ventes.client=DUPONT SA\nperiode: 2026\ngran: annee\nblocs: kpi, barres"
+  "a": "but: comparer\nmesures: ventes.revenue\nfiltres: ventes.client=DUPONT SA\nperiode: 2026\ngran: annee\nblocs: kpi, barres\ncles: ventes.revenue, ventes.margin, ventes.tm, ventes.quantity\nobjet: Comparer l'activité faite avec ce client d'une année sur l'autre."
  }
 ]

@@ -90,10 +90,6 @@ pub fn commit(_staged: &Path, _destination: &Path) -> Result<(), IdentityFileErr
     Err(IdentityFileError::FeatureDisabled)
 }
 
-pub fn copy_encrypted( _source: &Path, _destination: &Path, _password: &[u8], ) -> Result<(), IdentityFileError> {
-    Err(IdentityFileError::FeatureDisabled)
-}
-
 pub fn encrypt_bytes( _credential: &IdentityCredential, _password: &[u8], ) -> Result<Vec<u8>, IdentityFileError> {
     Err(IdentityFileError::FeatureDisabled)
 }

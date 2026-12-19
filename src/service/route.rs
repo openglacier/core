@@ -6,8 +6,9 @@
 //!   is answered « absent », with what is missing; no model recognised one (wave 1, eight models). The concepts and their
 //!   words live in `concepts.json`; the Place holds a concept when one of its catalog phrases is among the labels and the
 //!   vocabulary of its catalog.
-//! - **Follow-up**: after an App, a request that follows it changes that App, unless it asks for a file. The models read
-//!   « avec des suggestions », « ajoute un top » as a copy or a new App.
+//! - **Follow-up**: after an App, a request that follows it changes that App, unless it asks for a file or for an opinion
+//!   on it (`commenter`, answered in words by the Agent). The models read « avec des suggestions », « ajoute un top » as a
+//!   copy or a new App.
 
 use serde_json::Value as JsonValue;
 
@@ -36,10 +37,11 @@ pub fn absent_concepts<'a>(request: &str, catalog: &str, concepts: &'a [Concept]
     concepts.iter().filter(|concept| has(&request, &concept.phrases) && !has(&catalog, &concept.catalog)).collect()
 }
 
-/// The action of a request: absent data first, then a follow-up of an App, else what the model proposed.
+/// The action of a request: absent data first, then a follow-up of an App (a file or an opinion asked on it aside), else
+/// what the model proposed.
 pub fn route(request: &str, previous: Option<&str>, proposed: &str, catalog: &str, concepts: &[Concept]) -> String {
     if !absent_concepts(request, catalog, concepts).is_empty() { return "absent".into(); }
-    if previous == Some("app") && proposed != "exporter" { return "app".into(); }
+    if previous == Some("app") && !matches!(proposed, "exporter" | "commenter") { return "app".into(); }
     proposed.into()
 }
 
@@ -52,5 +54,5 @@ mod tests {
 
     #[test] fn requests_naming_a_concept_the_place_lacks_are_absent() { assert_eq!(absent("Calculer le niveau de performance de chaque équipe. Et de chaque commercial.", CATALOG), ["commercial", "equipe"]); assert_eq!(absent("Faire une analyse de la performance de mes commerciaux.", CATALOG), ["commercial"]); assert_eq!(absent("peux-tu mesurer les pertes liées à l'annulation des commandes ?", CATALOG), ["commande"]); assert_eq!(absent("Sales by salesperson this year", CATALOG), ["commercial"]); }
     #[test] fn the_adjective_and_a_held_concept_are_not_absent() { assert!(absent("Donne moi une analyse de ma performance commerciale au 31/12/2022", CATALOG).is_empty()); assert!(absent("le résultat commercial du trimestre", CATALOG).is_empty()); assert!(absent("Faire une analyse de la performance de mes commerciaux.", &format!("{CATALOG}\nventes.rep : Commercial ; aussi : vendeur")).is_empty()); assert!(absent("Quels clients paient le plus tard ?", CATALOG).is_empty()); }
-    #[test] fn a_follow_up_of_an_app_stays_an_app_unless_it_asks_for_a_file() { let concepts = concepts(); assert_eq!(route("Avec des suggestions d'amélioration", Some("app"), "copier_app", CATALOG, &concepts), "app"); assert_eq!(route("Exporte-le en Excel", Some("app"), "exporter", CATALOG, &concepts), "exporter"); assert_eq!(route("Affiche le CA de cette année", Some("repondre"), "app", CATALOG, &concepts), "app"); assert_eq!(route("et par commercial ?", Some("app"), "app", CATALOG, &concepts), "absent"); }
+    #[test] fn a_follow_up_of_an_app_stays_an_app_unless_it_asks_for_a_file() { let concepts = concepts(); assert_eq!(route("Avec des suggestions d'amélioration", Some("app"), "copier_app", CATALOG, &concepts), "app"); assert_eq!(route("Exporte-le en Excel", Some("app"), "exporter", CATALOG, &concepts), "exporter"); assert_eq!(route("Quel est ton avis sur cette évolution ?", Some("app"), "commenter", CATALOG, &concepts), "commenter"); assert_eq!(route("Affiche le CA de cette année", Some("repondre"), "app", CATALOG, &concepts), "app"); assert_eq!(route("et par commercial ?", Some("app"), "app", CATALOG, &concepts), "absent"); }
 }

@@ -271,7 +271,8 @@ fn dependencies(engine: &Engine, place: Option<&str>, view: &JsonValue) -> Resul
 fn materialized(engine: &Engine, scope: Option<&DocumentScope>, view: &JsonValue) -> Result<Option<String>, String> {
     let (place, app_instance) = (scope.map(DocumentScope::place_id), scope.and_then(DocumentScope::app_instance_id));
     static REFRESHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    if view["materialized"] != true {
+    // Read at a point of the past, it is computed from its sources then: its rows are those of now.
+    if view["materialized"] != true || crate::storage::history::default_as_of().is_some() {
         return Ok(None);
     }
     let (views, through) = dependencies(engine, place, view)?;
@@ -282,7 +283,7 @@ fn materialized(engine: &Engine, scope: Option<&DocumentScope>, view: &JsonValue
     reads.dedup();
     let tokens = reads.iter().map(|name| engine.change_token(name, place)).collect::<Option<Vec<_>>>().map_or_else(|| json!(now_millis()), |changed| json!(changed));
     let changed = if views.is_empty() { tokens } else { json!({"reads": tokens, "views": views}) };
-    let filters = scope.map(|scope| format!("{:?}", scope.filters())).filter(|filters| filters != "[]");
+    let filters = scope.map(|scope| format!("{:?}", scope.filters)).filter(|filters| filters != "[]");
     let filtered = filters.is_some();
     let scope_key = format!("{:016x}", fnv1a64(json!([view["name"], view[PLACE_SCOPE_FIELD], place, app_instance, filters]).to_string().as_bytes()));
     let key = format!("{:016x}", fnv1a64(json!([view["name"], view["version"], view[PLACE_SCOPE_FIELD], place, app_instance, filters]).to_string().as_bytes()));
@@ -444,7 +445,7 @@ fn check(engine: &Engine, place: Option<&str>, name: &str, body: &str) -> Result
     let rows = |query: &str| {
         let planned = engine.plan(&pipeline(&literals(engine, query)?)?).map_err(|error| error.to_string())?;
         let mut reads = cached.borrow_mut();
-        reads.push(planned.physical().source().collection().to_string());
+        reads.push(planned.physical().source.collection.to_string());
         collect_reads(planned.physical().operators(), &mut reads);
         Ok(Vec::new())
     };
@@ -453,7 +454,7 @@ fn check(engine: &Engine, place: Option<&str>, name: &str, body: &str) -> Result
     if planned.physical().is_write() {
         return Err("a view only reads: its query cannot insert, set, delete or load".to_owned());
     }
-    let mut reads = vec![planned.physical().source().collection().to_string()];
+    let mut reads = vec![planned.physical().source.collection.to_string()];
     collect_reads(planned.physical().operators(), &mut reads);
     reads.extend(cached.take());
     reads.retain(|collection| !collection.starts_with(VALUES_PREFIX) && !collection.starts_with(CACHE_PREFIX));
@@ -487,15 +488,23 @@ pub(crate) fn scope_of(place: &str, app_instance: Option<&str>) -> DocumentScope
 
 /// Runs `text` in `scope` (og-core's own, without one), returning its rows; `read_only` refuses a write.
 pub(crate) fn execute(engine: &Engine, scope: Option<&DocumentScope>, text: &str, read_only: bool) -> Result<Vec<JsonValue>, String> {
+    Ok(run(engine, scope, text, read_only)?.rows().iter().map(|row| document_to_json(row.document())).collect())
+}
+
+/// [`execute`] of a read, its rows as documents: their values typed.
+pub(crate) fn documents(engine: &Engine, scope: Option<&DocumentScope>, text: &str) -> Result<Vec<crate::Document>, String> {
+    Ok(run(engine, scope, text, true)?.rows().iter().map(|row| row.document().clone()).collect())
+}
+
+fn run(engine: &Engine, scope: Option<&DocumentScope>, text: &str, read_only: bool) -> Result<crate::query::ExecutionOutput, String> {
     let planned = engine.plan(&pipeline(&literals(engine, text)?)?).map_err(|error| error.to_string())?;
     if read_only && planned.physical().is_write() {
         return Err("a query in `let` only reads".to_owned());
     }
-    let output = match scope {
+    match scope {
         Some(scope) => engine.execute_physical_scoped(planned.physical(), scope),
         None => engine.execute_physical(planned.physical()),
-    }.map_err(|error| error.to_string())?;
-    Ok(output.rows().iter().map(|row| document_to_json(row.document())).collect())
+    }.map_err(|error| error.to_string())
 }
 
 /// Runs `query` with `parameters` as a request of `place` and `app_instance` ([`prepare`]), returning its rows.
@@ -536,86 +545,7 @@ mod tests {
     #[test] fn a_place_computes_a_materialized_view_from_other_materialized_views() { let engine = engine(); run(&engine, None, "define view m | materialized | exec | on ledger | group | by scenario | sum amount as total | end | end | end").unwrap(); run(&engine, None, "define view both | materialized | exec | on view m | union | on view m | end | end | end").unwrap(); rows(&engine, r#"on ledger | insert {_place: "p", amount: 7, scenario: "actual"}"#).unwrap(); assert_eq!(read(&engine, Some("p"), "on view both | select total", json!({})).unwrap(), [json!({"total": 7}), json!({"total": 7})]); assert_eq!(read(&engine, None, "on view both | select total", json!({})).unwrap().len(), 2); }
     #[test] fn materialized_views_keep_their_rows_per_scope_until_a_read_collection_changes() { let engine = engine(); run(&engine, None, "define view m | materialized | exec | on ledger | group | by scenario | sum amount as total | end | end | end").unwrap(); let total = |place: Option<&str>| { let prepared = prepare(&engine, place.map(|place| scope_of(place, None)).as_ref(), "on view m | select total", &serde_json::Map::new()).unwrap(); assert!(prepared.contains(CACHE_PREFIX), "{prepared}"); (prepared.clone(), rows(&engine, &prepared).unwrap().iter().map(|row| row["total"].clone()).collect::<Vec<_>>()) }; let (first, totals) = total(None); assert_eq!(totals, [json!(10)]); assert_eq!(total(None), (first.clone(), totals)); rows(&engine, r#"on ledger | insert {account: "602", amount: 5, scenario: "actual"}"#).unwrap(); let (second, totals) = total(None); assert_ne!(first, second); assert_eq!(totals, [json!(15)]); rows(&engine, r#"on accounts | insert {account: "603"}"#).unwrap(); assert_eq!(total(None).0, second); rows(&engine, r#"on ledger | insert {_place: "p", amount: 7, scenario: "actual"}"#).unwrap(); assert_eq!(read(&engine, Some("p"), "on view m | select total", json!({})).unwrap(), [json!({"total": 7})]); assert_eq!(rows(&engine, &format!("on {CACHE_COLLECTION} | count as n")).unwrap(), [json!({"n": 2})]); assert!(run(&engine, None, "define view w | materialized | exec | on ledger | where amount > $min | end | end").unwrap_err().contains("takes no parameter")); }
     #[test] fn a_place_keeps_its_cache_while_only_other_places_write() { let engine = engine(); run(&engine, None, "define view m | materialized | exec | on ledger | group | by scenario | sum amount as total | end | end | end").unwrap(); let write = |place: Option<&str>, amount: i64| { let planned = engine.plan(&pipeline(&format!("on ledger | insert {{amount: {amount}, scenario: \"actual\"}}")).unwrap()).unwrap(); match place { Some(place) => engine.execute_physical_scoped(planned.physical(), &DocumentScope::for_place(place)), None => engine.execute_physical(planned.physical()) }.unwrap(); }; let cache = |place| prepare(&engine, Some(&scope_of(place, None)), "on view m", &serde_json::Map::new()).unwrap(); let total = |place| rows(&engine, &prepare(&engine, Some(&scope_of(place, None)), "on view m | select total", &serde_json::Map::new()).unwrap()).unwrap(); write(Some("p"), 1); write(Some("q"), 2); let (p, q) = (cache("p"), cache("q")); write(Some("q"), 3); assert_eq!(cache("p"), p); assert_ne!(cache("q"), q); assert_eq!(total("q"), [json!({"total": 5})]); write(Some("p"), 4); assert_ne!(cache("p"), p); assert_eq!(total("p"), [json!({"total": 5})]); let (p, q) = (cache("p"), cache("q")); write(None, 8); assert!(cache("p") != p && cache("q") != q); }
-    #[test] fn stages_read_the_same_separated_by_pipes_semicolons_or_lines() {
-        let engine = engine();
-        rows(&engine, r#"on ledger | insert [{account: "602", amount: 5, scenario: "actual"}, {account: "701", amount: 30, scenario: "budget"}]"#).unwrap();
-        for (pipes, semicolons, lines) in [
-            ("on ledger | where amount > 5 | sort amount desc | select account, amount", "on ledger; where amount > 5; sort amount desc; select account, amount;", "on ledger\nwhere amount > 5\n  and amount < 100\nsort amount desc\nselect account,\n  amount\n"),
-            ("on ledger | group | by scenario | sum amount as total | count as n | end | sort scenario", "on ledger; group; by scenario; sum amount as total; count as n; end; sort scenario", "on ledger\ngroup\n  by scenario\n  sum amount as total\n  count as n\nend\nsort scenario"),
-            ("on ledger | lookup accounts as a | where a.account == account | into hit | end | derive n = len(hit) | select account, n | sort account", "on ledger; lookup accounts as a; where a.account == account; into hit; end; derive n = len(hit); select account, n; sort account", "on ledger\nlookup accounts as a\n  where a.account == account\n  into hit\nend\nderive n = len(hit)\nselect account, n\nsort account"),
-            ("on ledger | lookup accounts as a on a.account == account into hit | select account, hit | sort account", "on ledger; lookup accounts as a on a.account == account into hit; select account, hit; sort account", "on ledger\nlookup accounts as a\n  on a.account == account into hit\nselect account, hit\nsort account"),
-            ("on ledger | union | on accounts | end | count as n", "on ledger; union; on accounts; end; count as n", "on ledger\nunion\n  on accounts\nend\ncount as n"),
-            ("on ledger | pivot | rows scenario | columns account | values amount | aggregate sum | end | sort scenario", "on ledger; pivot; rows scenario; columns account; values amount; aggregate sum; end; sort scenario", "on ledger\npivot\n  rows scenario\n  columns account\n  values amount\n  aggregate sum\nend\nsort scenario"),
-            ("on ledger | window | order by amount | row_number as n | end | select account, n | sort n", "on ledger; window; order by amount; row_number as n; end; select account, n; sort n", "on ledger\nwindow\n  order by amount\n  row_number as n\nend\nselect account, n\nsort n"),
-            ("let $min = 6 | on ledger | where amount >= $min | count as n", "let $min = 6; on ledger; where amount >= $min; count as n", "let $min = 6\non ledger\nwhere amount >= $min\ncount as n"),
-            ("let $s = (on accounts | limit 1) | on ledger | derive k = len($s) | select k | first", "let $s = (on accounts | limit 1); on ledger; derive k = len($s); select k; first", "let $s = (on accounts\n  limit 1)\non ledger\nderive k = len($s)\nselect k\nfirst"),
-        ] {
-            let expected = read(&engine, None, pipes, json!({})).unwrap();
-            assert!(!expected.is_empty(), "{pipes}");
-            for text in [semicolons, lines] {
-                assert_eq!(read(&engine, None, text, json!({})).unwrap(), expected, "{text}");
-                if !text.contains('$') {
-                    assert_eq!(rows(&engine, text).unwrap(), rows(&engine, pipes).unwrap(), "{text}");
-                }
-            }
-        }
-        // A view keeps its body as written, and reads the same in any style.
-        let body = "on ledger\n  group\n    by scenario\n    sum amount as total\n  end";
-        let text = format!("define view cube\ndescription \"by scenario\"\nexec\n  {body}\nend\nend");
-        assert_eq!(Statement::parse(&text), Some(Ok(Statement::Define { name: "cube".into(), description: Some("by scenario".into()), version: None, body: Some(body.into()), materialized: false })));
-        run(&engine, None, &text).unwrap();
-        assert_eq!(rows(&engine, "on _views | where name == \"cube\"").unwrap()[0]["query"], body);
-        run(&engine, None, "define view total; materialized; exec; on view cube; group; by scenario; sum total as total; end; end; end;").unwrap();
-        for view in ["cube", "total"] {
-            let expected = read(&engine, None, &format!("on view {view} | sort scenario"), json!({})).unwrap();
-            assert_eq!(expected.len(), 2);
-            assert_eq!(read(&engine, None, &format!("on view {view}\nsort scenario"), json!({})).unwrap(), expected);
-            assert_eq!(read(&engine, None, &format!("on view {view}; sort scenario"), json!({})).unwrap(), expected);
-        }
-        // Errors say which style and which line.
-        for (text, error) in [
-            ("on ledger; where amount > 5 | sort amount", "not both"),
-            ("on ledger;; where amount > 5", "empty stage before `;` at line 1"),
-            ("on ledger\nlookup accounts as a on a.account == account\n  into hit\nselect account", "line 3 starts a new stage `into`"),
-            ("on ledger\nwhere amount > 5\nend", "`end` at line 3 closes no block"),
-        ] {
-            assert!(read(&engine, None, text, json!({})).unwrap_err().contains(error), "{text}");
-            assert!(rows(&engine, text).unwrap_err().contains(error), "{text}");
-        }
-        assert!(run(&engine, None, "define view v\nexec\n  on ledger\nend").unwrap_err().contains("exec takes a query closed by `end`"));
-        assert!(run(&engine, None, "define view v; exec; on ledger; end; end; where amount > 1").unwrap_err().contains("must end with `end`"));
-    }
-    #[test] fn a_redefined_view_refreshes_the_materialized_views_reading_it() {
-        let engine = engine();
-        let count = |engine: &Engine| read(engine, None, "on view b", json!({})).unwrap().len();
-        let entries = |engine: &Engine| rows(engine, &format!("on {CACHE_COLLECTION} | count as n")).unwrap()[0]["n"].clone();
-        run(&engine, None, "define view a | exec | on ledger | end | end").unwrap();
-        run(&engine, None, "define view b | materialized | exec | on view a | select amount, account | end | end").unwrap();
-        run(&engine, None, "define view c | materialized | exec | on view b | where amount? != null | end | end").unwrap();
-        assert_eq!(count(&engine), 1);
-        // A view read by b changes: b and c (which reads b) are computed again.
-        run(&engine, None, "define view a | exec | on ledger | where amount > 100 | end | end").unwrap();
-        assert_eq!((count(&engine), read(&engine, None, "on view c", json!({})).unwrap().len()), (0, 0));
-        // It now reads another collection: a write there reaches b.
-        run(&engine, None, "define view a | exec | on accounts | end | end").unwrap();
-        assert_eq!(count(&engine), 1);
-        rows(&engine, r#"on accounts | insert {account: "9"}"#).unwrap();
-        assert_eq!(count(&engine), 2);
-        read(&engine, None, "on view c", json!({})).unwrap();
-        assert_eq!(entries(&engine), json!(2));
-        // The refresh computes the caches of the views reading a: b and c, read without a Place.
-        run(&engine, None, "define view a | exec | on ledger | end | end").unwrap();
-        assert_eq!(refresh(&engine, None, "a"), Ok(2));
-        let cached = rows(&engine, &format!("on {CACHE_COLLECTION} | where view == \"b\"")).unwrap()[0]["collection"].as_str().unwrap().to_owned();
-        assert_eq!(rows(&engine, &format!("on {cached} | count as n")).unwrap(), [json!({"n": 1})]);
-        assert_eq!(refresh(&engine, Some("q"), "a"), Ok(0));
-        // A new version of b drops the rows of the one before; an undefined c leaves the cache.
-        run(&engine, None, "define view b | materialized | exec | on view a | end | end").unwrap();
-        assert_eq!(count(&engine), 1);
-        assert_eq!(rows(&engine, &format!("on {cached} | count as n")).unwrap(), [json!({"n": 0})]);
-        run(&engine, None, "undefine view c").unwrap();
-        refresh(&engine, None, "c").unwrap();
-        assert_eq!(entries(&engine), json!(1));
-    }
+    #[test] fn stages_read_the_same_separated_by_pipes_semicolons_or_lines() { let engine = engine(); rows(&engine, r#"on ledger | insert [{account: "602", amount: 5, scenario: "actual"}, {account: "701", amount: 30, scenario: "budget"}]"#).unwrap(); for (pipes, semicolons, lines) in [("on ledger | where amount > 5 | sort amount desc | select account, amount", "on ledger; where amount > 5; sort amount desc; select account, amount;", "on ledger\nwhere amount > 5\n  and amount < 100\nsort amount desc\nselect account,\n  amount\n"), ("on ledger | group | by scenario | sum amount as total | count as n | end | sort scenario", "on ledger; group; by scenario; sum amount as total; count as n; end; sort scenario", "on ledger\ngroup\n  by scenario\n  sum amount as total\n  count as n\nend\nsort scenario"), ("on ledger | lookup accounts as a | where a.account == account | into hit | end | derive n = len(hit) | select account, n | sort account", "on ledger; lookup accounts as a; where a.account == account; into hit; end; derive n = len(hit); select account, n; sort account", "on ledger\nlookup accounts as a\n  where a.account == account\n  into hit\nend\nderive n = len(hit)\nselect account, n\nsort account"), ("on ledger | lookup accounts as a on a.account == account into hit | select account, hit | sort account", "on ledger; lookup accounts as a on a.account == account into hit; select account, hit; sort account", "on ledger\nlookup accounts as a\n  on a.account == account into hit\nselect account, hit\nsort account"), ("on ledger | union | on accounts | end | count as n", "on ledger; union; on accounts; end; count as n", "on ledger\nunion\n  on accounts\nend\ncount as n"), ("on ledger | pivot | rows scenario | columns account | values amount | aggregate sum | end | sort scenario", "on ledger; pivot; rows scenario; columns account; values amount; aggregate sum; end; sort scenario", "on ledger\npivot\n  rows scenario\n  columns account\n  values amount\n  aggregate sum\nend\nsort scenario"), ("on ledger | window | order by amount | row_number as n | end | select account, n | sort n", "on ledger; window; order by amount; row_number as n; end; select account, n; sort n", "on ledger\nwindow\n  order by amount\n  row_number as n\nend\nselect account, n\nsort n"), ("let $min = 6 | on ledger | where amount >= $min | count as n", "let $min = 6; on ledger; where amount >= $min; count as n", "let $min = 6\non ledger\nwhere amount >= $min\ncount as n"), ("let $s = (on accounts | limit 1) | on ledger | derive k = len($s) | select k | first", "let $s = (on accounts | limit 1); on ledger; derive k = len($s); select k; first", "let $s = (on accounts\n  limit 1)\non ledger\nderive k = len($s)\nselect k\nfirst")] { let expected = read(&engine, None, pipes, json!({})).unwrap(); assert!(!expected.is_empty(), "{pipes}"); for text in [semicolons, lines] { assert_eq!(read(&engine, None, text, json!({})).unwrap(), expected, "{text}"); if !text.contains('$') { assert_eq!(rows(&engine, text).unwrap(), rows(&engine, pipes).unwrap(), "{text}"); } } } /* A view keeps its body as written, and reads the same in any style. */ let body = "on ledger\n  group\n    by scenario\n    sum amount as total\n  end"; let text = format!("define view cube\ndescription \"by scenario\"\nexec\n  {body}\nend\nend"); assert_eq!(Statement::parse(&text), Some(Ok(Statement::Define { name: "cube".into(), description: Some("by scenario".into()), version: None, body: Some(body.into()), materialized: false }))); run(&engine, None, &text).unwrap(); assert_eq!(rows(&engine, "on _views | where name == \"cube\"").unwrap()[0]["query"], body); run(&engine, None, "define view total; materialized; exec; on view cube; group; by scenario; sum total as total; end; end; end;").unwrap(); for view in ["cube", "total"] { let expected = read(&engine, None, &format!("on view {view} | sort scenario"), json!({})).unwrap(); assert_eq!(expected.len(), 2); assert_eq!(read(&engine, None, &format!("on view {view}\nsort scenario"), json!({})).unwrap(), expected); assert_eq!(read(&engine, None, &format!("on view {view}; sort scenario"), json!({})).unwrap(), expected); } /* Errors say which style and which line. */ for (text, error) in [("on ledger; where amount > 5 | sort amount", "not both"), ("on ledger;; where amount > 5", "empty stage before `;` at line 1"), ("on ledger\nlookup accounts as a on a.account == account\n  into hit\nselect account", "line 3 starts a new stage `into`"), ("on ledger\nwhere amount > 5\nend", "`end` at line 3 closes no block")] { assert!(read(&engine, None, text, json!({})).unwrap_err().contains(error), "{text}"); assert!(rows(&engine, text).unwrap_err().contains(error), "{text}"); } assert!(run(&engine, None, "define view v\nexec\n  on ledger\nend").unwrap_err().contains("exec takes a query closed by `end`")); assert!(run(&engine, None, "define view v; exec; on ledger; end; end; where amount > 1").unwrap_err().contains("must end with `end`")); }
+    #[test] fn a_redefined_view_refreshes_the_materialized_views_reading_it() { let engine = engine(); let count = |engine: &Engine| read(engine, None, "on view b", json!({})).unwrap().len(); let entries = |engine: &Engine| rows(engine, &format!("on {CACHE_COLLECTION} | count as n")).unwrap()[0]["n"].clone(); run(&engine, None, "define view a | exec | on ledger | end | end").unwrap(); run(&engine, None, "define view b | materialized | exec | on view a | select amount, account | end | end").unwrap(); run(&engine, None, "define view c | materialized | exec | on view b | where amount? != null | end | end").unwrap(); assert_eq!(count(&engine), 1); /* A view read by b changes: b and c (which reads b) are computed again. */ run(&engine, None, "define view a | exec | on ledger | where amount > 100 | end | end").unwrap(); assert_eq!((count(&engine), read(&engine, None, "on view c", json!({})).unwrap().len()), (0, 0)); /* It now reads another collection: a write there reaches b. */ run(&engine, None, "define view a | exec | on accounts | end | end").unwrap(); assert_eq!(count(&engine), 1); rows(&engine, r#"on accounts | insert {account: "9"}"#).unwrap(); assert_eq!(count(&engine), 2); read(&engine, None, "on view c", json!({})).unwrap(); assert_eq!(entries(&engine), json!(2)); /* The refresh computes the caches of the views reading a: b and c, read without a Place. */ run(&engine, None, "define view a | exec | on ledger | end | end").unwrap(); assert_eq!(refresh(&engine, None, "a"), Ok(2)); let cached = rows(&engine, &format!("on {CACHE_COLLECTION} | where view == \"b\"")).unwrap()[0]["collection"].as_str().unwrap().to_owned(); assert_eq!(rows(&engine, &format!("on {cached} | count as n")).unwrap(), [json!({"n": 1})]); assert_eq!(refresh(&engine, Some("q"), "a"), Ok(0)); /* A new version of b drops the rows of the one before; an undefined c leaves the cache. */ run(&engine, None, "define view b | materialized | exec | on view a | end | end").unwrap(); assert_eq!(count(&engine), 1); assert_eq!(rows(&engine, &format!("on {cached} | count as n")).unwrap(), [json!({"n": 0})]); run(&engine, None, "undefine view c").unwrap(); refresh(&engine, None, "c").unwrap(); assert_eq!(entries(&engine), json!(1)); }
     #[test] fn explain_writes_nothing_and_a_place_reads_only_its_views() { let engine = engine(); assert_eq!(Statement::parse("define view v | exec | on ledger | end | end").unwrap().unwrap().run(&engine, Some("p"), "ann", true).unwrap()["version"], 1); assert!(states(&engine).is_empty()); for place in ["p", "q"] { run(&engine, Some(place), &format!("define view {place} | exec | on ledger | end | end")).unwrap(); } let read = |text: &str| engine.execute_physical_scoped(engine.plan(&pipeline(text).unwrap()).unwrap().physical(), &DocumentScope::new("p", "app")).map(|output| output.rows().len()); assert_eq!(read("on _views | where state == \"active\"").unwrap(), 1); assert!(read("on _views | set state = \"x\"").is_err()); }
 }

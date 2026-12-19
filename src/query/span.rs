@@ -14,8 +14,6 @@ pub struct Span {
 }
 
 impl Span {
-    pub const EMPTY: Self = Self::new(0, 0);
-
     #[must_use]
     #[inline]
     pub const fn new(start: usize, end: usize) -> Self {
@@ -40,19 +38,8 @@ impl Span {
 
     #[must_use]
     #[inline]
-    pub const fn len(self) -> usize {
-        self.end - self.start
-    }
-
-    #[must_use]
-    #[inline]
     pub const fn is_empty(self) -> bool {
         self.start == self.end
-    }
-
-    #[must_use]
-    pub const fn contains(self, offset: usize) -> bool {
-        self.start <= offset && offset < self.end
     }
 
     #[must_use]
@@ -61,33 +48,8 @@ impl Span {
     }
 
     #[must_use]
-    #[allow(
-        clippy::suspicious_operation_groupings,
-        reason = "standard overlap test for half-open ranges"
-    )]
-    pub const fn overlaps(self, other: Self) -> bool {
-        !self.is_empty() && !other.is_empty() && self.start < other.end && other.start < self.end
-    }
-
-    #[must_use]
     pub const fn join(self, other: Self) -> Self {
         Self::new(min(self.start, other.start), max(self.end, other.end))
-    }
-
-    /// Move offset using n bytes
-    #[must_use]
-    pub const fn offset(self, amount: usize) -> Self {
-        let start = match self.start.checked_add(amount) {
-            Some(value) => value,
-            None => panic!("span start overflow"),
-        };
-
-        let end = match self.end.checked_add(amount) {
-            Some(value) => value,
-            None => panic!("span end overflow"),
-        };
-
-        Self::new(start, end)
     }
 
     #[must_use]
@@ -143,6 +105,7 @@ const fn max(left: usize, right: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    impl super::Span { pub(crate) const EMPTY: Self = Self::new(0, 0); pub(crate) const fn contains(self, offset: usize) -> bool { self.start <= offset && offset < self.end } pub(crate) const fn len(self) -> usize { self.end - self.start } pub(crate) const fn offset(self, amount: usize) -> Self { let start = match self.start.checked_add(amount) { Some(value) => value, None => panic!("span start overflow"), }; let end = match self.end.checked_add(amount) { Some(value) => value, None => panic!("span end overflow"), }; Self::new(start, end) } pub(crate) const fn overlaps(self, other: Self) -> bool { !self.is_empty() && !other.is_empty() && self.start < other.end && other.start < self.end } }
     impl super::Span { pub(crate) const fn with_end(self, end: usize) -> Self { Self::new(self.start, end) } }
     use super::*;
 

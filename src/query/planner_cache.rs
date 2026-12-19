@@ -16,7 +16,6 @@ pub struct PlannerCacheStats {
     pub misses: u64,
     pub evictions: u64,
 }
-impl PlannerCacheStats {}
 
 #[derive(Debug)]
 struct CacheEntry {
@@ -41,11 +40,6 @@ pub struct PlannerCache {
     state: Mutex<State>,
 }
 impl PlannerCache {
-    #[must_use]
-    pub fn new(capacity: usize) -> Self {
-        Self::new_governed(capacity, usize::MAX, MemoryGovernor::unlimited())
-    }
-
     #[must_use]
     pub fn new_governed(capacity: usize, max_bytes: usize, governor: MemoryGovernor) -> Self {
         Self {
@@ -116,24 +110,6 @@ impl PlannerCache {
         );
         s.lru.push_back(key);
     }
-
-    pub fn stats(&self) -> PlannerCacheStats {
-        self.state
-            .lock()
-            .expect("planner cache lock poisoned")
-            .stats
-    }
-
-    pub fn current_bytes(&self) -> usize {
-        self.state
-            .lock()
-            .expect("planner cache lock poisoned")
-            .current_bytes
-    }
-
-    pub const fn max_bytes(&self) -> usize {
-        self.max_bytes
-    }
 }
 
 fn estimated_entry_bytes(key: &str, value: &PlannedQuery) -> usize {
@@ -152,4 +128,9 @@ fn evict_one(state: &mut State) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    impl super::PlannerCache { pub(crate) fn stats(&self) -> super::PlannerCacheStats { self.state.lock().expect("planner cache lock poisoned").stats } }
 }

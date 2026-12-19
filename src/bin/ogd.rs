@@ -19,7 +19,7 @@ fn help() -> String {
     )
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
 extern "C" {
     fn malloc_trim(pad: usize) -> i32;
     fn mallopt(param: i32, value: i32) -> i32;
@@ -62,7 +62,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     }
-    // The native data worker, started by the Core for data.import (the default when compiled; OG_DATA_WORKER=python for the Python one): a process of its own.
+    // The data worker, started by the Core for data.import: a process of its own.
     #[cfg(feature = "native-import")]
     if std::env::args().nth(1).as_deref() == Some("data-worker") {
         limit_data_worker();
@@ -71,7 +71,8 @@ fn main() -> std::process::ExitCode {
     // glibc gives each allocating thread an arena and keeps there what it
     // freed: the memory governor bounds the arenas to the query threads and,
     // under process pressure, returns their free memory to the system.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // jemalloc (feature `jemalloc`) keeps its own ways: no hook on it.
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
     og_core::memory::set_allocator(og_core::memory::Allocator {
         // SAFETY: malloc_trim only returns free heap pages to the system.
         release: || unsafe {
@@ -139,6 +140,17 @@ fn main() -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         };
+    }
+    // Split by tensor, llama.cpp keeps the views on a KV cache in two sets per buffer, freed in turn as graphs are
+    // rebuilt: the target and its assistant (OGD_LLM_DRAFT_MODEL) share theirs, and a graph one of them reuses would
+    // read the views the other's rebuild freed (wrong attention, or no kernel for the shape and an abort). Graphs
+    // rebuilt on every step never do. Set before any thread reads the environment; an explicit value wins.
+    #[cfg(feature = "llm")]
+    if og_core::helpers::env_text("OGD_LLM_DRAFT_MODEL").is_some()
+        && og_core::helpers::env_text("OGD_LLM_SPLIT").as_deref() == Some("tensor")
+        && std::env::var_os("LLAMA_GRAPH_REUSE_DISABLE").is_none()
+    {
+        std::env::set_var("LLAMA_GRAPH_REUSE_DISABLE", "1");
     }
     match og_core::daemon::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,

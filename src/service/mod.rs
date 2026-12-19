@@ -14,6 +14,9 @@ pub mod values;
 /// Compiler of an intent into an App (pure code, used by the App generation).
 pub mod compile;
 
+/// What the Place holds of an App before it is shown (pure code; its queries run by the agent).
+pub mod held;
+
 /// The deterministic decisions of the routing: absent data, follow-ups (pure code, used by the App generation).
 pub mod route;
 

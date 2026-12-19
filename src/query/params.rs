@@ -252,15 +252,18 @@ fn evaluate_declaration(declaration: &str, variables: &Map<String, JsonValue>, m
     }
 }
 
-/// Replaces every `$name` outside string literals with the literal form of
-/// `parameters[name]`.
-///
-/// # Errors
-///
-/// Returns an error naming the parameter when a referenced name is not bound,
-/// or when a string value holds a control character the language cannot escape.
-pub fn bind_parameters(query: &str, parameters: &Map<String, JsonValue>) -> Result<String, String> {
-    bind(query, parameters, None)
+/// The queries the `let`s of a query read, as written, and what follows its `let`s: what a caller checks before they run.
+pub fn let_queries(query: &str) -> Result<(Vec<String>, String), String> {
+    let query = super::separators::normalize(query)?;
+    let (mut queries, mut rest) = (Vec::new(), query.trim_start());
+    while let Some(header) = strip_keyword(rest, "let") {
+        let (declarations, remaining) = split_first_stage(header)?;
+        for declaration in split_top_level(declarations, ',')? {
+            queries.extend(query_expression(split_assignment(declaration)?.1).map(str::to_owned));
+        }
+        rest = remaining.trim_start();
+    }
+    Ok((queries, rest.to_owned()))
 }
 
 /// [`bind_parameters`]; with `free`, an unbound name is listed there (at
@@ -308,7 +311,14 @@ fn bind(query: &str, parameters: &Map<String, JsonValue>, mut free: Option<&mut 
                     }
                     (None, None) => return Err(format!("variable ${name} is not bound; declare it with `let ${name} = …` or pass it in params")),
                 };
-                write_literal(&mut output, value).map_err(|message| format!("query parameter ${name}: {message}"))?;
+                // `$rows.field`: that field of each row, the rows of a sub-query read as the list of one of its columns.
+                let column = value.as_array().filter(|rows| rows.iter().all(JsonValue::is_object)).and_then(|rows| {
+                    let field = query[end..].strip_prefix('.')?;
+                    let field = &field[..field.find(|next: char| !(next.is_alphanumeric() || next == '_')).unwrap_or(field.len())];
+                    (!field.is_empty()).then(|| (field.len(), JsonValue::Array(rows.iter().filter_map(|row| row.get(field).cloned()).collect())))
+                });
+                if let Some((length, _)) = &column { while characters.next_if(|(position, _)| *position < end + 1 + length).is_some() {} }
+                write_literal(&mut output, column.as_ref().map_or(value, |(_, values)| values)).map_err(|message| format!("query parameter ${name}: {message}"))?;
             }
             _ => output.push(character),
         }
@@ -384,10 +394,12 @@ mod tests {
     use serde_json::json;
 
     fn bind(query: &str, parameters: JsonValue) -> Result<String, String> {
-        bind_parameters(query, parameters.as_object().unwrap())
+        super::bind(query, parameters.as_object().unwrap(), None)
     }
 
     #[test] fn binds_every_json_kind_as_a_literal() { let bound = bind(r#"on users | where age >= $min and name in $names and active == $on and nick == $nick | limit $n"#, json!({"min": 18, "names": ["Ann", "B\"o"], "on": true, "nick": null, "n": 5})).unwrap(); assert_eq!(bound, r#"on users | where age >= 18 and name in ["Ann", "B\"o"] and active == true and nick == null | limit 5"#); assert_eq!(bind("on t | insert $doc", json!({"doc": {"a": 1.5, "b": {"c": "x"}}})).unwrap(), r#"on t | insert {"a": 1.5, "b": {"c": "x"}}"#); }
+    #[test] fn the_queries_of_a_let_are_listed_before_they_run() { assert_eq!(let_queries("let $a = (on _secret | limit 1), $n = 2 | let $b = (on t | select c) | on u | where c in $b.c").unwrap(), (vec!["on _secret | limit 1".to_owned(), "on t | select c".into()], "on u | where c in $b.c".to_owned())); assert_eq!(let_queries("on u | limit 1").unwrap(), (vec![], "on u | limit 1".to_owned())); }
+    #[test] fn a_field_of_bound_rows_is_the_list_of_its_values() { let bound = |query: &str| bind(query, json!({"top": [{"code": "A", "n": 1}, {"n": 2}, {"code": "B"}], "one": {"code": "A"}})); assert_eq!(bound("on t | where c in $top.code and n in $top.n | limit 1").unwrap(), r#"on t | where c in ["A", "B"] and n in [1, 2] | limit 1"#); assert_eq!(bound("on t | derive a = $one").unwrap(), r#"on t | derive a = {"code": "A"}"#); }
     #[test] fn string_values_cannot_inject_syntax() { let bound = bind("on users | where name == $name", json!({"name": "x\" | delete | where \"a"})).unwrap(); assert_eq!(bound, r#"on users | where name == "x\" | delete | where \"a""#); let ast = crate::query::parse(&bound).unwrap(); assert_eq!(ast.stage_count(), 1); }
     #[test] fn leaves_string_contents_and_lone_dollars_alone() { assert_eq!(bind(r#"on t | where a == "$x \" $y" | where b == $x"#, json!({"x": 1})).unwrap(), r#"on t | where a == "$x \" $y" | where b == 1"#); assert_eq!(bind("on t | where a == $ 1", json!({})).unwrap(), "on t | where a == $ 1"); }
     #[test] fn rejects_unbound_names_and_unescapable_strings() { assert!(bind("on t | where a == $missing", json!({})).unwrap_err().contains("$missing")); assert_eq!(bind("on t | where a == $x", json!({"x": "a\u{0001}"})).unwrap(), r#"on t | where a == "a\u0001""#); }

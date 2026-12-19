@@ -52,7 +52,7 @@ impl<'a> Transaction<'a> {
         let watched = self.watched.borrow_mut().take();
         let (all, watched) = (watched.is_none(), watched.unwrap_or_default());
         let inserted = self.inserted.iter().filter(|name| !watched.contains(*name)).cloned().collect::<Vec<_>>();
-        Watch::of(self.snapshot.state(), watched, inserted, all)
+        Watch::of(&self.snapshot.state, watched, inserted, all)
     }
 
     const fn ensure_open(&self) -> StorageResult<()> {
@@ -193,7 +193,7 @@ impl StorageTransaction for Transaction<'_> {
         let stored = StoredDocument::new(*id, current.next()?, document)?;
         self.put(collection, &stored);
         self.counts.1 += 1;
-        Ok(ReplaceResult::new(current, stored))
+        Ok(ReplaceResult::new(stored))
     }
 
     fn delete(&mut self, collection: &CollectionId, id: &DocumentId, precondition: VersionPrecondition) -> StorageResult<DeleteResult> {
@@ -214,7 +214,7 @@ impl StorageTransaction for Transaction<'_> {
     /// document fails (a conflict) or, for an insert, is not refused.
     fn spill(&mut self) -> StorageResult<bool> {
         self.ensure_open()?;
-        self.spilled.get_or_insert_default().add(self.backend, self.snapshot.state(), &self.entries, &mut self.scratch)?;
+        self.spilled.get_or_insert_default().add(self.backend, &self.snapshot.state, &self.entries, &mut self.scratch)?;
         self.staged.clear();
         self.entries.clear();
         Ok(true)
@@ -226,26 +226,18 @@ impl StorageTransaction for Transaction<'_> {
         let (inserted, replaced, deleted) = self.counts;
         let (result, watch) = (CommitResult::new(inserted, replaced, deleted), self.watched());
         if let Some(mut spilled) = self.spilled.take() {
-            if let Err(error) = spilled.add(self.backend, self.snapshot.state(), &self.entries, &mut self.scratch) {
+            if let Err(error) = spilled.add(self.backend, &self.snapshot.state, &self.entries, &mut self.scratch) {
                 spilled.discard(self.backend);
                 return Err(error);
             }
             // The snapshot stays: what the spilled writes remove names its segments.
-            return self.backend.commit_spilled(self.snapshot.state(), &watch, spilled, result);
+            return self.backend.commit_spilled(Some((&self.snapshot.state, &watch)), spilled, result);
         }
         let (backend, entries) = (self.backend, std::mem::take(&mut self.entries));
         // Release the snapshot first: the commit can then update the state in
         // place instead of copying the shared delta.
         drop(self);
         backend.commit(Commit { entries, result, watch })
-    }
-
-    fn rollback(mut self: Box<Self>) -> StorageResult<()> {
-        self.ensure_open()?;
-        self.closed = true;
-        self.staged.clear();
-        self.entries.clear();
-        Ok(())
     }
 }
 

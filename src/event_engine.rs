@@ -72,21 +72,31 @@ pub struct EventEngineSnapshot {
 /// One connection-local event subscription.
 #[derive(Debug)]
 pub struct EventSubscription {
-    id: u64,
     receiver: Receiver<Event>,
+    end: SubscriptionEnd,
+}
+
+/// Ends a subscription once dropped, its own or any copy: its `recv` then fails once the events already queued are
+/// taken. A thread waiting in `recv` can thus be ended from another one.
+#[derive(Debug, Clone)]
+pub struct SubscriptionEnd {
+    id: u64,
     subscribers: Arc<Mutex<BTreeMap<u64, Subscriber>>>,
 }
 
 impl EventSubscription {
     #[must_use]
-    pub const fn id(&self) -> u64 { self.id }
+    pub const fn id(&self) -> u64 { self.end.id }
 
     pub fn recv(&self) -> Result<Event, mpsc::RecvError> { self.receiver.recv() }
 
     pub fn try_recv(&self) -> Result<Event, mpsc::TryRecvError> { self.receiver.try_recv() }
+
+    #[must_use]
+    pub fn end(&self) -> SubscriptionEnd { self.end.clone() }
 }
 
-impl Drop for EventSubscription {
+impl Drop for SubscriptionEnd {
     fn drop(&mut self) {
         self.subscribers
             .lock()
@@ -100,11 +110,6 @@ impl Drop for EventSubscription {
 pub struct HeartbeatHandle {
     stop: Option<mpsc::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
-}
-
-impl HeartbeatHandle {
-    /// Stops the producer and waits for its thread, as dropping does.
-    pub fn stop(self) {}
 }
 
 impl Drop for HeartbeatHandle {
@@ -188,7 +193,6 @@ impl EventEngine {
         }
     }
 
-    #[must_use]
     pub fn publish(&self, event: Event) -> bool {
         let event_type = event.event_type.clone();
         let event_id = event.id.clone();
@@ -229,7 +233,6 @@ impl EventEngine {
         }
     }
 
-    #[must_use]
     pub fn publish_to(&self, audience: Audience, event_type: &str, payload: Value) -> bool {
         let sequence = self.next_event.fetch_add(1, Ordering::Relaxed);
         self.publish(Event::new(
@@ -241,7 +244,6 @@ impl EventEngine {
         ))
     }
 
-    #[must_use]
     pub fn publish_global(&self, event_type: &str, payload: Value) -> bool {
         self.publish_to(Audience::Global, event_type, payload)
     }
@@ -260,11 +262,7 @@ impl EventEngine {
                     sender,
                 },
             );
-        EventSubscription {
-            id,
-            receiver,
-            subscribers: Arc::clone(&self.subscribers),
-        }
+        EventSubscription { receiver, end: SubscriptionEnd { id, subscribers: Arc::clone(&self.subscribers) } }
     }
 
     #[must_use]
@@ -353,6 +351,7 @@ fn matches_types(filters: &[String], event_type: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    impl super::HeartbeatHandle { pub(crate) fn stop(self) {} }
     use super::*;
     #[test] fn exact_and_prefix_subscriptions_receive_matching_events() { let engine = EventEngine::new(8); let subscription = engine.subscribe(vec!["query.*".to_owned()]); assert!(engine.publish_global("query.started", json!({ "id": 1 }))); let event = subscription .receiver .recv_timeout(Duration::from_secs(1)) .unwrap(); assert_eq!(event.event_type, "query.started"); }
     #[test] fn unmatched_events_are_not_delivered() { let engine = EventEngine::new(8); let subscription = engine.subscribe(vec!["sharing.*".to_owned()]); assert!(engine.publish_global("query.started", json!({}))); assert!(subscription .receiver .recv_timeout(Duration::from_millis(50)) .is_err()); }

@@ -95,9 +95,6 @@ impl ValueIndex {
         Self { entries, by_word, by_any, common, axis_words }
     }
 
-    pub fn len(&self) -> usize { self.entries.len() }
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
-
     /// Whether a whole name of the axis of `entry` (singular or plural) stands at most two words before the value at
     /// `at` (« le client Martin », « la famille 30 ») or right after it (« the Lyon branch »).
     fn hinted(&self, entry: &Entry, request: &[String], at: usize, len: usize) -> bool {
@@ -211,6 +208,11 @@ impl ValueIndex {
     }
 }
 
+/// The values an axis keeps in the index. An axis with more (an identifier, the communes of a large table) is left to
+/// `place.search`: each query reads one value more than this, and an axis that reaches it is not indexed (reading and
+/// indexing its tens of thousands of values took most of a Place model's load, wip/ASK_LATENCE_R730.md).
+pub const AXIS_VALUES: usize = 5_000;
+
 /// The queries reading the values of a Place from its `place.schema` answer: (axis, query giving `code` and `label`).
 /// A table that provides a referential gives its codes and labels; an axis naming its `values` reads them there; any
 /// other axis reads its distinct values. An axis tied to a referential (`dimension`) reads the referential instead,
@@ -223,7 +225,7 @@ pub fn value_queries(schema: &JsonValue) -> Vec<(String, String)> {
         if !name.is_empty() && !collection.is_empty() { referentials.insert(name.to_owned(), collection.to_owned()); }
     }
     for (name, collection) in &referentials {
-        out.push((name.clone(), format!("on {collection} | where exists(code) | select code, coalesce(label, code) as label")));
+        out.push((name.clone(), format!("on {collection} | where exists(code) | select code, coalesce(label, code) as label | limit {}", AXIS_VALUES + 1)));
     }
     for collection in schema["collections"].as_array().into_iter().flatten() {
         let name = collection["name"].as_str().unwrap_or_default();
@@ -235,9 +237,9 @@ pub fn value_queries(schema: &JsonValue) -> Vec<(String, String)> {
             let values = &field["values"];
             if let (Some(source), Some(code)) = (values["source"].as_str(), values["code"].as_str()) {
                 let label = values["label"].as_str().unwrap_or(code);
-                out.push((axis.clone(), format!("on {source} | where exists({code}) | group | by {code} as code | first {label} as label | end")));
+                out.push((axis.clone(), format!("on {source} | where exists({code}) | group | by {code} as code | first {label} as label | end | limit {}", AXIS_VALUES + 1)));
             }
-            out.push((axis, format!("on {name} | where exists({field_name}) and {field_name} != null and {field_name} != \"\" | group | by {field_name} as code | end | derive label = code")));
+            out.push((axis, format!("on {name} | where exists({field_name}) and {field_name} != null and {field_name} != \"\" | group | by {field_name} as code | end | limit {} | derive label = code", AXIS_VALUES + 1)));
         }
     }
     out
@@ -266,5 +268,6 @@ mod tests {
     #[test] fn normalize_folds_case_accents_and_punctuation() { assert_eq!(normalize("Évolution du CA — l'Agence  Lyon !"), "evolution du ca l agence lyon"); assert!(near("peinture", "peintur")); assert!(!near("lyon", "lyons")); }
     #[test] fn values_are_found_by_label_code_distinctive_or_rare_words_and_typos() { assert_eq!(top("combien on a vendu au client MARTIN SAS cette année ?"), [pair("ventes.client", "MARTIN SAS")]); assert_eq!(top("ventes de la famille 30 par mois"), [pair("ventes.family", "Famille 30")]); assert_eq!(top("comment se porte l'agence de Lyon ?").first(), Some(&pair("org", "LYO01"))); assert_eq!(top("Revenue for client type 4110 by month"), [pair("ventes.client_type", "4110")]); assert_eq!(top("ventes de la famille peinture cette année"), [pair("ventes.family", "PEINT")]); assert_eq!(top("ventes de la famille peintre"), [pair("ventes.family", "PEINT")]); assert_eq!(top("CA du client Dubois en 2025"), [pair("ventes.client", "DUBOIS DISTRIBUTION")]); assert_eq!(top("monthly sales of LEROY BTP"), [pair("ventes.client", "LEROY BTP")]); }
     #[test] fn common_words_years_and_legal_forms_find_nothing() { for text in ["les ventes de 2025 par famille", "chiffre d'affaires et marge des sociétés SAS", "top 10 des clients par CA en 2025", "budget de trésorerie"] { assert_eq!(top(text), Vec::<(String, String)>::new(), "{text}"); } }
+    #[test] fn every_value_query_reads_one_value_past_the_cap() { let schema = serde_json::json!({"referentials": [{"name": "org", "collection": "org"}], "collections": [{"name": "ventes", "fields": [{"name": "client", "role": "axis", "values": {"source": "clients", "code": "client"}}]}]}); assert!(value_queries(&schema).iter().all(|(_, query)| query.contains(&format!("| limit {}", AXIS_VALUES + 1)))); }
     #[test] fn value_queries_read_referentials_declared_values_and_distinct_axes() { let schema = serde_json::json!({"referentials": [{"name": "org", "collection": "org"}], "collections": [{"name": "org", "fields": [{"name": "code", "role": "axis"}]}, {"name": "ventes", "fields": [{"name": "revenue", "role": "measure"}, {"name": "client", "role": "axis", "values": {"source": "ventes_clients", "code": "client", "label": "name"}}, {"name": "entity", "role": "axis", "dimension": "org"}]}]}); let queries = value_queries(&schema); assert_eq!(queries.iter().map(|(axis, _)| axis.as_str()).collect::<Vec<_>>(), ["org", "ventes.client", "ventes.client", "ventes.entity"]); assert!(queries[1].1.starts_with("on ventes_clients | where exists(client) | group | by client as code | first name as label")); }
 }

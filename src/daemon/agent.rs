@@ -95,8 +95,50 @@ impl fmt::Debug for LocalAgentInvoker<'_> {
 }
 
 #[cfg(feature = "agent")]
+impl LocalAgentInvoker<'_> {
+    /// The local database, when the node serves it.
+    fn database(&self, operation: &str) -> Result<&Engine, AgentError> {
+        if !self.settings.service_capabilities.contains(ServiceCapability::Database) {
+            return Err(AgentError::capability(operation, "local database capability is disabled"));
+        }
+        self.engine.ok_or_else(|| AgentError::capability(operation, "local database engine is unavailable"))
+    }
+}
+
+/// `operation` failed with `error`.
+#[cfg(feature = "agent")]
+fn failed<E: fmt::Display>(operation: &str) -> impl Fn(E) -> AgentError + '_ {
+    move |error| AgentError::capability(operation, error.to_string())
+}
+
+/// `operation` answered by a refusal: its message.
+#[cfg(feature = "agent")]
+fn refused(operation: &str, response: QueryResponse) -> AgentError {
+    AgentError::capability(operation, match response { QueryResponse::Error { error, .. } => error.message, other => format!("{other:?}") })
+}
+
+#[cfg(feature = "agent")]
 impl AgentCapabilityInvoker for LocalAgentInvoker<'_> {
-    fn invoke( &mut self, operation: &str, data: JsonValue, ) -> Result<AgentCapabilityResponse, AgentError> {
+    fn changes(&mut self, queries: &[String]) -> Option<JsonValue> {
+        let engine = self.database("query.execute").ok()?;
+        let (scope, mut reads) = (self.context.scope(), Vec::new());
+        for query in queries {
+            // Prepared as `query.execute` prepares it: a view is the collections it reads.
+            let query = crate::view::prepare(engine, Some(&scope), query, &Default::default()).and_then(|query| crate::view::literals(engine, &query)).ok()?;
+            let planned = engine.plan(&parse_pipeline(&query).ok()?).ok()?;
+            reads.push(planned.physical().source.collection.to_string());
+            crate::view::collect_reads(planned.physical().operators(), &mut reads);
+        }
+        reads.sort();
+        reads.dedup();
+        reads.iter().map(|read| engine.change_token(read, Some(&self.context.place_id)).map(|token| serde_json::json!([read, token]))).collect::<Option<Vec<_>>>().map(JsonValue::from)
+    }
+
+    fn invoke(&mut self, operation: &str, data: JsonValue) -> Result<AgentCapabilityResponse, AgentError> { self.invoke_drafting(operation, data, &mut |_| true) }
+
+    fn invoke_drafting(&mut self, operation: &str, data: JsonValue, draft: &mut dyn FnMut(String) -> bool) -> Result<AgentCapabilityResponse, AgentError> {
+        #[cfg(not(feature = "llm"))]
+        let _ = draft;
         match operation {
             "llm.generate" => {
                 #[cfg(feature = "llm")]
@@ -106,14 +148,15 @@ impl AgentCapabilityInvoker for LocalAgentInvoker<'_> {
                     }
                     let service = self.settings.llm_service.as_ref()
                         .ok_or_else(|| AgentError::capability(operation, "local llm provider is unavailable"))?;
-                    let input = serde_json::from_value(data)
-                        .map_err(|error| AgentError::capability(operation, error.to_string()))?;
-                    let mut run = service.schedule(self.owner.clone())
-                        .map_err(|error| AgentError::capability(operation, error.to_string()))?;
-                    let run_id = run.run_id();
+                    let input: crate::operation::LlmGenerateInput = serde_json::from_value(data)
+                        .map_err(failed(operation))?;
+                    let mut run = service.schedule(self.owner.clone(), input.background)
+                        .map_err(failed(operation))?;
+                    let run_id = run.run_id;
                     let mut partials = Vec::new();
                     let statistics = service.generate(&mut run, &input, |event| {
                         partials.push(match event {
+                            LlmGenerationEvent::Draft(text) => return draft(text),
                             LlmGenerationEvent::Text(text) => serde_json::json!({
                                 "type":"token",
                                 "runId":run_id,
@@ -128,7 +171,7 @@ impl AgentCapabilityInvoker for LocalAgentInvoker<'_> {
                             }),
                         });
                         true
-                    }).map_err(|error| AgentError::capability(operation, error.to_string()))?;
+                    }).map_err(failed(operation))?;
                     return Ok(AgentCapabilityResponse::stream(
                         partials,
                         Some(serde_json::json!({
@@ -153,9 +196,9 @@ impl AgentCapabilityInvoker for LocalAgentInvoker<'_> {
                 if data.str_field("placeId") != Some(self.context.place_id.as_str()) {
                     return Err(AgentError::capability(operation, "the Agent reads the schema of its own Place only"));
                 }
-                super::place_ops::place_schema_for(engine, RequestId::Number(0), &self.context.principal, &self.context.place_id)
+                super::place_ops::place_schema_for(Cx::node(engine), &self.context.principal, &self.context.place_id)
                     .map(AgentCapabilityResponse::message)
-                    .map_err(|error| AgentError::capability(operation, match error { QueryResponse::Error { error, .. } => error.message, other => format!("{other:?}") }))
+                    .map_err(|error| refused(operation, error))
             }
             "place.search" => {
                 #[cfg(feature = "search")]
@@ -163,15 +206,15 @@ impl AgentCapabilityInvoker for LocalAgentInvoker<'_> {
                     let engine = self.engine
                         .ok_or_else(|| AgentError::capability(operation, "local database engine is unavailable"))?;
                     let mut input: crate::operation::PlaceSearchInput = serde_json::from_value(data)
-                        .map_err(|error| AgentError::capability(operation, error.to_string()))?;
+                        .map_err(failed(operation))?;
                     if input.place_id != self.context.place_id {
                         return Err(AgentError::capability(operation, "the Agent searches its own Place only"));
                     }
                     crate::operation::OperationPayload::validate(&mut input, operation)
-                        .map_err(|error| AgentError::capability(operation, error.to_string()))?;
-                    super::place_ops::place_search_for(engine, Some(&self.settings.files_path), RequestId::Number(0), &self.context.principal, None, &input)
+                        .map_err(failed(operation))?;
+                    super::place_ops::place_search_for(Cx::node(engine), Some(&self.settings.files_path), &self.context.principal, None, Some(self.context), &input)
                         .map(AgentCapabilityResponse::message)
-                        .map_err(|error| AgentError::capability(operation, match error { QueryResponse::Error { error, .. } => error.message, other => format!("{other:?}") }))
+                        .map_err(|error| refused(operation, error))
                 }
                 #[cfg(not(feature = "search"))]
                 {
@@ -180,50 +223,69 @@ impl AgentCapabilityInvoker for LocalAgentInvoker<'_> {
                 }
             }
             "collections.list" => {
-                if !self.settings.service_capabilities.contains(ServiceCapability::Database) {
-                    return Err(AgentError::capability(operation, "local database capability is disabled"));
-                }
-                let engine = self.engine
-                    .ok_or_else(|| AgentError::capability(operation, "local database engine is unavailable"))?;
+                let engine = self.database(operation)?;
                 let collections = list_storage_collections(
                     engine,
                     false,
                     Some(&self.context.place_id),
                     self.context.app_instance_id.as_deref(),
-                ).map_err(|error| AgentError::capability(operation, error))?;
+                ).map_err(failed(operation))?;
+                // With those its Apps declare and no row holds yet: the client referential asked for is there, empty.
+                let stored = collections.iter().filter_map(|item| item.str_field("name").map(str::to_owned)).collect::<Vec<_>>();
+                let schema = super::place_ops::place_schema_for(Cx::node(engine), &self.context.principal, &self.context.place_id).unwrap_or_default();
+                let declared = super::place_ops::declared_only(&schema, &stored).into_iter().map(|name| serde_json::json!({"name": name, "system": false, "rows": "none: declared by an App, never imported"}));
                 Ok(AgentCapabilityResponse::message(
-                    serde_json::json!({"collections":collections}),
+                    serde_json::json!({"collections": collections.into_iter().chain(declared).collect::<Vec<_>>()}),
                 ))
             }
-            "query.execute" => {
-                if !self.settings.service_capabilities.contains(ServiceCapability::Database) {
-                    return Err(AgentError::capability(operation, "local database capability is disabled"));
+            "place.links" => {
+                let engine = self.database(operation)?;
+                let mut input: crate::operation::PlaceLinksInput = serde_json::from_value(data).map_err(failed(operation))?;
+                crate::operation::OperationPayload::validate(&mut input, operation).map_err(failed(operation))?;
+                if input.place_id != self.context.place_id || input.app_instance_id != self.context.app_instance_id {
+                    return Err(AgentError::capability(operation, "the Agent reads the links of its own Place only"));
                 }
-                let engine = self.engine
-                    .ok_or_else(|| AgentError::capability(operation, "local database engine is unavailable"))?;
+                super::place_ops::place_links_for(Cx::node(engine), Some(self.context), &input)
+                    .map(AgentCapabilityResponse::message)
+                    .map_err(|error| refused(operation, error))
+            }
+            "collections.describe" => {
+                let engine = self.database(operation)?;
+                let collection = data.str_field("collection").ok_or_else(|| AgentError::capability(operation, "collection is required"))?;
+                let (profile, stale) = crate::describe::describe(engine, Some(&self.context.scope()), collection).map_err(failed(operation))?;
+                Ok(AgentCapabilityResponse::message(super::place_ops::with_declared_fields(Cx::node(engine), &self.context.principal, &self.context.place_id, collection, crate::describe::to_json(&profile, stale))))
+            }
+            "query.execute" => {
+                let engine = self.database(operation)?;
                 let query = data.str_field("query")
                     .ok_or_else(|| AgentError::capability(operation, "query is required"))?;
                 // What the Agent asks for may not read a system collection; a view of the Place, prepared into what it
-                // reads, may.
-                if !query.trim_start().starts_with("on view ") {
-                    let access = QueryAccess::analyze(query)
-                        .map_err(|error| AgentError::capability(operation, error))?;
-                    if access.collection.starts_with('_') {
-                        return Err(AgentError::capability(operation, "Agent queries cannot access system collections"));
-                    }
-                }
-                // Prepared as query.execute prepares a Place read: its views and `let` queries within the Agent's scope.
-                let query = crate::view::prepare(engine, Some(&self.context.scope()), query, &serde_json::Map::new())
+                // reads, may. The queries of its `let`s are held to the same before they run, the query they bind after.
+                let allowed = |query: &str| {
+                    if query.trim_start().starts_with("on view ") { return Ok(()); }
+                    let access = QueryAccess::analyze(query).map_err(failed(operation))?;
+                    if access.collection.starts_with('_') { return Err(AgentError::capability(operation, "Agent queries cannot access system collections")); }
+                    Ok(())
+                };
+                let (lets, bound) = crate::query::let_queries(query).map_err(|message| AgentError::capability(operation, message))?;
+                let plain = !query.trim_start().starts_with("let");
+                if plain { allowed(query)?; }
+                for query in &lets { allowed(query)?; }
+                // Prepared as query.execute prepares a Place read: its views and `let` queries within the Agent's scope,
+                // with the parameters a view takes (`$end` of the finance indicators).
+                let params = data.get("params").and_then(JsonValue::as_object).cloned().unwrap_or_default();
+                let query = crate::view::prepare(engine, Some(&self.context.scope()), query, &params)
                     .and_then(|query| crate::view::literals(engine, &query))
                     .map_err(|message| AgentError::capability(operation, message))?;
                 let query = query.as_str();
+                if !plain && !bound.starts_with("on view ") { allowed(query)?; }
                 if data.bool_field("readOnly") != Some(true) {
                     return Err(AgentError::capability(operation, "Agent database queries must set readOnly=true"));
                 }
                 let pipeline = parse_pipeline(query)
-                    .map_err(|error| AgentError::capability(operation, error.to_string()))?;
+                    .map_err(failed(operation))?;
                 let plan = crate::query::Planner::new().plan(&pipeline)
-                    .map_err(|error| AgentError::capability(operation, error.to_string()))?;
+                    .map_err(failed(operation))?;
                 if plan.is_write() {
                     return Err(AgentError::capability(operation, "read-only Agent query attempted to mutate storage"));
                 }
@@ -252,8 +314,7 @@ impl AgentCapabilityInvoker for LocalAgentInvoker<'_> {
                         .ok_or_else(|| AgentError::capability(operation, "files.list requires an AppInstance scope"))?;
                     let parent_id = data.str_field("parentId");
                     let entries = list_file_entries(
-                        engine,
-                        RequestId::Number(0),
+                        Cx::node(engine),
                         &self.context.place_id,
                         instance_id,
                         parent_id,
@@ -301,17 +362,17 @@ impl AgentCapabilityInvoker for GatewayAgentInvoker {
         let id = RequestId::Number(self.next_id);
         self.next_id = self.next_id.saturating_add(1);
         let request_id = serde_json::to_value(id)
-            .map_err(|error| AgentError::capability(operation, error.to_string()))?;
+            .map_err(failed(operation))?;
         let request = OperationRequest::new(id, operation, data);
         let value = serde_json::to_value(&request)
-            .map_err(|error| AgentError::capability(operation, error.to_string()))?;
+            .map_err(failed(operation))?;
         write_gateway_message(&mut self.websocket, &value)
-            .map_err(|error| AgentError::capability(operation, error))?;
+            .map_err(failed(operation))?;
 
         let mut partials = Vec::new();
         loop {
             let Some(message) = read_gateway_message(&mut self.websocket)
-                .map_err(|error| AgentError::capability(operation, error))?
+                .map_err(failed(operation))?
             else {
                 return Err(AgentError::capability(operation, "Gateway closed before capability response completed"));
             };
@@ -351,11 +412,66 @@ impl AgentCapabilityInvoker for GatewayAgentInvoker {
     }
 }
 
+/// The capability of the Place each sub-call of a delegated Agent needs, as the Gateway routes it (og-gateway
+/// `handleDelegatedAgentOperation`; `place.schema` is read on the Authority): the eight operations of the delegation.
+#[cfg(all(feature = "agent", feature = "fabric"))]
+const SUB_CALLS: [(&str, ServiceCapability); 8] = [
+    ("llm.generate", ServiceCapability::Llm), ("query.execute", ServiceCapability::Database), ("place.search", ServiceCapability::Database),
+    ("collections.list", ServiceCapability::Database), ("collections.describe", ServiceCapability::Database), ("place.links", ServiceCapability::Database),
+    ("file.list", ServiceCapability::Files), ("place.schema", ServiceCapability::Auth),
+];
+
+/// An Agent the Gateway delegated here. The sub-calls whose capability this node provides for the Place (the
+/// delegation's `localCapabilities`) run here, under the delegated context, as the provider would run them; the others
+/// go through the Gateway as before. With all of them here, no Gateway connection is opened: a sub-call no longer makes
+/// a round trip through it, twice over the network when it is on another machine (wip/ASK_LATENCE_R730.md, lever 2).
+#[cfg(all(feature = "agent", feature = "fabric"))]
+#[derive(Debug)]
+pub(super) struct DelegatedAgentInvoker<'a> {
+    local: LocalAgentInvoker<'a>,
+    here: ServiceCapabilities,
+    gateway: Option<GatewayAgentInvoker>,
+}
+
+#[cfg(all(feature = "agent", feature = "fabric"))]
+impl<'a> DelegatedAgentInvoker<'a> {
+    pub(super) fn new(local: LocalAgentInvoker<'a>, here: ServiceCapabilities, token: &str) -> Result<Self, AgentError> {
+        let gateway = if SUB_CALLS.iter().all(|(_, capability)| here.contains(*capability)) { None } else { Some(GatewayAgentInvoker::connect(local.settings, token)?) };
+        Ok(Self { local, here, gateway })
+    }
+}
+
+#[cfg(all(feature = "agent", feature = "fabric"))]
+impl AgentCapabilityInvoker for DelegatedAgentInvoker<'_> {
+    fn changes(&mut self, queries: &[String]) -> Option<JsonValue> { self.here.contains(ServiceCapability::Database).then(|| self.local.changes(queries)).flatten() }
+
+    fn invoke(&mut self, operation: &str, data: JsonValue) -> Result<AgentCapabilityResponse, AgentError> { self.invoke_drafting(operation, data, &mut |_| true) }
+
+    fn invoke_drafting(&mut self, operation: &str, mut data: JsonValue, draft: &mut dyn FnMut(String) -> bool) -> Result<AgentCapabilityResponse, AgentError> {
+        let here = SUB_CALLS.iter().any(|(name, capability)| *name == operation && self.here.contains(*capability));
+        match &mut self.gateway {
+            Some(gateway) if !here => {
+                // A provider before them refuses these fields; they only save a recomputation, a wait or a wait to read.
+                if let Some(data) = data.as_object_mut().filter(|_| operation == "llm.generate") { for field in ["cacheSeed", "background", "drafts"] { data.remove(field); } }
+                gateway.invoke(operation, data)
+            }
+            _ => self.local.invoke_drafting(operation, data, draft),
+        }
+    }
+}
+
+/// Who runs an Agent's LLM generations: `principal` in the Place (and App) of `context`.
+#[cfg(feature = "agent")]
+pub(super) fn agent_owner(principal: &Principal, context: &ExecutionContext) -> String {
+    let principal = match principal { Principal::Anonymous => "anonymous".to_owned(), Principal::Identity { identity_id, device_id } => format!("{identity_id}/{device_id}") };
+    format!("agent:{principal}|{}|{}", context.place_id, context.app_instance_id.as_deref().unwrap_or(""))
+}
+
 #[cfg(feature = "agent")]
 pub(super) enum OgdAgentInvoker<'a> {
     Local(LocalAgentInvoker<'a>),
     #[cfg(feature = "fabric")]
-    Gateway(Box<GatewayAgentInvoker>),
+    Delegated(Box<DelegatedAgentInvoker<'a>>),
 }
 
 #[cfg(feature = "agent")]
@@ -364,23 +480,33 @@ impl fmt::Debug for OgdAgentInvoker<'_> {
         match self {
             Self::Local(value) => value.fmt(formatter),
             #[cfg(feature = "fabric")]
-            Self::Gateway(value) => value.fmt(formatter),
+            Self::Delegated(value) => value.fmt(formatter),
         }
     }
 }
 
 #[cfg(feature = "agent")]
 impl AgentCapabilityInvoker for OgdAgentInvoker<'_> {
-    fn invoke( &mut self, operation: &str, data: JsonValue, ) -> Result<AgentCapabilityResponse, AgentError> {
+    fn changes(&mut self, queries: &[String]) -> Option<JsonValue> {
+        match self {
+            Self::Local(value) => value.changes(queries),
+            #[cfg(feature = "fabric")]
+            Self::Delegated(value) => value.changes(queries),
+        }
+    }
+
+    fn invoke(&mut self, operation: &str, data: JsonValue) -> Result<AgentCapabilityResponse, AgentError> { self.invoke_drafting(operation, data, &mut |_| true) }
+
+    fn invoke_drafting(&mut self, operation: &str, data: JsonValue, draft: &mut dyn FnMut(String) -> bool) -> Result<AgentCapabilityResponse, AgentError> {
         let provider = match self {
             Self::Local(_) => "local",
             #[cfg(feature = "fabric")]
-            Self::Gateway(_) => "gateway",
+            Self::Delegated(_) => "delegated",
         };
         let response = match self {
-            Self::Local(value) => value.invoke(operation, data),
+            Self::Local(value) => value.invoke_drafting(operation, data, draft),
             #[cfg(feature = "fabric")]
-            Self::Gateway(value) => value.invoke(operation, data),
+            Self::Delegated(value) => value.invoke_drafting(operation, data, draft),
         }?;
         if operation == "llm.generate" && debug::enabled(DebugTopic::Agent) {
             let mut output = String::new();

@@ -26,6 +26,7 @@
 mod codec;
 mod column;
 mod encoding;
+pub mod chain;
 mod history;
 mod manifest;
 mod read;
@@ -33,6 +34,7 @@ mod segment;
 mod tx;
 mod usage;
 mod delta;
+mod load;
 mod wal;
 
 use std::{
@@ -49,11 +51,11 @@ use self::{
 };
 use super::{
     super::{
-        common::{ensure_version, next_generation}, history::{temporal_read, CommitRecord, HistoryEvent, HistoryOp, HistorySource, HistoryWriter}, CollectionId, CommitResult, DocumentId, DocumentVersion, StorageError,
+        common::{ensure_version, next_generation}, history::{commit_documents, owner_of, summarized, temporal_read, ChangeCounts, CommitRecord, HistoryEvent, Owner, HistoryOp, HistorySource, HistoryWriter}, CollectionId, CommitResult, DocumentId, DocumentVersion, StorageError,
         StorageEngine, StorageMutation, StorageRead, StorageResult, StorageTransaction, StoredDocument, Temporal, TemporalCache,
     },
 };
-use crate::model::{Document, FieldName};
+use crate::model::{Document, FieldName, Value};
 
 /// On-disk format version of Glacier stores.
 pub const GLACIER_FORMAT_VERSION: u16 = 6;
@@ -135,7 +137,7 @@ impl<'s> OpenGroup<'s> {
     /// `open`, reopened on group `index` of `segment` unless already there.
     fn at<'o>(open: &'o mut Option<Self>, segment: &'s Segment, index: usize) -> StorageResult<&'o mut Self> {
         if open.as_ref().is_none_or(|group| !std::ptr::eq(group.segment, segment) || group.index != index) {
-            let columns = (0..segment.fields().len()).map(|field| segment.column(index, field)).collect::<StorageResult<Vec<_>>>()?;
+            let columns = (0..segment.fields.len()).map(|field| segment.column(index, field)).collect::<StorageResult<Vec<_>>>()?;
             *open = Some(Self { segment, index, group: segment.group(index)?, cursors: vec![RankCursor::default(); columns.len()], columns });
         }
         Ok(open.as_mut().expect("group opened above"))
@@ -144,9 +146,9 @@ impl<'s> OpenGroup<'s> {
     /// Version and document of a group row.
     fn read(&mut self, local: usize) -> StorageResult<(u64, Document)> {
         let mut document = Document::new();
-        for ((column, cursor), name) in self.columns.iter().zip(&mut self.cursors).zip(self.segment.fields()) {
+        for ((column, cursor), name) in self.columns.iter().zip(&mut self.cursors).zip(&self.segment.fields) {
             if let Some(column) = column {
-                if let Some(value) = cell_value(column.get_ranked(local, cursor)?, None)? {
+                if let Some(value) = cell_value(column.get_ranked(local, cursor)?, Some(column), None)? {
                     document.insert(name.clone(), value);
                 }
             }
@@ -154,11 +156,21 @@ impl<'s> OpenGroup<'s> {
         Ok((self.group.versions.get(local), document))
     }
 
+    /// Whose a group row is: its texts `_place` and `_app_instance`.
+    fn owner(&mut self, local: usize) -> StorageResult<Owner> {
+        let mut owner: Owner = (None, None);
+        for ((column, cursor), name) in self.columns.iter().zip(&mut self.cursors).zip(&self.segment.fields) {
+            let slot = match name.as_str() { crate::helpers::PLACE_SCOPE_FIELD => &mut owner.0, crate::helpers::APP_INSTANCE_SCOPE_FIELD => &mut owner.1, _ => continue };
+            if let Some(Value::String(text)) = column.as_ref().map(|column| cell_value(column.get_ranked(local, cursor)?, Some(column), None)).transpose()?.flatten() { *slot = Some(text); }
+        }
+        Ok(owner)
+    }
+
     /// Counts into `facts` the field and fact slot of each value of a group row.
     fn count_facts(&mut self, local: usize, facts: &mut BTreeMap<FieldName, [u64; FACTS]>) -> StorageResult<()> {
-        for ((column, cursor), name) in self.columns.iter().zip(&mut self.cursors).zip(self.segment.fields()) {
+        for ((column, cursor), name) in self.columns.iter().zip(&mut self.cursors).zip(&self.segment.fields) {
             if let Some(fact) = column.as_ref().map(|column| column.fact(local, cursor)).transpose()?.flatten() {
-                facts.entry(name.clone()).or_insert([0; FACTS])[fact] += 1;
+                match facts.get_mut(name.as_str()) { Some(slots) => slots[fact] += 1, None => facts.entry(name.clone()).or_insert([0; FACTS])[fact] += 1 }
             }
         }
         Ok(())
@@ -192,11 +204,7 @@ impl Collection {
         Ok(match self.locate(key, scratch)? {
             None => None,
             Some(Location::Delta) => Some(DocumentVersion::new(self.delta[&key].version)),
-            Some(Location::Segment { part, row }) => {
-                let segment = &self.segments[part].segment;
-                let group = segment.group(segment.group_of(row))?;
-                Some(DocumentVersion::new(group.versions.get((row - group.first_row) as usize)))
-            }
+            Some(Location::Segment { part, row }) => Some(DocumentVersion::new(self.segments[part].segment.version(row)?)),
         })
     }
 
@@ -253,13 +261,17 @@ impl Collection {
 }
 
 /// Field and fact slot of each value of `document`.
-fn facts_of(document: &Document) -> impl Iterator<Item = (FieldName, usize)> + '_ {
-    document.iter().map(|(name, value)| (name.clone(), fact_index(value)))
+fn facts_of(document: &Document) -> impl Iterator<Item = (&FieldName, usize)> + '_ {
+    document.iter().map(|(name, value)| (name, fact_index(value)))
 }
 
-fn add_facts(facts: &mut BTreeMap<FieldName, [u64; FACTS]>, values: impl IntoIterator<Item = (FieldName, usize)>) {
+/// Counts each value's fact slot; a field name is cloned only the first time.
+fn add_facts<'a>(facts: &mut BTreeMap<FieldName, [u64; FACTS]>, values: impl IntoIterator<Item = (&'a FieldName, usize)>) {
     for (name, fact) in values {
-        facts.entry(name).or_insert([0; FACTS])[fact] += 1;
+        match facts.get_mut(name.as_str()) {
+            Some(slots) => slots[fact] += 1,
+            None => facts.entry(name.clone()).or_insert([0; FACTS])[fact] += 1,
+        }
     }
 }
 
@@ -336,6 +348,8 @@ fn log_unsynced() -> StorageError { StorageError::backend("Glacier: a sync of th
 struct Change {
     /// Where the removed version is.
     removed: Option<Location>,
+    /// Whose the removed version is, when the history records the changes of each commit.
+    owner: Option<Owner>,
     put: Option<DeltaRow>,
 }
 
@@ -354,6 +368,8 @@ struct Spilled {
     collections: BTreeMap<CollectionId, SpilledCollection>,
     /// The deletes, for the history.
     deletes: Vec<LogEntry>,
+    /// What the writes do, for the history ([`change_counts`]).
+    counts: ChangeCounts,
 }
 
 #[derive(Debug, Default)]
@@ -367,9 +383,14 @@ struct SpilledCollection {
 }
 
 impl SpilledCollection {
-    fn count(&mut self, facts: impl IntoIterator<Item = (FieldName, usize)>, by: i64) {
+    fn count<'a>(&mut self, facts: impl IntoIterator<Item = (&'a FieldName, usize)>, by: i64) {
         self.live += by;
-        facts.into_iter().for_each(|(field, fact)| self.facts.entry(field).or_default()[fact] += by);
+        for (field, fact) in facts {
+            match self.facts.get_mut(field.as_str()) {
+                Some(slots) => slots[fact] += by,
+                None => self.facts.entry(field.clone()).or_default()[fact] += by,
+            }
+        }
     }
 
     /// Takes away `rows` removed versions and their facts.
@@ -387,7 +408,9 @@ impl Spilled {
     fn add(&mut self, backend: &GlacierBackend, state: &State, entries: &[LogEntry], scratch: &mut Scratch) -> StorageResult<()> {
         let mut writer = backend.writer()?;
         let history = backend.inner.history.get().is_some();
-        for (name, Planned { changes, removed }) in plan(state, entries, scratch)? {
+        let planned = plan(state, entries, scratch, backend.inner.history.get().is_some_and(|recorded| recorded.records_changes()))?;
+        if backend.inner.history.get().is_some_and(|recorded| recorded.records_changes()) { self.counts.merge(change_counts(&planned)); }
+        for (name, Planned { changes, removed }) in planned {
             let spilled = self.collections.entry(name.clone()).or_default();
             let mut sink = SegmentSink::new(&backend.inner.dir, &name, backend.inner.limits.segment_rows);
             spilled.uncount(&removed, changes.values().filter(|change| change.removed.is_some()).count() as i64);
@@ -456,7 +479,7 @@ struct Durable {
     synced_more: std::sync::Condvar,
     /// Records not yet written to the log, in commit order, and the time and author of their commits, which
     /// the timeline of a recorded history takes once they are durable.
-    pending: Mutex<(Vec<u8>, Vec<CommitRecord>)>,
+    pending: Mutex<(Vec<u8>, Vec<(CommitRecord, chain::Hash)>)>,
     /// Commits recorded (changed with `pending` locked), and those of them known durable.
     appended: AtomicU64,
     synced: AtomicU64,
@@ -479,10 +502,21 @@ struct Inner {
     durable: Durable,
     /// One purge of the history at a time ([`GlacierBackend::purge_history`]).
     purging: Mutex<()>,
+    /// Threads waiting for the writer lock: [`GlacierBackend::upgrade`] lets them pass between two segments.
+    waiting: AtomicU64,
     /// History recording, once enabled (see [`history`]).
     history: OnceLock<history::History>,
     /// Stored bytes per key value, per segment (see [`usage`]).
     usage: Mutex<usage::UsageCache>,
+    /// Decompressed texts of scans and reads, shared by every segment ([`column::TextCache`]).
+    texts: Arc<column::TextCache>,
+}
+
+impl Inner {
+    /// Segment file `number` of this store, all its rows live.
+    fn segment(&self, number: u64) -> StorageResult<SegmentPart> {
+        Ok(SegmentPart { segment: Segment::open(&segment_path(&self.dir, number), number, &self.texts)?, dead: None })
+    }
 }
 
 /// Glacier column-segment backend. Cloning shares the same store.
@@ -501,6 +535,15 @@ pub struct GlacierVerification {
     pub damaged: Vec<String>,
 }
 
+/// Segments and live rows [`GlacierBackend::upgrade`] rewrote.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct GlacierUpgrade {
+    pub segments: u64,
+    pub rows: u64,
+    #[serde(skip)]
+    last: Option<u64>,
+}
+
 /// Size and shape of a Glacier store.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct GlacierStats {
@@ -512,6 +555,8 @@ pub struct GlacierStats {
     pub delta_rows: u64,
     pub segment_bytes: u64,
     pub wal_bytes: u64,
+    /// Segments written by an older ogd, rewritten by [`GlacierBackend::upgrade`].
+    pub outdated_segments: u64,
 }
 
 /// A Glacier store of format 5 (ogd 1.x) is one file starting with `OGGLACR\0`; format 6 is a directory. Said as such,
@@ -547,12 +592,13 @@ impl GlacierBackend {
                 manifest
             }
         };
+        let texts = Arc::<column::TextCache>::default();
         let mut state = State { generation: manifest.generation, collections: BTreeMap::new() };
         let mut referenced = BTreeSet::new();
         for collection in &manifest.collections {
             let mut segments = Vec::with_capacity(collection.segments.len());
             for entry in &collection.segments {
-                let segment = Segment::open(&segment_path(&dir, entry.number), entry.number)?;
+                let segment = Segment::open(&segment_path(&dir, entry.number), entry.number, &texts)?;
                 if entry.dead.as_ref().is_some_and(|dead| dead.count() > segment.rows()) {
                     return Err(StorageError::backend("Glacier corrupt data: dead rows exceed segment rows"));
                 }
@@ -577,7 +623,7 @@ impl GlacierBackend {
             if generation != state.generation + 1 {
                 return Err(StorageError::backend("Glacier corrupt data: log generations are not consecutive"));
             }
-            let changes = plan(&state, &entries, &mut scratch)?;
+            let changes = plan(&state, &entries, &mut scratch, false)?;
             apply(&mut state, changes, generation);
             state.generation = generation;
         }
@@ -592,7 +638,7 @@ impl GlacierBackend {
             recorded.recover(state.generation);
             let _ = history.set(recorded);
         }
-        Ok(Self { inner: Arc::new(Inner { dir, _lock: lock, limits, state: RwLock::new(Arc::new(state)), writer: Mutex::new(writer), durable: Durable::default(), purging: Mutex::new(()), history, usage: Mutex::default() }) })
+        Ok(Self { inner: Arc::new(Inner { dir, _lock: lock, limits, state: RwLock::new(Arc::new(state)), writer: Mutex::new(writer), durable: Durable::default(), purging: Mutex::new(()), waiting: AtomicU64::new(0), history, usage: Mutex::default(), texts }) })
     }
 
     fn state(&self) -> StorageResult<Arc<State>> {
@@ -600,7 +646,10 @@ impl GlacierBackend {
     }
 
     fn writer(&self) -> StorageResult<MutexGuard<'_, Writer>> {
-        self.inner.writer.lock().map_err(|_| StorageError::backend("Glacier writer lock poisoned"))
+        self.inner.waiting.fetch_add(1, Ordering::AcqRel);
+        let writer = self.inner.writer.lock().map_err(|_| StorageError::backend("Glacier writer lock poisoned"));
+        self.inner.waiting.fetch_sub(1, Ordering::AcqRel);
+        writer
     }
 
     /// Current committed generation.
@@ -627,13 +676,6 @@ impl GlacierBackend {
         Ok(report)
     }
 
-    /// Visible documents across all collections.
-    pub fn document_count(&self) -> StorageResult<u64> { Ok(self.state()?.collections.values().map(|collection| collection.live).sum()) }
-
-    /// The store directory.
-    #[must_use]
-    pub fn path(&self) -> &Path { &self.inner.dir }
-
     /// Write-path counters since open.
     pub fn write_metrics(&self) -> StorageResult<GlacierWriteMetrics> { Ok(self.writer()?.metrics) }
 
@@ -650,6 +692,7 @@ impl GlacierBackend {
                 stats.segment_rows += part.segment.rows();
                 stats.dead_rows += part.dead.as_ref().map_or(0, |dead| dead.count());
                 stats.segment_bytes += part.segment.file_bytes();
+                stats.outdated_segments += u64::from(part.segment.outdated());
             }
         }
         Ok(stats)
@@ -662,7 +705,7 @@ impl GlacierBackend {
         if state.collections.values().all(|collection| collection.delta.is_empty()) && writer.wal.bytes() == 0 {
             return Ok(());
         }
-        self.flush(&mut writer, &state, None)
+        self.flush(&mut writer, &state, None, None)
     }
 
     /// Starts keeping history (see [`history`]): writes pending rows to
@@ -686,7 +729,7 @@ impl GlacierBackend {
         }
         let state = self.state()?;
         if state.collections.values().any(|collection| !collection.delta.is_empty()) || writer.wal.bytes() > 0 {
-            self.flush(&mut writer, &state, None)?;
+            self.flush(&mut writer, &state, None, None)?;
         }
         let state = self.state()?;
         let recorded = history::History::enable(&self.inner.dir, &state)?;
@@ -710,23 +753,77 @@ impl GlacierBackend {
     }
 
     /// Removes from the history the versions no read of the past needs any more, see [`history::History::purge`]:
-    /// `floor_of` gives, per Place (`_place` of a document), the time from which its past is read. Pending rows
-    /// are written to segments first; commits go on meanwhile, their events are left alone.
+    /// `floor_of` gives, per Place (`_place` of a document), how its past is kept (a time from which it is read, or
+    /// the last versions of each document); `snapshots_of`, the generations of the snapshots of a Place, whose states
+    /// are kept whatever its rule. Pending rows are written to segments first; commits go on meanwhile, their events
+    /// are left alone.
     ///
     /// # Errors
     ///
     /// Fails when the store keeps no history, or when a history file cannot be read or replaced.
-    pub fn purge_history(&self, floor_of: &dyn Fn(Option<&str>) -> Option<i64>) -> StorageResult<history::HistoryPurge> {
-        let recorded = self.inner.history.get().filter(|recorded| !recorded.journal()).ok_or_else(StorageError::history_unavailable)?;
+    /// `floor_of` answers the rule of a Place, or of a system collection (its name, `_` first) for its documents
+    /// outside any Place; `None` keeps everything.
+    pub fn purge_history(&self, floor_of: &dyn Fn(Option<&str>) -> Option<crate::storage::history::Retention>, snapshots_of: &dyn Fn(&str) -> Vec<u64>) -> StorageResult<history::HistoryPurge> {
+        self.with_history(|recorded, source| recorded.purge(source, floor_of, snapshots_of, &|| { let mut writer = self.writer()?; writer.next_file += 1; Ok(writer.next_file - 1) }))
+    }
+
+    /// `work` on the recorded history and its source, one at a time, once the store is checkpointed.
+    fn with_history<T>(&self, work: impl FnOnce(&history::History, &history::Source) -> StorageResult<T>) -> StorageResult<T> {
+        let recorded = self.inner.history.get().filter(|recorded| !recorded.journal).ok_or_else(StorageError::history_unavailable)?;
         let _one = self.inner.purging.lock().map_err(|_| StorageError::backend("Glacier purge lock poisoned"))?;
         self.checkpoint()?;
-        let (_, source) = self.history_source()?;
-        recorded.purge(&source, floor_of, &|| { let mut writer = self.writer()?; writer.next_file += 1; Ok(writer.next_file - 1) })
+        let source = self.history_source()?.1;
+        work(recorded, &source)
+    }
+
+    /// Reads the history again against its chain ([`chain`]): what was rewritten behind the store's back.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store keeps no history, or when a history file cannot be read.
+    pub fn verify_history(&self) -> StorageResult<history::ChainCheck> {
+        self.with_history(history::History::verify)
+    }
+
+    /// The last link of the chain of the history (`None`: no history, or no chain yet), to keep outside the store.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the chain cannot be read.
+    pub fn history_head(&self) -> StorageResult<Option<chain::ChainHead>> {
+        self.inner.history.get().map_or(Ok(None), history::History::chain_head)
+    }
+
+    /// Rewrites the live segments an older ogd wrote ([`Segment::outdated`]) in the current format, with the latest
+    /// encodings, as a compaction does: one at a time under the writer lock, commits going on between two. Returns
+    /// the segments and live rows rewritten.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a segment cannot be written; those rewritten before stay so.
+    pub fn upgrade(&self) -> StorageResult<GlacierUpgrade> {
+        let _one = self.inner.purging.lock().map_err(|_| StorageError::backend("Glacier purge lock poisoned"))?;
+        let mut upgrade = GlacierUpgrade::default();
+        loop {
+            // The lock is not fair: commits waiting for it take it first.
+            while upgrade.last.is_some() && self.inner.waiting.load(Ordering::Acquire) > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let mut writer = self.writer()?;
+            let state = self.state()?;
+            let Some(part) = state.collections.values().flat_map(|collection| &collection.segments).find(|part| part.segment.outdated()) else { return Ok(upgrade) };
+            let number = part.segment.number;
+            if upgrade.last == Some(number) {
+                return Err(StorageError::backend(format!("Glacier: segment {number} was not rewritten")));
+            }
+            (upgrade.segments, upgrade.rows, upgrade.last) = (upgrade.segments + 1, upgrade.rows + part.live(), Some(number));
+            self.flush(&mut writer, &state, None, Some(number))?;
+        }
     }
 
     /// Whether this store keeps history (a backup journal is not history).
     #[must_use]
-    pub fn keeps_history(&self) -> bool { self.inner.history.get().is_some_and(|recorded| !recorded.journal()) }
+    pub fn keeps_history(&self) -> bool { self.inner.history.get().is_some_and(|recorded| !recorded.journal) }
 
     /// The current state with its history source (under the writer lock, so
     /// that no log is retired while the files are listed).
@@ -739,49 +836,6 @@ impl GlacierBackend {
         let source = recorded.source(Arc::clone(&state), live)?;
         drop(writer);
         Ok((state, source))
-    }
-
-    /// Imports rows into an empty collection, straight into segments.
-    /// `source` pushes documents, strictly increasing by identifier, into
-    /// the sink it receives; versions are kept.
-    pub fn import(&self, collection: &CollectionId, source: &mut dyn FnMut(&mut dyn FnMut(StoredDocument) -> StorageResult<()>) -> StorageResult<()>) -> StorageResult<u64> {
-        let mut writer = self.writer()?;
-        let state = self.state()?;
-        if state.collections.get(collection).is_some_and(|existing| existing.live > 0) {
-            return Err(StorageError::backend(format!("Glacier import target {collection} is not empty")));
-        }
-        let mut facts = BTreeMap::new();
-        let mut sink = SegmentSink::new(&self.inner.dir, collection, self.inner.limits.segment_rows);
-        let mut total = 0u64;
-        source(&mut |row| {
-            add_facts(&mut facts, facts_of(row.document()));
-            let (id, version, document) = row.into_parts();
-            sink.push(&mut writer, key(&id), version.get(), document)?;
-            total += 1;
-            Ok(())
-        })?;
-        let numbers = sink.finish(&mut writer)?;
-        sync_dir(&self.inner.dir)?;
-        let mut next = (*state).clone();
-        next.generation = next_generation(state.generation)?;
-        let mut target = Collection { facts: Arc::new(facts), live: total, changed: next.generation, ..Collection::default() };
-        for number in numbers {
-            target.segments.push(SegmentPart { segment: Segment::open(&segment_path(&self.inner.dir, number), number)?, dead: None });
-        }
-        target.refresh_overlap();
-        next.collections.insert(collection.clone(), Arc::new(target));
-        let generation = next.generation;
-        if let Some(recorded) = self.inner.history.get() {
-            for part in &next.collections[collection].segments {
-                recorded.link_segment(&self.inner.dir, part.segment.number(), generation)?;
-            }
-            recorded.sync()?;
-        }
-        self.install(&mut writer, next, Vec::new())?;
-        if let Some(recorded) = self.inner.history.get() {
-            recorded.record(generation);
-        }
-        Ok(total)
     }
 
     /// Commits `entries` as generation `generation`, the next one or a later
@@ -805,7 +859,7 @@ impl GlacierBackend {
         for collection in next.collections.values_mut().filter(|collection| collection.changed > generation) {
             Arc::make_mut(collection).changed = generation;
         }
-        self.flush(&mut writer, &Arc::new(next), None)
+        self.flush(&mut writer, &Arc::new(next), None, None)
     }
 
     /// Commits prepared entries if no commit since the generation it was prepared against changed what it watches; they are planned
@@ -814,6 +868,8 @@ impl GlacierBackend {
         if commit.entries.is_empty() {
             return Ok(CommitResult::default());
         }
+        // The content the chain of the history links, hashed before the writer lock.
+        let content = self.inner.history.get().and_then(|recorded| recorded.content(&commit.entries));
         let mut writer = self.writer()?;
         if self.inner.durable.failed.load(Ordering::Acquire) {
             return Err(log_unsynced());
@@ -823,24 +879,36 @@ impl GlacierBackend {
             return Err(StorageError::transaction_conflict("Glacier: a collection of the transaction changed before commit"));
         }
         let generation = next_generation(current.generation)?;
+        let Commit { mut entries, result, .. } = commit;
         let mut scratch = Scratch::default();
-        let changes = plan(&current, &commit.entries, &mut scratch)?;
+        let history = self.inner.history.get().filter(|recorded| recorded.records_changes());
+        let mut changes = plan(&current, &entries, &mut scratch, history.is_some())?;
+        // What it changes goes to `_commits` in the commit itself.
+        let made = CommitRecord::now(generation);
+        let summary = if history.is_some() { summary_entries(&current, &made, change_counts(&changes)) } else { Vec::new() };
+        let content = content.map(|content| content.plus(chain::content(&summary)));
+        if !summary.is_empty() {
+            changes.extend(plan(&current, &summary, &mut scratch, false)?);
+            entries.extend(summary);
+        }
         writer.metrics.commits += 1;
-        let puts = commit.entries.iter().filter(|entry| matches!(entry, LogEntry::Put { .. })).count();
+        let puts = entries.iter().filter(|entry| matches!(entry, LogEntry::Put { .. })).count();
         if puts >= self.inner.limits.direct_rows {
             writer.metrics.direct_commits += 1;
-            self.flush(&mut writer, &current, Some(changes))?;
+            self.flush(&mut writer, &current, Some(changes), None)?;
             if let Some(recorded) = self.inner.history.get() {
-                recorded.record(generation);
+                // Its own segments and deletes hold exactly its entries: hashed from them, not read back.
+                recorded.commit_record(made, content).iter().for_each(|chained| recorded.append(chained));
             }
-            return Ok(commit.result);
+            return Ok(result);
         }
-        let record = writer.wal.record(generation, &commit.entries)?;
+        let record = writer.wal.record(generation, &entries)?;
         writer.metrics.wal_commits += 1;
+        let chained = self.inner.history.get().and_then(|recorded| recorded.commit_record(made, content));
         let (ticket, log) = {
             let mut pending = self.inner.durable.pending.lock().map_err(|_| StorageError::backend("Glacier log lock poisoned"))?;
             pending.0.extend_from_slice(&record);
-            pending.1.extend(self.inner.history.get().and_then(|recorded| recorded.commit_record(generation)));
+            pending.1.extend(chained);
             (self.inner.durable.appended.fetch_add(1, Ordering::AcqRel) + 1, writer.wal.file())
         };
         drop(current);
@@ -855,13 +923,13 @@ impl GlacierBackend {
             // The commit is durable in the log: a failed flush is retried by
             // the next commit rather than reported as a failed commit.
             let state = self.state()?;
-            if self.flush(&mut writer, &state, None).is_err() {
+            if self.flush(&mut writer, &state, None, None).is_err() {
                 writer.metrics.flush_failures += 1;
             }
         }
         drop(writer);
         crate::memory::without_slot(|| self.sync_log(ticket, &log))?;
-        Ok(commit.result)
+        Ok(result)
     }
 
     /// Returns once commit `ticket`, appended to `log`, is durable: by the sync of another commit or of a log
@@ -959,65 +1027,97 @@ impl GlacierBackend {
 
     /// Installs what a transaction moved out of memory ([`Spilled`]) if no commit since `base` changed what it
     /// watches, with the delta rows (see [`Self::flush`]). What it removes names the segments and delta rows of
-    /// `base`: each collection it writes must be exactly as in `base`, not even compacted since.
-    fn commit_spilled(&self, base: &State, watch: &Watch, spilled: Spilled, result: CommitResult) -> StorageResult<CommitResult> {
+    /// `base`: each collection it writes must be exactly as in `base`, not even compacted since. Without `base`
+    /// (a load: new rows only), it adds to the current state.
+    fn commit_spilled(&self, base: Option<(&State, &Watch)>, mut spilled: Spilled, result: CommitResult) -> StorageResult<CommitResult> {
         let mut writer = self.writer()?;
         let current = self.state()?;
-        let moved = spilled.collections.keys().any(|name| match (base.collections.get(name), current.collections.get(name)) {
+        let moved = base.is_some_and(|(base, watch)| watch.conflicts(&current) || spilled.collections.keys().any(|name| match (base.collections.get(name), current.collections.get(name)) {
             (Some(before), Some(now)) => !Arc::ptr_eq(before, now),
             (before, now) => before.is_some() != now.is_some(),
-        });
-        if moved || watch.conflicts(&current) {
+        }));
+        if moved {
             spilled.discard(self);
             return Err(StorageError::transaction_conflict("Glacier: a collection of the transaction changed before commit"));
         }
         let mut next = (*current).clone();
         next.generation = next_generation(current.generation)?;
+        let counts = std::mem::take(&mut spilled.counts);
         let recorded = self.inner.history.get();
         if let Some(recorded) = recorded {
             recorded.forget(next.generation);
             recorded.write_deletes(next.generation, &spilled.deletes)?;
         }
+        // What it changes goes to `_commits` in the commit itself.
+        let made = CommitRecord::now(next.generation);
+        if recorded.is_some_and(history::History::records_changes) {
+            if let Some((name, spill)) = self.spill_summary(&mut writer, &current, &made, counts)? { spilled.collections.insert(name, spill); }
+        }
         for (name, spill) in spilled.collections {
-            let collection = Arc::make_mut(next.collections.entry(name).or_default());
-            collection.changed = next.generation;
-            collection.live = collection.live.saturating_add_signed(spill.live);
-            let facts = Arc::make_mut(&mut collection.facts);
-            for (field, counts) in spill.facts {
-                let slots = facts.entry(field).or_insert([0; FACTS]);
-                slots.iter_mut().zip(counts).for_each(|(slot, by)| *slot = slot.saturating_add_signed(by));
-            }
-            facts.retain(|_, counts| counts.iter().any(|count| *count > 0));
-            // The parts as the transaction saw them, before new ones sort among them.
-            for (part, dead) in spill.dead {
-                let part = &mut collection.segments[part];
-                Arc::make_mut(part.dead.get_or_insert_with(|| Arc::new(DeadRows::with_rows(part.segment.rows())))).add(&dead);
-            }
-            let delta = &mut collection.delta;
-            spill.delta.iter().for_each(|key| { delta.remove(key); });
-            for number in spill.segments {
-                if let Some(recorded) = recorded {
-                    recorded.link_segment(&self.inner.dir, number, next.generation)?;
-                }
-                collection.segments.push(SegmentPart { segment: Segment::open(&segment_path(&self.inner.dir, number), number)?, dead: None });
-            }
-            collection.refresh_overlap();
+            self.install_spill(&mut next, name, spill, recorded)?;
         }
         if let Some(recorded) = recorded {
             recorded.sync()?;
         }
         next.collections.retain(|_, collection| collection.live > 0 || !collection.segments.is_empty());
-        let generation = next.generation;
-        self.flush(&mut writer, &Arc::new(next), None)?;
+        self.flush(&mut writer, &Arc::new(next), None, None)?;
         if let Some(recorded) = recorded {
-            recorded.record(generation);
+            recorded.record(made);
         }
         Ok(result)
     }
 
+    /// Moves the rows of `spill`, written to segments of their own, into collection `name` of `next`, the segments
+    /// linked into the history of its generation.
+    fn install_spill(&self, next: &mut State, name: CollectionId, spill: SpilledCollection, recorded: Option<&history::History>) -> StorageResult<()> {
+        let generation = next.generation;
+        let collection = Arc::make_mut(next.collections.entry(name).or_default());
+        collection.changed = generation;
+        collection.live = collection.live.saturating_add_signed(spill.live);
+        let facts = Arc::make_mut(&mut collection.facts);
+        for (field, counts) in spill.facts {
+            let slots = facts.entry(field).or_insert([0; FACTS]);
+            slots.iter_mut().zip(counts).for_each(|(slot, by)| *slot = slot.saturating_add_signed(by));
+        }
+        facts.retain(|_, counts| counts.iter().any(|count| *count > 0));
+        // The parts as the transaction saw them, before new ones sort among them.
+        for (part, dead) in spill.dead {
+            let part = &mut collection.segments[part];
+            Arc::make_mut(part.dead.get_or_insert_with(|| Arc::new(DeadRows::with_rows(part.segment.rows())))).add(&dead);
+        }
+        let delta = &mut collection.delta;
+        spill.delta.iter().for_each(|key| { delta.remove(key); });
+        for number in spill.segments {
+            if let Some(recorded) = recorded {
+                recorded.link_segment(&self.inner.dir, number, generation)?;
+            }
+            collection.segments.push(self.inner.segment(number)?);
+        }
+        collection.refresh_overlap();
+        Ok(())
+    }
+
+    /// The documents of `_commits` telling what commit `record` changes (`counts`), written to segments of their
+    /// own, for a commit that does not go through the log ([`summary_entries`]).
+    fn spill_summary(&self, writer: &mut Writer, state: &State, record: &CommitRecord, counts: ChangeCounts) -> StorageResult<Option<(CollectionId, SpilledCollection)>> {
+        let entries = summary_entries(state, record, counts);
+        let Some(LogEntry::Put { collection, .. }) = entries.first() else { return Ok(None) };
+        let collection = collection.clone();
+        let (mut spill, mut sink) = (SpilledCollection::default(), SegmentSink::new(&self.inner.dir, &collection, self.inner.limits.segment_rows));
+        for entry in entries {
+            if let LogEntry::Put { id, version, document, .. } = entry {
+                spill.count(facts_of(&document), 1);
+                sink.push(writer, key(&id), version.get(), document)?;
+            }
+        }
+        spill.segments = sink.finish(writer)?;
+        Ok(Some((collection, spill)))
+    }
+
     /// Writes delta rows (plus `changes`, applied at the next generation) to
-    /// segments, compacts, installs the manifest and publishes the state.
-    fn flush(&self, writer: &mut Writer, base: &Arc<State>, changes: Option<BTreeMap<CollectionId, Planned>>) -> StorageResult<()> {
+    /// segments, compacts (segment `rewrite` among the segments it writes again),
+    /// installs the manifest and publishes the state.
+    fn flush(&self, writer: &mut Writer, base: &Arc<State>, changes: Option<BTreeMap<CollectionId, Planned>>, rewrite: Option<u64>) -> StorageResult<()> {
         let mut next = (**base).clone();
         // With history, the puts of a direct commit go to their own segments
         // (kept in `hist/`), and its deletes to a log there.
@@ -1050,7 +1150,7 @@ impl GlacierBackend {
             let small = collection.segments.iter().filter(|part| part.segment.rows() < limits.small_segment_rows).count();
             let victims = collection.segments.iter().enumerate().filter(|(_, part)| {
                 let dead = part.dead.as_ref().map_or(0, |dead| dead.count());
-                dead * 2 >= part.segment.rows() || (small >= limits.merge_small && part.segment.rows() < limits.small_segment_rows)
+                dead * 2 >= part.segment.rows() || (small >= limits.merge_small && part.segment.rows() < limits.small_segment_rows) || rewrite == Some(part.segment.number)
             }).map(|(index, _)| index).collect::<Vec<_>>();
             if collection.delta.is_empty() && victims.is_empty() {
                 continue;
@@ -1077,7 +1177,7 @@ impl GlacierBackend {
                 obsolete.push(collection.segments.remove(*index).segment);
             }
             for number in numbers {
-                collection.segments.push(SegmentPart { segment: Segment::open(&segment_path(&self.inner.dir, number), number)?, dead: None });
+                collection.segments.push(self.inner.segment(number)?);
             }
             collection.delta = delta::Delta::default();
             collection.refresh_overlap();
@@ -1104,7 +1204,7 @@ impl GlacierBackend {
             wal_sequence,
             collections: next.collections.iter().map(|(name, collection)| ManifestCollection {
                 name: name.clone(),
-                segments: collection.segments.iter().map(|part| ManifestSegment { number: part.segment.number(), dead: part.dead.clone() }).collect(),
+                segments: collection.segments.iter().map(|part| ManifestSegment { number: part.segment.number, dead: part.dead.clone() }).collect(),
                 facts: (*collection.facts).clone(),
             }).collect(),
         };
@@ -1247,8 +1347,36 @@ impl<'a> SegmentSink<'a> {
     }
 }
 
-/// Collapses log entries per document and locates the versions they remove.
-fn plan(state: &State, entries: &[LogEntry], scratch: &mut Scratch) -> StorageResult<BTreeMap<CollectionId, Planned>> {
+/// What planned changes do, by collection and owner ([`ChangeCounts`]): a put of a first version adds a document, of
+/// a later one changes it, a removal alone deletes the owner's of the version removed.
+fn change_counts(changes: &BTreeMap<CollectionId, Planned>) -> ChangeCounts {
+    let mut counts = ChangeCounts::default();
+    for (collection, planned) in changes.iter().filter(|(collection, _)| summarized(collection.as_str())) {
+        for change in planned.changes.values() {
+            match (&change.put, &change.owner) {
+                (Some(put), _) => counts.add(collection.as_str(), owner_of(&put.document), usize::from(put.version != DocumentVersion::INITIAL.get())),
+                (None, Some(owner)) => counts.add(collection.as_str(), owner.clone(), 2),
+                (None, None) => {}
+            }
+        }
+    }
+    counts
+}
+
+/// The documents of `_commits` telling what commit `record` changes (`counts`), as the puts of the commit; the first
+/// commit writing `_commits` also says every commit after the one before it has its documents there.
+fn summary_entries(state: &State, record: &CommitRecord, counts: ChangeCounts) -> Vec<LogEntry> {
+    if counts.is_empty() { return Vec::new(); }
+    let Ok(collection) = CollectionId::parse(crate::helpers::COMMITS_COLLECTION) else { return Vec::new() };
+    let covered = (!state.collections.contains_key(&collection)).then(|| record.generation.saturating_sub(1));
+    let mut documents = commit_documents(record, counts.changes(record.generation), covered);
+    documents.sort_by_key(|(id, _)| key(id));
+    documents.into_iter().map(|(id, document)| LogEntry::Put { collection: collection.clone(), id, version: DocumentVersion::INITIAL, document: Arc::new(document) }).collect()
+}
+
+/// Collapses log entries per document and locates the versions they remove (with their `owners`, for the changes
+/// the history records).
+fn plan(state: &State, entries: &[LogEntry], scratch: &mut Scratch, owners: bool) -> StorageResult<BTreeMap<CollectionId, Planned>> {
     let mut changes = BTreeMap::<CollectionId, Planned>::new();
     let mut open = None;
     for entry in entries {
@@ -1262,22 +1390,25 @@ fn plan(state: &State, entries: &[LogEntry], scratch: &mut Scratch) -> StorageRe
             change.put = put;
             continue;
         }
+        let mut owner = None;
         let removed = match state.collections.get(collection) {
             None => None,
             Some(existing) => match existing.locate(key, scratch)? {
                 None => None,
                 Some(Location::Delta) => existing.delta.get(&key).map(|row| {
                     add_facts(facts, facts_of(&row.document));
+                    if owners { owner = Some(owner_of(&row.document)); }
                     Location::Delta
                 }),
                 Some(location @ Location::Segment { part, row }) => {
                     let (group, local) = existing.open_row(part, row, &mut open)?;
                     group.count_facts(local, facts)?;
+                    if owners { owner = Some(group.owner(local)?); }
                     Some(location)
                 }
             },
         };
-        per_collection.insert(key, Change { removed, put });
+        per_collection.insert(key, Change { removed, owner, put });
     }
     Ok(changes)
 }
@@ -1409,6 +1540,12 @@ impl HistoryWriter for HistoryRestore<'_> {
 impl StorageEngine for GlacierBackend {
     fn read(&self) -> StorageResult<Box<dyn StorageRead + '_>> {
         Ok(Box::new(read::Snapshot::new(self.state()?)))
+    }
+
+    fn govern(&self, governor: &crate::memory::MemoryGovernor) { self.inner.texts.govern(governor); }
+
+    fn column_load(&self, collection: &CollectionId) -> StorageResult<Option<Box<dyn crate::storage::StorageLoad>>> {
+        Ok(Some(Box::new(load::GlacierLoad::new(self.clone(), collection.clone()))))
     }
 
     fn read_temporal(&self, temporal: &Temporal, cache: &Arc<TemporalCache>) -> StorageResult<Box<dyn StorageRead + '_>> {

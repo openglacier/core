@@ -2,15 +2,15 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 use crate::{access::auth::Principal, query::parse as parse_query};
 
+crate::helpers::named! {
 /// Runtime authorization mode. Permissive is Compatibility mode: all operations are accepted. In Enforced mode, Every protected operation requires an authenticated principal and a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthorizationMode { Permissive, Enforced, }
+pub enum AuthorizationMode { Permissive => "permissive", Enforced => "enforced", }
+}
 
 impl AuthorizationMode {
     #[must_use]
     pub const fn is_enforced(self) -> bool { matches!(self, Self::Enforced) }
-    #[must_use]
-    pub const fn as_str(self) -> &'static str { match self { Self::Permissive => "permissive", Self::Enforced => "enforced", } }
 }
 
 /// Declares persisted authorization actions once and derives their stable names.
@@ -19,7 +19,6 @@ macro_rules! authorization_actions {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum AuthorizationAction { $($variant,)+ }
         impl AuthorizationAction {
-            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
             #[must_use]
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $name,)+ }
@@ -86,13 +85,13 @@ impl QueryAccess {
     pub fn analyze(source: &str) -> Result<Self, String> {
         let pipeline = parse_query(source).map_err(|error| error.to_string())?;
         let collection = pipeline
-            .source()
+            .source
             .collection_name(source)
             .ok_or_else(|| "query source collection is unavailable".to_owned())?
             .to_owned();
 
         let into_target = pipeline
-            .stages()
+            .stages
             .iter()
             .find(|stage| {
                 stage
@@ -102,13 +101,13 @@ impl QueryAccess {
             .and_then(|stage| stage.arguments_text(source))
             .map(|target| target.trim().to_owned());
 
-        let mutating = into_target.is_some() || pipeline.stages().iter().any(|stage| {
+        let mutating = into_target.is_some() || pipeline.stages.iter().any(|stage| {
             stage
                 .name_text(source)
                 .and_then(|name| crate::query::Stage::parse(&name.to_ascii_lowercase()))
                 .is_some_and(|stage| stage.entry().effect == crate::query::Effect::Write)
         });
-        let grows = into_target.is_some() || pipeline.stages().iter().any(|stage| {
+        let grows = into_target.is_some() || pipeline.stages.iter().any(|stage| {
             stage
                 .name_text(source)
                 .and_then(|name| crate::query::Stage::parse(&name.to_ascii_lowercase()))

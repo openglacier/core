@@ -8,37 +8,25 @@ use crate::access::authorization::AuthorizationAction;
 
 use super::definition::operation_definitions;
 
+crate::helpers::named! {
 /// Runtime service capability exposed by one ogd node.
 ///
 /// These capabilities gate whole operation families. They are distinct from
 /// value/model capabilities (`Comparable`, `Temporal`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ServiceCapability {
-    Auth,
-    Database,
-    Files,
-    Events,
-    DataImport,
-    Llm,
-    Agent,
-    Mail,
+    Auth => "auth",
+    Database => "database",
+    Files => "files",
+    Events => "events",
+    DataImport => "data.import",
+    Llm => "llm",
+    Agent => "agent",
+    Mail => "mail",
+}
 }
 
 impl ServiceCapability {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auth => "auth",
-            Self::Database => "database",
-            Self::Files => "files",
-            Self::Events => "events",
-            Self::DataImport => "data.import",
-            Self::Llm => "llm",
-            Self::Agent => "agent",
-            Self::Mail => "mail",
-        }
-    }
-
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
@@ -251,6 +239,7 @@ pub enum ExecutionMode {
     File,
 }
 
+crate::helpers::named! {
 /// Wire payload shape declared by Core.
 ///
 /// Gateway and other transports must select their forwarding primitive from
@@ -258,47 +247,27 @@ pub enum ExecutionMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportKind {
     /// One framed request followed by one framed response.
-    Message,
+    Message => "message",
     /// One framed request followed by zero or more correlated framed responses.
-    MessageStream,
+    MessageStream => "message-stream",
     /// Framed request/header followed by a binary payload sent to Core.
-    BinaryIn,
+    BinaryIn => "binary-in",
     /// Framed request/header followed by a binary payload emitted by Core.
-    BinaryOut,
+    BinaryOut => "binary-out",
+}
 }
 
-impl TransportKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Message => "message",
-            Self::MessageStream => "message-stream",
-            Self::BinaryIn => "binary-in",
-            Self::BinaryOut => "binary-out",
-        }
-    }
-}
-
+crate::helpers::named! {
 /// Channel-use constraint declared by Core.
 ///
 /// Core expresses the correctness constraint; Gateway remains free to realize
 /// it using a direct channel, a pool, or multiplexing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionKind {
-    Shared,
-    Exclusive,
-    Persistent,
+    Shared => "shared",
+    Exclusive => "exclusive",
+    Persistent => "persistent",
 }
-
-impl ConnectionKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Shared => "shared",
-            Self::Exclusive => "exclusive",
-            Self::Persistent => "persistent",
-        }
-    }
 }
 
 /// Where the authoritative state for an operation lives.
@@ -383,8 +352,6 @@ macro_rules! define_operations {
         pub enum OperationKind { $($kind,)+ }
 
         impl OperationKind {
-            pub const ALL: &'static [Self] = &[$(Self::$kind,)+];
-
             #[must_use]
             pub const fn descriptor(self) -> &'static OperationDescriptor {
                 match self { $(Self::$kind => &$kind,)+ }
@@ -401,12 +368,6 @@ macro_rules! define_operations {
 
             #[must_use]
             pub const fn handler(self) -> HandlerKind { self.descriptor().handler }
-
-            #[must_use]
-            pub const fn transport(self) -> TransportKind { self.descriptor().transport }
-
-            #[must_use]
-            pub const fn connection(self) -> ConnectionKind { self.descriptor().connection }
 
             /// Returns where the authoritative state for this operation lives.
             ///
@@ -480,7 +441,7 @@ macro_rules! define_operations {
                     Self::FabricResourceList | Self::FabricResourceSet | Self::FabricResourceRemove => AUTH,
                     // data.analyze/data.import are control-plane operations: authorization,
                     // mappings and destination writes live on a database provider. The actual
-                    // Python execution is isolated behind data.worker.run on a data.import node.
+                    // The data worker runs behind data.worker.run on a data.import node.
                     Self::DataAnalyze | Self::DataImport | Self::DataMappingSave | Self::DataMappingList | Self::DataMappingUpdate | Self::DataMappingDelete => DATABASE,
                     Self::DataWorkerRun => CAP_DATA_IMPORT,
                     _ => match self.handler() {
@@ -563,10 +524,10 @@ mod tests {
     #[test] fn runtime_defaults_are_a_subset_of_the_build() { let compiled = ServiceCapabilities::compiled(); let defaults = ServiceCapabilities::default_enabled(); assert!(compiled.contains_all(defaults)); let has_historical_default = [ ServiceCapability::Auth, ServiceCapability::Database, ServiceCapability::Files, ServiceCapability::Events, ] .into_iter() .any(|capability| compiled.contains(capability)); if has_historical_default { assert!(!defaults.contains(ServiceCapability::DataImport)); assert!(!defaults.contains(ServiceCapability::Llm)); assert!(!defaults.contains(ServiceCapability::Agent)); } }
     #[test] fn operation_build_availability_follows_implementation_capabilities() { assert_eq!( OperationKind::QueryExecute.is_compiled(), cfg!(feature = "database") ); assert_eq!( OperationKind::AuthBegin.is_compiled(), cfg!(feature = "auth") ); assert_eq!( OperationKind::FileList.is_compiled(), cfg!(feature = "files") ); assert_eq!( OperationKind::EventsSubscribe.is_compiled(), cfg!(feature = "events") ); assert_eq!( OperationKind::DataWorkerRun.is_compiled(), cfg!(feature = "data-import") ); assert_eq!( OperationKind::LlmStatus.is_compiled(), cfg!(feature = "llm") ); assert_eq!( OperationKind::LlmGenerate.is_compiled(), cfg!(feature = "llm") ); assert_eq!( OperationKind::LlmCancel.is_compiled(), cfg!(feature = "llm") ); assert_eq!( OperationKind::AgentStatus.is_compiled(), cfg!(feature = "agent") ); assert_eq!( OperationKind::AgentRun.is_compiled(), cfg!(feature = "agent") ); assert_eq!( OperationKind::MailSend.is_compiled(), cfg!(feature = "mailsend") ); assert!(OperationKind::Ping.is_compiled()); }
     #[test] fn provider_capability_is_distinct_from_local_dependencies() { assert_eq!( OperationKind::IdentityRegister.provider_capability(), Some(ServiceCapability::Auth) ); assert_eq!( OperationKind::IdentityRegister.implementation_capabilities(), AUTH ); assert!(OperationKind::IdentityRegister.requires_db_engine()); assert!(OperationKind::FileRead.requires_db_engine()); assert!(!OperationKind::DataWorkerRun.requires_db_engine()); assert!(!OperationKind::LlmStatus.requires_db_engine()); assert!(!OperationKind::AgentStatus.requires_db_engine()); assert_eq!( OperationKind::QueryExecute.provider_capability(), Some(ServiceCapability::Database) ); assert_eq!( OperationKind::FileRead.provider_capability(), Some(ServiceCapability::Files) ); assert_eq!( OperationKind::DataWorkerRun.provider_capability(), Some(ServiceCapability::DataImport) ); assert_eq!( OperationKind::LlmStatus.provider_capability(), Some(ServiceCapability::Llm) ); assert_eq!( OperationKind::LlmGenerate.provider_capability(), Some(ServiceCapability::Llm) ); assert_eq!( OperationKind::LlmCancel.provider_capability(), Some(ServiceCapability::Llm) ); assert_eq!( OperationKind::AgentStatus.provider_capability(), Some(ServiceCapability::Agent) ); assert_eq!( OperationKind::AgentRun.provider_capability(), Some(ServiceCapability::Agent) ); assert_eq!(OperationKind::Ping.provider_capability(), None); }
-    #[test] fn operation_names_are_unique_and_non_empty() { let mut names = BTreeSet::new(); for operation in OPERATION_CATALOG { assert!(!operation.name.is_empty()); assert!( names.insert(operation.name), "duplicate operation {}", operation.name ); } assert_eq!(names.len(), OperationKind::ALL.len()); }
-    #[test] fn every_kind_round_trips_through_the_catalogue() { for &kind in OperationKind::ALL { let descriptor = kind.descriptor(); assert_eq!( operation_by_name(descriptor.name).map(|entry| entry.kind), Some(kind) ); } }
+    #[test] fn operation_names_are_unique_and_non_empty() { let mut names = BTreeSet::new(); for operation in OPERATION_CATALOG { assert!(!operation.name.is_empty()); assert!( names.insert(operation.name), "duplicate operation {}", operation.name ); } assert_eq!(names.len(), OPERATION_CATALOG.len()); }
+    #[test] fn every_kind_round_trips_through_the_catalogue() { for descriptor in OPERATION_CATALOG { assert_eq!( operation_by_name(descriptor.name).map(|entry| entry.kind), Some(descriptor.kind) ); assert_eq!(descriptor.kind.descriptor().name, descriptor.name); } }
     #[test] fn operation_capabilities_follow_handler_domains() { assert_eq!( OperationKind::QueryExecute.required_capabilities(), DATABASE ); assert_eq!(OperationKind::FileRead.required_capabilities(), FILES); assert_eq!( OperationKind::EventsSubscribe.required_capabilities(), EVENTS ); assert_eq!(OperationKind::AuthBegin.required_capabilities(), AUTH); assert_eq!(OperationKind::DeviceList.required_capabilities(), AUTH); assert_eq!( OperationKind::PlaceList.required_capabilities(), ServiceCapabilities::NONE ); assert_eq!( OperationKind::QueryContextResolve.required_capabilities(), ServiceCapabilities::NONE ); assert_eq!(OperationKind::DataImport.required_capabilities(), DATABASE); assert_eq!( OperationKind::DataMappingList.required_capabilities(), DATABASE ); assert_eq!( OperationKind::DataMappingUpdate.required_capabilities(), DATABASE ); assert_eq!( OperationKind::DataMappingDelete.required_capabilities(), DATABASE ); assert_eq!( OperationKind::DataWorkerRun.required_capabilities(), CAP_DATA_IMPORT ); assert_eq!( OperationKind::LlmStatus.required_capabilities(), LLM ); assert_eq!( OperationKind::LlmGenerate.required_capabilities(), LLM ); assert_eq!( OperationKind::LlmCancel.required_capabilities(), LLM ); assert_eq!( OperationKind::AgentStatus.required_capabilities(), AGENT ); assert_eq!( OperationKind::AgentRun.required_capabilities(), AGENT ); assert_eq!( OperationKind::CoreHealth.required_capabilities(), ServiceCapabilities::NONE ); }
     #[test] fn authority_scope_is_explicit_and_narrow() { assert_eq!(OperationKind::PlaceList.scope(), OperationScope::Authority); assert_eq!( OperationKind::PlaceResourceList.scope(), OperationScope::Authority ); assert_eq!( OperationKind::FabricResourceList.scope(), OperationScope::Authority ); assert_eq!( OperationKind::FabricResourceSet.scope(), OperationScope::Authority ); assert_eq!( OperationKind::QueryContextResolve.scope(), OperationScope::Authority ); assert_eq!( OperationKind::AppInstanceList.scope(), OperationScope::Authority ); assert_eq!(OperationKind::Ping.scope(), OperationScope::Local); }
-    #[test] fn transport_contract_is_independent_from_handler_domain() { assert_eq!(OperationKind::FileSyncRun.handler(), HandlerKind::File); assert_eq!( OperationKind::FileSyncRun.transport(), TransportKind::Message ); assert_eq!(OperationKind::FileRead.handler(), HandlerKind::File); assert_eq!( OperationKind::FileRead.transport(), TransportKind::BinaryOut ); assert_eq!( OperationKind::FileWrite.transport(), TransportKind::BinaryIn ); assert_eq!( OperationKind::FileVersionRead.transport(), TransportKind::BinaryOut ); assert_eq!( OperationKind::DataWorkerRun.transport(), TransportKind::BinaryIn ); assert_eq!( OperationKind::QueryExecute.transport(), TransportKind::MessageStream ); assert_eq!( OperationKind::LlmGenerate.transport(), TransportKind::MessageStream ); assert_eq!( OperationKind::AgentRun.transport(), TransportKind::MessageStream ); }
+    #[test] fn transport_contract_is_independent_from_handler_domain() { assert_eq!(OperationKind::FileSyncRun.handler(), HandlerKind::File); assert_eq!( OperationKind::FileSyncRun.descriptor().transport, TransportKind::Message ); assert_eq!(OperationKind::FileRead.handler(), HandlerKind::File); assert_eq!( OperationKind::FileRead.descriptor().transport, TransportKind::BinaryOut ); assert_eq!( OperationKind::FileWrite.descriptor().transport, TransportKind::BinaryIn ); assert_eq!( OperationKind::FileVersionRead.descriptor().transport, TransportKind::BinaryOut ); assert_eq!( OperationKind::DataWorkerRun.descriptor().transport, TransportKind::BinaryIn ); assert_eq!( OperationKind::QueryExecute.descriptor().transport, TransportKind::MessageStream ); assert_eq!( OperationKind::LlmGenerate.descriptor().transport, TransportKind::MessageStream ); assert_eq!( OperationKind::AgentRun.descriptor().transport, TransportKind::MessageStream ); }
     #[test] fn binary_transports_require_exclusive_channels() { for operation in OPERATION_CATALOG { if matches!( operation.transport, TransportKind::BinaryIn | TransportKind::BinaryOut ) { assert_eq!( operation.connection, ConnectionKind::Exclusive, "binary operation {} must use an exclusive channel", operation.name ); } } }
 }

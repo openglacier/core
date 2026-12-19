@@ -104,64 +104,12 @@ impl MemoryBackend {
         Self { inner: Arc::default(), history: Some(Arc::new(RwLock::new(history))) }
     }
 
-    /// Whether this engine keeps history.
-    #[must_use]
-    pub const fn keeps_history(&self) -> bool { self.history.is_some() }
-
     /// Runs `record` on the history, when kept.
     fn record_history(&self, record: impl FnOnce(&mut MemoryHistory)) -> StorageResult<()> {
         if let Some(history) = &self.history {
             let mut history = history.write().map_err(|_| StorageError::backend("in-memory history lock poisoned"))?;
             record(&mut history);
         }
-        Ok(())
-    }
-
-    /// Returns the current committed generation.
-    ///
-    /// The generation starts at zero and increases after every non-empty
-    /// successful commit.
-    pub fn generation(&self) -> StorageResult<u64> {
-        Ok(self.read_state()?.generation)
-    }
-
-    /// Returns the number of committed documents across all collections.
-    pub fn document_count(&self) -> StorageResult<usize> {
-        let state = self.read_state()?;
-
-        state
-            .collections
-            .values()
-            .try_fold(0usize, |total, collection| {
-                total
-                    .checked_add(collection.len())
-                    .ok_or_else(|| StorageError::backend("in-memory document count overflow"))
-            })
-    }
-
-    /// Removes all committed data atomically.
-    ///
-    /// This administrative operation is primarily useful in tests. Clearing an
-    /// already empty engine is a no-op and does not advance the generation.
-    pub fn clear(&self) -> StorageResult<()> {
-        let mut state = self.write_state()?;
-
-        if state.collections.is_empty() {
-            return Ok(());
-        }
-
-        let cleared = state.collections.keys().cloned().collect::<Vec<_>>();
-        state.collections.clear();
-        state.generation = next_generation(state.generation)?;
-        let generation = state.generation;
-        state.changed.extend(cleared.iter().map(|collection| (collection.clone(), generation)));
-        self.record_history(|history| {
-            for collection in &cleared {
-                history.events.entry(collection.clone()).or_default().push(HistoryEvent { generation, op: HistoryOp::Clear, id: DocumentId::from_bytes([0; 16]), version: DocumentVersion::NONE, document: None });
-            }
-            history.timeline.push(CommitRecord::now(generation));
-        })?;
-
         Ok(())
     }
 
@@ -175,6 +123,14 @@ impl MemoryBackend {
         self.inner
             .write()
             .map_err(|_| StorageError::backend("in-memory storage write lock poisoned"))
+    }
+
+    /// Returns the current committed generation.
+    ///
+    /// The generation starts at zero and increases after every non-empty
+    /// successful commit.
+    pub fn generation(&self) -> StorageResult<u64> {
+        Ok(self.read_state()?.generation)
     }
 }
 
@@ -453,7 +409,7 @@ impl StorageTransaction for MemoryTransaction<'_> {
         self.replaced = increment_counter(self.replaced)?;
         self.record(collection, *id, Some(&stored));
 
-        Ok(ReplaceResult::new(previous_version, stored))
+        Ok(ReplaceResult::new(stored))
     }
 
     fn delete( &mut self, collection: &CollectionId, id: &DocumentId, precondition: VersionPrecondition, ) -> StorageResult<DeleteResult> {
@@ -610,10 +566,6 @@ impl StorageTransaction for MemoryTransaction<'_> {
         Ok(result)
     }
 
-    fn rollback(self: Box<Self>) -> StorageResult<()> {
-        Ok(())
-    }
-
     fn watch_collection(&mut self, collection: &CollectionId) { self.watch(collection); }
 }
 
@@ -642,6 +594,7 @@ fn list_collections(collections: &Collections) -> Vec<CollectionId> {
 
 #[cfg(test)]
 mod tests {
+    impl super::MemoryBackend { pub(crate) fn clear(&self) -> StorageResult<()> { let mut state = self.write_state()?; if state.collections.is_empty() { return Ok(()); } let cleared = state.collections.keys().cloned().collect::<Vec<_>>(); state.collections.clear(); state.generation = next_generation(state.generation)?; let generation = state.generation; state.changed.extend(cleared.iter().map(|collection| (collection.clone(), generation))); self.record_history(|history| { for collection in &cleared { history.events.entry(collection.clone()).or_default().push(HistoryEvent { generation, op: HistoryOp::Clear, id: DocumentId::from_bytes([0; 16]), version: DocumentVersion::NONE, document: None }); } history.timeline.push(CommitRecord::now(generation)); })?; Ok(()) } }
     impl super::MemoryBackend { pub(crate) fn collection_count(&self) -> StorageResult<usize> { Ok(self.read_state()?.collections.len()) } }
     use super::super::super::StorageErrorKind;
     use super::*;
@@ -659,20 +612,19 @@ mod tests {
     #[test] fn a_collection_read_then_changed_by_another_commit_conflicts() { let storage = MemoryBackend::new(); let (a, b) = (collection("a"), collection("b")); let empty = || Arc::new(Document::new()); let conflict = |error: StorageError| matches!(error.kind(), StorageErrorKind::TransactionConflict { .. }); let mut second = storage.begin().unwrap(); assert!(second.get(&b, &document_id("1")).unwrap().is_none()); second.insert(&a, document_id("2"), empty()).unwrap(); let mut first = storage.begin().unwrap(); first.insert(&b, document_id("1"), empty()).unwrap(); first.commit().unwrap(); assert!(conflict(second.commit().unwrap_err())); }
     #[test] fn a_listing_of_the_collections_conflicts_with_any_other_commit() { let storage = MemoryBackend::new(); let (a, b) = (collection("a"), collection("b")); let empty = || Arc::new(Document::new()); let conflict = |error: StorageError| matches!(error.kind(), StorageErrorKind::TransactionConflict { .. }); let mut second = storage.begin().unwrap(); second.collections().unwrap(); second.insert(&a, document_id("2"), empty()).unwrap(); let mut first = storage.begin().unwrap(); first.insert(&b, document_id("1"), empty()).unwrap(); first.commit().unwrap(); assert!(conflict(second.commit().unwrap_err())); }
     #[test] fn a_collection_watched_for_a_read_elsewhere_conflicts_when_changed() { let storage = MemoryBackend::new(); let (a, b) = (collection("a"), collection("b")); let empty = || Arc::new(Document::new()); let conflict = |error: StorageError| matches!(error.kind(), StorageErrorKind::TransactionConflict { .. }); let mut second = storage.begin().unwrap(); second.watch_collection(&b); second.insert(&a, document_id("2"), empty()).unwrap(); let mut first = storage.begin().unwrap(); first.insert(&b, document_id("1"), empty()).unwrap(); first.commit().unwrap(); assert!(conflict(second.commit().unwrap_err())); }
-    #[test] fn new_storage_is_empty() { let storage = MemoryBackend::new(); assert_eq!(storage.generation().unwrap(), 0); assert_eq!(storage.collection_count().unwrap(), 0); assert_eq!(storage.document_count().unwrap(), 0); }
+    #[test] fn new_storage_is_empty() { let storage = MemoryBackend::new(); assert_eq!(storage.generation().unwrap(), 0); assert_eq!(storage.collection_count().unwrap(), 0); }
     #[test] fn snapshots_share_each_collection_until_it_is_written() { let storage = MemoryBackend::new(); let write = |name: &str, id: &str| { let mut transaction = storage.begin().unwrap(); transaction.insert(&collection(name), document_id(id), Arc::new(Document::new())).unwrap(); transaction.commit().unwrap(); }; write("a", "1"); write("b", "2"); let before = MemorySnapshot::from_state(&storage.read_state().unwrap()); write("b", "3"); let after = MemorySnapshot::from_state(&storage.read_state().unwrap()); assert!(Arc::ptr_eq(&before.collections[&collection("a")], &after.collections[&collection("a")])); assert!(!Arc::ptr_eq(&before.collections[&collection("b")], &after.collections[&collection("b")])); assert_eq!((before.collections[&collection("b")].len(), after.collections[&collection("b")].len()), (1, 2)); assert_eq!((before.changed(&collection("a")).unwrap(), after.changed(&collection("b")).unwrap()), (Some(1), Some(3))); }
     #[test] fn empty_snapshot_has_no_collections() { let storage = MemoryBackend::new(); let snapshot = storage.read().unwrap(); assert!(snapshot.collections().unwrap().is_empty()); assert!(!snapshot.collection_exists(&collection("users")).unwrap()); }
     #[test] fn missing_document_returns_none() { let storage = MemoryBackend::new(); let snapshot = storage.read().unwrap(); assert!(snapshot .get(&collection("users"), &document_id("42")) .unwrap() .is_none()); }
     #[test] fn missing_collection_scan_is_empty() { let storage = MemoryBackend::new(); let snapshot = storage.read().unwrap(); assert!(snapshot .scan(&collection("users"), ScanOptions::default()) .unwrap() .is_empty()); }
     #[test] fn empty_commit_does_not_advance_generation() { let storage = MemoryBackend::new(); let transaction = storage.begin().unwrap(); let result = transaction.commit().unwrap(); assert!(result.is_empty()); assert_eq!(storage.generation().unwrap(), 0); }
-    #[test] fn rollback_does_not_advance_generation() { let storage = MemoryBackend::new(); let transaction = storage.begin().unwrap(); transaction.rollback().unwrap(); assert_eq!(storage.generation().unwrap(), 0); }
     #[test] fn clear_on_empty_storage_is_a_no_op() { let storage = MemoryBackend::new(); storage.clear().unwrap(); assert_eq!(storage.generation().unwrap(), 0); }
     #[test] fn helper_rejects_incorrect_version() { let error = ensure_version( &collection("users"), &document_id("42"), DocumentVersion::new(3), VersionPrecondition::Exact(DocumentVersion::new(2)), ) .unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::VersionConflict { .. } )); }
     #[test] fn memory_storage_is_send_and_sync() { fn assert_send_and_sync<T: Send + Sync>() {} assert_send_and_sync::<MemoryBackend>(); }
     #[test] fn memory_backend_implements_storage_engine() { fn accept_backend(_: &dyn StorageEngine) {} let backend = MemoryBackend::new(); accept_backend(&backend); }
-    #[test] fn atomic_batch_commits_one_generation() { let storage = MemoryBackend::new(); let users = collection("users"); let (stored, commit) = storage .apply_batch_atomic( &users, vec![ StorageMutation::insert(document_id("a"), Arc::new(Document::new())), StorageMutation::insert(document_id("b"), Arc::new(Document::new())), ], ) .unwrap(); assert_eq!(stored.len(), 2); assert_eq!(commit.inserted(), 2); assert_eq!(commit.replaced(), 0); assert_eq!(storage.generation().unwrap(), 1); assert_eq!(storage.document_count().unwrap(), 2); }
-    #[test] fn atomic_batch_failure_leaves_storage_unchanged() { let storage = MemoryBackend::new(); let users = collection("users"); let duplicate = document_id("a"); let error = storage .apply_batch_atomic( &users, vec![ StorageMutation::insert(duplicate, Arc::new(Document::new())), StorageMutation::insert(duplicate, Arc::new(Document::new())), ], ) .unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::DocumentAlreadyExists { .. } )); assert_eq!(storage.generation().unwrap(), 0); assert_eq!(storage.collection_count().unwrap(), 0); assert_eq!(storage.document_count().unwrap(), 0); }
+    #[test] fn atomic_batch_commits_one_generation() { let storage = MemoryBackend::new(); let users = collection("users"); let (stored, commit) = storage .apply_batch_atomic( &users, vec![ StorageMutation::insert(document_id("a"), Arc::new(Document::new())), StorageMutation::insert(document_id("b"), Arc::new(Document::new())), ], ) .unwrap(); assert_eq!(stored.len(), 2); assert_eq!(commit.inserted(), 2); assert_eq!(commit.replaced(), 0); assert_eq!(storage.generation().unwrap(), 1); }
+    #[test] fn atomic_batch_failure_leaves_storage_unchanged() { let storage = MemoryBackend::new(); let users = collection("users"); let duplicate = document_id("a"); let error = storage .apply_batch_atomic( &users, vec![ StorageMutation::insert(duplicate, Arc::new(Document::new())), StorageMutation::insert(duplicate, Arc::new(Document::new())), ], ) .unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::DocumentAlreadyExists { .. } )); assert_eq!(storage.generation().unwrap(), 0); assert_eq!(storage.collection_count().unwrap(), 0); }
     #[test] fn atomic_batch_preserves_order_and_sequential_versions() { let storage = MemoryBackend::new(); let users = collection("users"); let id = document_id("a"); let (stored, commit) = storage .apply_batch_atomic( &users, vec![ StorageMutation::insert(id, Arc::new(Document::new())), StorageMutation::replace( id, Arc::new(Document::new()), VersionPrecondition::Exact(DocumentVersion::INITIAL), ), StorageMutation::replace( id, Arc::new(Document::new()), VersionPrecondition::Exact(DocumentVersion::new(2)), ), ], ) .unwrap(); assert_eq!( stored.iter().map(StoredDocument::id).collect::<Vec<_>>(), vec![&id, &id, &id] ); assert_eq!(stored[0].version(), DocumentVersion::INITIAL); assert_eq!(stored[1].version(), DocumentVersion::new(2)); assert_eq!(stored[2].version(), DocumentVersion::new(3)); assert_eq!(commit.inserted(), 1); assert_eq!(commit.replaced(), 2); }
     #[test] fn batch_applies_ordered_inserts_and_replacements() { let storage = MemoryBackend::new(); let users = collection("users"); let first = document_id("a"); let second = document_id("b"); let mut transaction = storage.begin().unwrap(); let stored = transaction .apply_batch( &users, vec![ StorageMutation::insert(first, Arc::new(Document::new())), StorageMutation::insert(second, Arc::new(Document::new())), StorageMutation::replace( first, Arc::new(Document::new()), VersionPrecondition::Exact(DocumentVersion::INITIAL), ), ], ) .unwrap(); assert_eq!(stored.len(), 3); assert_eq!(stored[0].id(), &first); assert_eq!(stored[1].id(), &second); assert_eq!(stored[2].id(), &first); assert_eq!(stored[2].version(), DocumentVersion::new(2)); let commit = transaction.commit().unwrap(); assert_eq!(commit.inserted(), 2); assert_eq!(commit.replaced(), 1); }
-    #[test] fn compact_atomic_batch_returns_only_commit_summary() { let storage = MemoryBackend::new(); let users = collection("users"); let commit = storage .apply_batch_atomic_summary( &users, vec![ StorageMutation::insert(document_id("a"), Arc::new(Document::new())), StorageMutation::insert(document_id("b"), Arc::new(Document::new())), ], ) .unwrap(); assert_eq!(commit.inserted(), 2); assert_eq!(commit.replaced(), 0); assert_eq!(storage.generation().unwrap(), 1); assert_eq!(storage.document_count().unwrap(), 2); }
+    #[test] fn compact_atomic_batch_returns_only_commit_summary() { let storage = MemoryBackend::new(); let users = collection("users"); let commit = storage .apply_batch_atomic_summary( &users, vec![ StorageMutation::insert(document_id("a"), Arc::new(Document::new())), StorageMutation::insert(document_id("b"), Arc::new(Document::new())), ], ) .unwrap(); assert_eq!(commit.inserted(), 2); assert_eq!(commit.replaced(), 0); assert_eq!(storage.generation().unwrap(), 1); }
 }

@@ -20,8 +20,9 @@ fn storage() -> Arc<MemoryStorage> {
     storage
 }
 
-/// The same rows on Glacier, a checkpoint after the first half: rows come
-/// from segments, read as partial documents, and from the delta.
+/// The same rows on Glacier, a checkpoint after each eighth: rows come from
+/// segments, read as partial documents, and from the delta; the workers of a
+/// parallel scan each read several parts.
 fn glacier() -> (Engine, std::path::PathBuf) {
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let directory = std::env::temp_dir().join(format!("og-compositions-{}-{nonce}", std::process::id()));
@@ -33,10 +34,9 @@ fn glacier() -> (Engine, std::path::PathBuf) {
 
 fn load(storage: &dyn StorageEngine, between: &dyn Fn()) {
     let sales = CollectionId::parse("sales").unwrap();
-    let articles = CollectionId::parse("articles").unwrap();
     let mut transaction = storage.begin().unwrap();
     for n in 0..ROWS {
-        if n == ROWS / 2 {
+        if n > 0 && n % (ROWS / 8) == 0 {
             transaction.commit().unwrap();
             between();
             transaction = storage.begin().unwrap();
@@ -51,15 +51,27 @@ fn load(storage: &dyn StorageEngine, between: &dyn Fn()) {
         }
         let id = DocumentId::parse(format!("018bcfe5-6800-7000-8000-{n:012x}")).unwrap();
         transaction.insert(&sales, id, Arc::new(document)).unwrap();
-    }
-    for n in 0..40u64 {
-        let mut document = Document::new();
-        document.insert("code", format!("A-{:05}", n * 10));
-        document.insert("label", format!("article {n}"));
-        let id = DocumentId::parse(format!("018bcfe5-6800-7000-9000-{n:012x}")).unwrap();
-        transaction.insert(&articles, id, Arc::new(document)).unwrap();
+        // Long texts repeated, in a collection of their own: a dictionary whose entries are compressed.
+        let mut log = Document::new();
+        log.insert("n", n);
+        log.insert("qty", n % 7);
+        log.insert("comment", format!("delivered to the north warehouse, pallet {} of the spring campaign", n % 211));
+        let id = DocumentId::parse(format!("018bcfe5-6800-7000-a000-{n:012x}")).unwrap();
+        transaction.insert(&CollectionId::parse("logs").unwrap(), id, Arc::new(log)).unwrap();
+        // Articles spread over the segments too.
+        if n % (ROWS / 40) == 0 {
+            article(&mut *transaction, n / (ROWS / 40));
+        }
     }
     transaction.commit().unwrap();
+}
+
+fn article(transaction: &mut dyn og_core::storage::StorageTransaction, n: u64) {
+    let mut document = Document::new();
+    document.insert("code", format!("A-{:05}", n * 10));
+    document.insert("label", format!("article {n}"));
+    let id = DocumentId::parse(format!("018bcfe5-6800-7000-9000-{n:012x}")).unwrap();
+    transaction.insert(&CollectionId::parse("articles").unwrap(), id, Arc::new(document)).unwrap();
 }
 
 fn plan(engine: &Engine, text: &str) -> og_core::query::PhysicalPlan {
@@ -83,6 +95,18 @@ fn governed(engine: &Engine, text: &str) -> Result<Vec<String>, String> {
         })
         .map_err(|error| error.to_string())?
         .unwrap_or_else(|| panic!("{text}: a governed streaming shape"));
+    Ok(rows)
+}
+
+/// The rows of any query, governed or streamed, in no defined order (sorted).
+fn streamed(engine: &Engine, text: &str) -> Result<Vec<String>, String> {
+    let physical = plan(engine, text);
+    if engine.supports_governed_blocking_streaming(&physical) {
+        return governed(engine, text).map(|mut rows| { rows.sort(); rows });
+    }
+    let mut rows = Vec::new();
+    engine.stream_read_pipeline(&physical, &mut |stored| { rows.push(render(stored.document())); Ok(()) }).map_err(|error| error.to_string())?.unwrap_or_else(|| panic!("{text}: a streaming shape"));
+    rows.sort();
     Ok(rows)
 }
 
@@ -140,6 +164,8 @@ fn check(engine: &Engine) {
 
 #[test] fn chained_blocking_stages_read_partial_documents_on_glacier() { let (engine, directory) = glacier(); check(&engine); drop(engine); let _ = std::fs::remove_dir_all(directory); }
 
+/// Groups many workers folded that spill, by ranges of keys, then read in parallel by the stages after them.
+#[test] fn chained_blocking_stages_spill_within_a_small_memory_on_glacier() { let (engine, directory) = glacier(); let limited = engine.with_memory_governor(MemoryGovernor::with_limit(6 * 1024 * 1024)); for text in ["on sales | group code, qty | group qty | sort qty", "on sales | group code, qty | select _id, code | sort code, _id | limit 50", "on sales | group code, qty | count"] { assert_eq!(governed(&limited, text), governed(&Engine::new(storage()), text), "{text}"); } drop(limited); let _ = std::fs::remove_dir_all(directory); }
 #[test] fn chained_blocking_stages_spill_within_a_small_memory() { let limited = Engine::new(storage()).with_memory_governor(MemoryGovernor::with_limit(6 * 1024 * 1024)); check(&limited); assert_eq!(limited.memory_governor().reserved_bytes(), 0, "every stage returns its memory"); }
 
 #[test] fn a_sample_after_a_blocking_stage_keeps_its_size() { let engine = Engine::new(storage()); let rows = governed(&engine, "on sales | group code | sample 10 | sort code").unwrap(); assert_eq!(rows.len(), 10); let mut sorted = rows.clone(); sorted.sort(); assert_eq!(rows, sorted); let rows = governed(&engine, "on sales | sort n | sample 5 | count").unwrap(); assert_eq!(rows, vec![format!("count={:?}", Value::from(5u64))]); }
@@ -149,5 +175,20 @@ fn check(engine: &Engine) {
 /// Filters that keep few rows, or runs of rows, of a block: on Glacier only those rows are loaded.
 #[test] fn selective_filters_on_glacier_return_the_rows_of_the_memory_store() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for query in ["on sales | where code == \"A-00007\" | group period | sort period", "on sales | where qty == 3 | group code | sort code", "on sales | where n >= 100 and n < 1300 | group period | sort period", "on sales | where n >= 100 and n < 1300 and qty != 2 | sort n desc | limit 2000 | group qty | sort qty", "on sales | where period > \"11\" | group code | sort code | limit 20", "on sales | where code == \"absent\" | group period | sort period", "on sales | where note == \"promo1\" | group qty | sort qty", "on sales | where qty / (n - 20000) > 0 | group period | sort period"] { let expected = governed(&memory, query); assert!(expected.as_ref().map_or(true, |rows| !rows.is_empty() || query.contains("absent")), "{query}: {expected:?}"); assert_eq!(governed(&glacier, query), expected, "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
 
+/// Top-N, `where | count` and the keys of a `lookup` read on the workers of a parallel scan: ties keep the order of one scan.
+#[test] fn counts_of_rows_tested_against_the_empty_string_on_glacier_count_as_the_memory_store_does() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for query in ["on sales | where code != \"\" | count", "on sales | where period == \"\" | count", "on sales | where code != \"\" and code != \"\" | count"] { assert_eq!(streamed(&glacier, query), streamed(&memory, query), "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn strings_of_compressed_dictionaries_on_glacier_are_read_as_the_memory_store_reads_them() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for query in ["on logs | group | by comment | count as c | end | sort comment", "on logs | where qty == 3 | derive l = len(comment), c = upper(comment) | group | by l, c | count as k | end | sort l, c", "on logs | where comment != \"x\" | group | by qty | min comment as m | end | sort qty", "on logs | where contains(comment, \"pallet 7\") | select n, comment | sort n | limit 30", "on logs | where n < 5000 | derive d = if(qty > 2, comment, \"short\"), e = coalesce(none, comment), f = comment? | group | by d, e, f | count as k | end | sort d, e, f"] { assert_eq!(streamed(&glacier, query), streamed(&memory, query), "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn the_workers_of_a_scan_return_what_one_scan_returns() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for query in ["on sales | sort qty | limit 50 | select n, qty", "on sales | sort qty desc, period | limit 300 | select n", "on sales as s | lookup articles as a | where a.code == s.code | into article | end | sort n | limit 20"] { assert_eq!(governed(&glacier, query), governed(&memory, query), "{query}"); } let count = |engine: &Engine| { let mut rows = Vec::new(); engine.stream_read_pipeline(&plan(engine, "on sales | where qty == 3 | count"), &mut |row| { rows.push(render(row.document())); Ok(()) }).unwrap().unwrap(); rows }; assert_eq!(count(&glacier), count(&memory)); drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+
 /// The stages after a `group` read its groups as a collection: by cells (a sum that saw no number is absent, `count` stands in when no measure has a value), by blocks, by row identifiers.
 #[test] fn the_stages_after_a_group_read_its_groups_as_a_collection() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for engine in [&memory, &glacier] { let count = |text: &str| governed(engine, text).unwrap(); assert_eq!(count("on sales | group code, period | count"), count("on sales | distinct code, period | count")); assert_eq!(count("on sales | group | by period | sum note as s | end | where count > 0 | count"), vec![format!("count={:?}", Value::from(12u64))]); assert_eq!(count("on sales | group | by period | sum note as s | end | where count > 0 | sort period | limit 1"), vec![format!("count={:?},period={:?}", Value::from(2500u64), Value::from("01-2025"))]); assert_eq!(count("on sales | group period | select _id | sort _id"), count("on sales | group period | sort period | select _id | sort _id")); assert_eq!(count("on sales | group period as k.y | where k.y == \"03-2025\" | select k"), vec![format!("k={:?}", Value::object(Document::from_fields([("y", Value::from("03-2025"))])))]); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn a_limit_after_filters_keeps_the_first_rows_they_keep() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); let read = |engine: &Engine, text: &str| { let mut rows = Vec::new(); engine.stream_read_pipeline(&plan(engine, text), &mut |row| { rows.push(format!("{} {}", row.id(), render(row.document()))); Ok(()) }).unwrap().unwrap(); rows }; for (query, whole, skip, limit) in [("on sales | where qty == 3 | limit 5 | select n, qty", "on sales | where qty == 3 | select n, qty", 0, 5), ("on sales | where note? == \"promo1\" | skip 7 | limit 4 | select n", "on sales | where note? == \"promo1\" | select n", 7, 4), ("on sales | where qty == 3 and period > \"06\" | select code | limit 3", "on sales | where qty == 3 and period > \"06\" | select code", 0, 3), ("on sales | where qty == 3 | limit 6", "on sales | where qty == 3", 0, 6), ("on sales | where code == \"absent\" | limit 2", "on sales | where code == \"absent\"", 0, 2), ("on sales | where qty == 1 | limit 0 | select n", "on sales | where qty == 1 | select n", 0, 0)] { for engine in [&memory, &glacier] { let all = read(engine, whole); let expected = all.iter().skip(skip).take(limit).cloned().collect::<Vec<_>>(); assert_eq!(read(engine, query), expected, "{query}"); } } assert!(read(&glacier, "on sales | where qty == 3 | limit 6").iter().any(|row| !row.contains("note=")), "whole rows hold only their fields"); drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+/// Many groups sorted whole on their fields, merged by ranges of keys then sorted there, give the rows of the memory store (ties in key order, `_id` the key rank); bounded, the first of them.
+#[test] fn sorted_groups_of_many_keys_on_glacier_return_the_rows_of_the_memory_store() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for (query, bounded) in [("on sales | group | by n | count as c | sum qty as q | end | sort q desc", 5), ("on sales | group | by code, qty | count as c | end | sort c, code", 7), ("on sales | group n, qty | sort qty desc, n", 4), ("on sales | group | by n, qty | end | group | by count, n | end | sort count, n desc", 3), ("on sales | group | by n | max code as m | end | sort m | select _id, n, m", 6)] { let expected = governed(&memory, query); assert!(expected.as_ref().is_ok_and(|rows| rows.len() > 64), "{query}: {expected:?}"); assert_eq!(governed(&glacier, query), expected, "{query}"); let first = governed(&glacier, &format!("{query} | limit {bounded}")); assert_eq!(first, expected.map(|rows| rows.into_iter().take(bounded).collect()), "{query} | limit {bounded}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+/// A group of the many groups of another, which reads them in any order (merged by ranges, left out of key order), gives the rows of the memory store; a `first` after them reads them in key order.
+#[test] fn bounded_groups_on_glacier_leave_out_the_rows_past_their_frontier_as_the_memory_store_does() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); /* A full `group | limit` leaves out the rows whose first key sorts past its largest kept key, before they are loaded: by numbers, behind a filter that cannot fail, by a text or a field some rows lack (not decided there). */ for query in ["on sales | group | by qty, n | count as c | end | limit 9", "on sales | group n, qty | limit 25", "on sales | group | by qty, code | count as c | end | limit 12", "on sales | where qty != 3 | group | by qty, code | count as c | end | limit 12", "on sales | group | by note, qty | count as c | end | limit 5", "on sales | group | by period, n | count as c | end | limit 7"] { let expected = governed(&memory, query); assert!(expected.as_ref().is_ok_and(|rows| !rows.is_empty()), "{query}: {expected:?}"); assert_eq!(governed(&glacier, query), expected, "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn text_filters_on_glacier_decide_by_codes_as_the_memory_store_does() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); /* Tests against texts read the codes of the strings, each code's text once; the rows kept read the strings. A first test the codes cannot decide (computed) runs on rows whose coded column is read from its codes. */ for query in ["on sales | where contains(code, \"A-001\") | count", "on sales | where starts_with(code, \"A-00\") and period != \"\" | group | by period | count as c | end", "on sales | where code == \"A-00007\" | select n, code, period", "on sales | where code != \"A-00007\" and contains(period, \"1-20\") | count", "on sales | where ends_with(code, \"7\") | sort n desc | limit 5 | select n, code", "on sales | where contains(code, \"A-0\") | sort code | limit 5 | select n, code", "on sales | where contains(to_string(n), \"77\") and contains(code, \"A-00\") | select n, code", "on sales | where n > 100 and contains(code, \"9\") | group | by qty | min code as m | count as c | end"] { let expected = streamed(&memory, query); assert!(expected.as_ref().is_ok_and(|rows| !rows.is_empty()), "{query}: {expected:?}"); assert_eq!(streamed(&glacier, query), expected, "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn groups_of_many_groups_on_glacier_return_the_rows_of_the_memory_store() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for query in ["on sales | distinct n, qty | group | by qty | count as u | end | sort u desc, qty", "on sales | group | by n, code | sum qty as q | count as c | end | group | by code | sum q | sum c | count as u | min n as m | end | sort code", "on sales | derive f = qty / 3 | group | by n, qty | sum f as s | end | group | by qty | sum s | avg s as a | end | sort qty", "on sales | group | by qty, n | count as c | end | group | by qty | first n as f | last n as l | end | sort qty", "on sales | group | by code, n | count as c | end | group | by code | first n as f | last n as l | end | sort code", "on sales | group | by n, qty | count as c | end | group | by qty | count as u | end | count"] { let expected = governed(&memory, query); assert!(expected.as_ref().is_ok_and(|rows| !rows.is_empty()), "{query}: {expected:?}"); assert_eq!(governed(&glacier, query), expected, "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn top_groups_of_many_keys_on_glacier_return_the_rows_of_the_memory_store() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); let queries = ["on sales | group | by n | count as c | sum qty as q | end | sort q desc | limit 7", "on sales | group | by code | count as c | sum qty as q | avg qty as a | min period as p | end | sort c desc | limit 9", "on sales | group | by code, qty | count as c | max n as m | end | sort m desc | limit 5", "on sales | group | by n, qty | count as c | end | sort c desc | limit 4", "on sales | derive f = qty / 3 | group | by code | sum f as s | count as c | end | sort s desc | limit 6", "on sales | group | by code | count as c | end | sort c desc | limit 5 | select _id, code, c", "on sales | group | by note, code | count as c | end | sort c desc | limit 5 | select _id, note, code, c", "on sales | group | by n | min code as m | max period as p | count as c | end | sort m desc | limit 5", "on sales | derive f = qty / 3 | group | by n | sum f as s | end | sort s desc | limit 6", "on sales | group | by qty, n | count as c | max code as m | end | sort m desc, c | limit 5 | select _id, qty, n, m"]; let expected = queries.map(|query| governed(&memory, query)); for (query, expected) in queries.iter().zip(&expected) { assert!(expected.as_ref().is_ok_and(|rows| !rows.is_empty()), "{query}: {expected:?}"); assert_eq!(&governed(&glacier, query), expected, "{query}"); } let limited = glacier.with_memory_governor(MemoryGovernor::with_limit(6 * 1024 * 1024)); for (query, expected) in queries.iter().zip(&expected) { assert_eq!(&governed(&limited, query), expected, "{query} in a small memory"); } drop(limited); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn rows_of_filters_on_glacier_come_in_the_order_of_the_memory_store() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); let queries = ["on sales | where qty > 4 | select n, code", "on sales | where code == \"A-00007\" or qty == 6 | select n, qty, note", "on sales | where qty == 2 and n > 100", "on sales | where n >= 29000 | select n | derive m = n * 2", "on sales | where qty != 3 | where 10 / (qty - 3) > 4 | select n, qty", "on sales | where note == \"promo1\" | select n, qty"]; let streamed = |engine: &Engine, query: &str| { let mut rows = Vec::new(); let streamed = engine.stream_read_pipeline(&plan(engine, query), &mut |stored| { rows.push(render(stored.document())); Ok(()) }).map_err(|error| error.to_string()); streamed.map(|statistics| (statistics.is_some(), rows)) }; for query in queries { let expected = streamed(&memory, query); assert!(expected.as_ref().map_or(query.contains("note"), |(_, rows)| !rows.is_empty()), "{query}: {expected:?}"); assert_eq!(streamed(&glacier, query).map(|(_, rows)| rows), expected.map(|(_, rows)| rows), "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }
+#[test] fn keys_computed_from_other_keys_after_a_bounded_sort_on_glacier_return_the_rows_of_the_memory_store() { let (memory, (glacier, directory)) = (Engine::new(storage()), glacier()); for query in ["on sales | group | by qty, qty - 1 as q1, qty * 2 as q2 | count as c | end | sort c desc, qty | limit 3", "on sales | group | by n, n + 1 as m | count as c | max code as k | end | sort k desc | skip 2 | limit 4", "on sales | group | by qty, qty + 1 as q | count as c | end | sort q desc | limit 2", "on sales | group | by 1 as one, code | count as c | end | sort c desc, code | limit 3", "on sales | where n < 0 | group | by 1 as one, code | count as c | end | sort c desc | limit 3"] { let expected = governed(&memory, query); assert!(expected.as_ref().is_ok_and(|rows| !rows.is_empty() || query.contains("n < 0")), "{query}: {expected:?}"); assert_eq!(governed(&glacier, query), expected, "{query}"); } drop(glacier); let _ = std::fs::remove_dir_all(directory); }

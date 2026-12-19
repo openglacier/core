@@ -4,59 +4,38 @@
 use std::{
     collections::BTreeSet,
     env,
-    fmt::{self, Display, Formatter},
     sync::OnceLock,
     time::Instant,
 };
 
+crate::helpers::named! {
 /// Stable debug categories understood by `OGD_DEBUG`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DebugTopic {
-    Core,
-    Network,
-    Protocol,
-    Router,
-    Query,
-    Planner,
-    Executor,
-    Storage,
-    Memory,
-    Events,
-    Auth,
-    Identity,
-    Device,
-    Sharing,
-    Permission,
-    Gateway,
-    Agent,
-    Llm,
+    Core => "core",
+    Network => "network",
+    Protocol => "protocol",
+    Router => "router",
+    Query => "query",
+    /// One JSON line per query sent back, its text and parameters in clear (`OGD_DEBUG=query.trace`).
+    QueryTrace => "query.trace",
+    Planner => "planner",
+    Executor => "executor",
+    Storage => "storage",
+    Memory => "memory",
+    Events => "events",
+    Auth => "auth",
+    Identity => "identity",
+    Device => "device",
+    Sharing => "sharing",
+    Permission => "permission",
+    Gateway => "gateway",
+    Agent => "agent",
+    Llm => "llm",
+}
 }
 
 impl DebugTopic {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Core => "core",
-            Self::Network => "network",
-            Self::Protocol => "protocol",
-            Self::Router => "router",
-            Self::Query => "query",
-            Self::Planner => "planner",
-            Self::Executor => "executor",
-            Self::Storage => "storage",
-            Self::Memory => "memory",
-            Self::Events => "events",
-            Self::Auth => "auth",
-            Self::Identity => "identity",
-            Self::Device => "device",
-            Self::Sharing => "sharing",
-            Self::Permission => "permission",
-            Self::Gateway => "gateway",
-            Self::Agent => "agent",
-            Self::Llm => "llm",
-        }
-    }
-
     fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "core" => Some(Self::Core),
@@ -64,6 +43,7 @@ impl DebugTopic {
             "protocol" => Some(Self::Protocol),
             "router" => Some(Self::Router),
             "query" => Some(Self::Query),
+            "query.trace" => Some(Self::QueryTrace),
             "planner" => Some(Self::Planner),
             "executor" => Some(Self::Executor),
             "storage" => Some(Self::Storage),
@@ -79,12 +59,6 @@ impl DebugTopic {
             "llm" => Some(Self::Llm),
             _ => None,
         }
-    }
-}
-
-impl Display for DebugTopic {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
     }
 }
 
@@ -131,33 +105,12 @@ impl DebugConfig {
 
 static CONFIG: OnceLock<DebugConfig> = OnceLock::new();
 
-fn config() -> &'static DebugConfig {
-    CONFIG.get_or_init(DebugConfig::from_environment)
-}
-
-fn env_flag(name: &str) -> bool {
-    env::var(name).is_ok_and(|value| crate::helpers::flag(&value) == Some(true))
-}
-
-#[must_use]
-pub fn enabled(topic: DebugTopic) -> bool {
-    config().enabled(topic)
-}
-
-#[must_use]
-pub fn protocol_enabled() -> bool {
-    config().protocol
-}
-
-#[must_use]
-pub fn timing_enabled() -> bool {
-    config().timing
-}
-
-#[must_use]
-pub fn memory_enabled() -> bool {
-    config().memory
-}
+fn config() -> &'static DebugConfig { CONFIG.get_or_init(DebugConfig::from_environment) }
+fn env_flag(name: &str) -> bool { env::var(name).is_ok_and(|value| crate::helpers::flag(&value) == Some(true)) }
+#[must_use] pub fn enabled(topic: DebugTopic) -> bool { config().enabled(topic) }
+#[must_use] pub fn protocol_enabled() -> bool { config().protocol }
+#[must_use] pub fn timing_enabled() -> bool { config().timing }
+#[must_use] pub fn memory_enabled() -> bool { config().memory }
 
 pub fn log(topic: DebugTopic, connection_id: Option<u64>, message: impl AsRef<str>) {
     if !enabled(topic) {
@@ -213,7 +166,6 @@ fn is_secret_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test] fn topics_have_stable_names() { assert_eq!(DebugTopic::Auth.as_str(), "auth"); assert_eq!(DebugTopic::Events.as_str(), "events"); assert_eq!(DebugTopic::Agent.as_str(), "agent"); assert_eq!(DebugTopic::Llm.as_str(), "llm"); }
     #[test] fn redaction_hides_nested_secrets() { let value = serde_json::json!({ "data": {"signature": "secret", "identityId": "alice"}, "token": "bootstrap" }); let redacted = redact_json(value); assert_eq!(redacted["data"]["signature"], "<redacted>"); assert_eq!(redacted["token"], "<redacted>"); assert_eq!(redacted["data"]["identityId"], "alice"); }
 }

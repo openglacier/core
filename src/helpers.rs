@@ -14,6 +14,18 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const PLACE_SCOPE_FIELD: &str = "_place";
 pub const APP_INSTANCE_SCOPE_FIELD: &str = "_app_instance";
+/// What the node served (`OGD_ACTIVITY`): rows of no Place, whose past the history does not keep.
+pub const ACTIVITY_COLLECTION: &str = "_activity";
+/// What each commit changed, a document by collection and owner, written by the storage in the commit itself
+/// ([`crate::storage::history::commit_documents`]); read as `on _commits`.
+pub const COMMITS_COLLECTION: &str = "_commits";
+/// The system collections of the administration whose `history` an administrator reads (who changed what, and when):
+/// pools and policies, identities and devices, Places and their access, Apps, machine access, resources, snapshots.
+/// Their past is kept `OGD_ACTIVITY_KEEP` days, as that of every system collection. Secrets are not among them.
+pub const AUDITED_COLLECTIONS: &[&str] = &[
+    "_pools", "_policies", "_pool_settings", "_pool_admins", "_policy_tokens", "_identities", "_devices", "_places", "_permissions", "_sharings",
+    "_apps", "_app_instances", "_machine_access", "_fabric_resources", "_snapshots",
+];
 
 #[must_use]
 pub fn enforce_document_scope( document: &Document, place_id: &str, app_instance_id: &str, ) -> Document {
@@ -82,6 +94,53 @@ pub fn env_var(name: &str) -> Result<Option<String>, std::env::VarError> {
 pub fn env_text(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
 }
+/// Threads of the whole daemon, shared among its operations by [`threads_now`] (a parallel scan, the columns of a
+/// segment written): `OGD_MAX_THREADS`, by default 1: whoever installs sets it, the machine's physical cores.
+/// Debug builds run 4, so tests take the parallel paths on any machine.
+#[must_use]
+pub fn max_threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| env_text("OGD_MAX_THREADS").and_then(|threads| threads.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 4 } else { 1 }).max(1))
+}
+/// Threads an operation starting now may run on: [`max_threads`] shared among the operations running (admitted to
+/// the query slots, [`crate::memory::running_operations`]), rounded down, at least one each. Alone, a query takes
+/// them all; past half as many operations as threads, one each: a busy daemon spends no processor time sharing out
+/// each query (rounded up, 32 threads kept 2 per query up to 32 operations: 50 req/s on the R730 instead of 60).
+/// Read anew by each operation, it follows the load. `OGD_THREADS_BY_LOAD=off` keeps [`max_threads`] whatever the
+/// load.
+#[must_use]
+pub fn threads_now() -> usize {
+    static BY_LOAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let threads = max_threads();
+    if !*BY_LOAD.get_or_init(|| env_text("OGD_THREADS_BY_LOAD").and_then(|value| flag(&value)).unwrap_or(true)) {
+        return threads;
+    }
+    (threads / crate::memory::running_operations().max(1)).max(1)
+}
+/// `work` of each of `count` tasks, in task order, run by up to [`threads_now`] threads, each taking the next
+/// task not taken yet; on this thread alone for one task or one thread.
+pub(crate) fn on_threads<T: Send, E: Send>(count: usize, work: &(dyn Fn(usize) -> Result<T, E> + Sync)) -> Result<Vec<T>, E> {
+    let threads = threads_now().min(count);
+    if threads <= 1 {
+        return (0..count).map(work).collect();
+    }
+    let (next, cancel) = (std::sync::atomic::AtomicUsize::new(0), crate::cancel::current());
+    let mut done = std::thread::scope(|scope| {
+        let threads = (0..threads).map(|_| scope.spawn(|| crate::cancel::with(cancel.clone(), || {
+            let mut done = Vec::new();
+            loop {
+                let task = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if task >= count {
+                    return Ok(done);
+                }
+                done.push((task, work(task)?));
+            }
+        }))).collect::<Vec<_>>();
+        threads.into_iter().map(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect::<Result<Vec<Vec<_>>, E>>()
+    })?.into_iter().flatten().collect::<Vec<_>>();
+    done.sort_unstable_by_key(|(task, _)| *task);
+    Ok(done.into_iter().map(|(_, done)| done).collect())
+}
 /// A yes/no setting: `1`, `true`, `yes`, `on` or `0`, `false`, `no`, `off`, in any case; `None` for anything else.
 #[must_use]
 pub fn flag(value: &str) -> Option<bool> {
@@ -106,6 +165,7 @@ pub fn value_to_json(value: &Value) -> JsonValue {
         Value::String(v) => JsonValue::String(v.to_string()),
         Value::Array(v) => JsonValue::Array(v.iter().map(value_to_json).collect()),
         Value::Object(v) => document_to_json(v),
+        Value::Date(_) | Value::Timestamp(_) => JsonValue::String(value.time_text().unwrap_or_default()),
     }
 }
 /// Typed field accessors for JSON objects, e.g. `document.str_field("name")`.
@@ -320,13 +380,6 @@ pub fn is_identifier_continue(character: char) -> bool {
     character == '_' || character.is_alphabetic() || character.is_ascii_digit()
 }
 
-/// The documents a `scan_each` visits, for a `scan` built on it.
-pub fn collect_scan(scan_each: impl FnOnce(&mut dyn FnMut(crate::storage::StoredDocument) -> crate::storage::StorageResult<bool>) -> crate::storage::StorageResult<()>) -> crate::storage::StorageResult<Vec<crate::storage::StoredDocument>> {
-    let mut documents = Vec::new();
-    scan_each(&mut |stored| { documents.push(stored); Ok(true) })?;
-    Ok(documents)
-}
-
 /// `text` trimmed, or `error()` when nothing is left.
 pub fn non_empty_text<E>(text: &str, error: impl FnOnce() -> E) -> Result<&str, E> {
     let text = text.trim();
@@ -353,6 +406,18 @@ pub fn collect_conjuncts<'a>(expression: &'a crate::query::Expression, output: &
     }
 }
 
+/// The edits (insertions, deletions, substitutions) from one word to another: Levenshtein over their characters.
+#[must_use]
+pub fn edits(a: &[char], b: &[char]) -> usize {
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() { current[j + 1] = (previous[j] + usize::from(ca != cb)).min(previous[j + 1] + 1).min(current[j] + 1); }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
 /// `value` as a query string literal (JSON-quoted and escaped).
 #[must_use]
 pub fn query_string(value: &str) -> String {
@@ -367,6 +432,38 @@ macro_rules! quoted {
     };
 }
 pub(crate) use quoted;
+
+/// An enum of unit variants, each written once with its stable name: the enum, its `as_str` and its `Display`.
+macro_rules! named {
+    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$meta])* $vis enum $name { $($(#[$variant_meta])* $variant,)+ }
+        impl $name {
+            /// Its stable name.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str { match self { $(Self::$variant => $text,)+ } }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str(self.as_str()) }
+        }
+    };
+}
+pub(crate) use named;
+
+/// An enum whose variants are each written once with their message: the enum and its `Display`. A message is a
+/// format string over the variant's fields (`Variant { index: usize } => "segment {index}"`, a tuple variant naming
+/// its fields: `Io(error: std::io::Error) => "{error}"`), with arguments in parentheses after it when it needs any.
+macro_rules! described {
+    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident $({ $($(#[$field_meta:meta])* $field:ident : $type:ty),* $(,)? })? $(( $($tuple:ident : $tuple_type:ty),* ))? => $text:literal $(($($argument:expr),*))?),+ $(,)? }) => {
+        $(#[$meta])* $vis enum $name { $($(#[$variant_meta])* $variant $({ $($(#[$field_meta])* $field: $type),* })? $(( $($tuple_type),* ))?,)+ }
+        impl std::fmt::Display for $name {
+            #[allow(unused_variables)]
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self { $(Self::$variant $({ $($field),* })? $(( $($tuple),* ))? => write!(formatter, $text $(, $($argument),*)?),)+ }
+            }
+        }
+    };
+}
+pub(crate) use described;
 
 /// `on <collection> | insert <document>`: field values are written as JSON
 /// literals, so strings are quoted and escaped, and objects and arrays keep

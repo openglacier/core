@@ -107,6 +107,8 @@ const V_FLOAT: u8 = 5;
 const V_STRING: u8 = 6;
 const V_ARRAY: u8 = 7;
 const V_OBJECT: u8 = 8;
+const V_DATE: u8 = 9;
+const V_TIMESTAMP: u8 = 10;
 
 const fn zigzag(v: i64) -> u64 { ((v << 1) ^ (v >> 63)) as u64 }
 const fn unzigzag(v: u64) -> i64 { ((v >> 1) as i64) ^ -((v & 1) as i64) }
@@ -128,6 +130,8 @@ pub(super) fn encode_value(out: &mut Vec<u8>, value: &Value) {
             }
         }
         Value::Object(document) => { out.push(V_OBJECT); encode_document(out, document); }
+        Value::Date(days) => { out.push(V_DATE); put_var(out, zigzag(*days)); }
+        Value::Timestamp(millis) => { out.push(V_TIMESTAMP); put_var(out, zigzag(*millis)); }
     }
 }
 
@@ -164,11 +168,37 @@ fn decode_value_at(reader: &mut Reader<'_>, depth: usize) -> StorageResult<Value
             Value::Array(Arc::from(items))
         }
         V_OBJECT => Value::Object(Arc::new(decode_document_at(reader, depth + 1)?)),
+        V_DATE => Value::Date(unzigzag(reader.var()?)),
+        V_TIMESTAMP => Value::Timestamp(unzigzag(reader.var()?)),
         _ => return Err(corrupt("value tag")),
     })
 }
 
 pub(super) fn decode_document(reader: &mut Reader<'_>) -> StorageResult<Document> { decode_document_at(reader, 0) }
+
+/// Moves `reader` past one encoded document, decoding none of it.
+pub(super) fn skip_document(reader: &mut Reader<'_>) -> StorageResult<()> {
+    for _ in 0..reader.len()? {
+        reader.bytes()?;
+        skip_value(reader, 1)?;
+    }
+    Ok(())
+}
+
+/// Whether the encoded document at `reader` holds each top-level field of `fields` as that text, read without
+/// decoding it (`reader` is a copy: the caller's stays where it was).
+pub(super) fn document_holds(mut reader: Reader<'_>, fields: &[(String, String)]) -> StorageResult<bool> {
+    let mut found = 0;
+    for _ in 0..reader.len()? {
+        let name = reader.bytes()?;
+        match fields.iter().find(|(field, _)| field.as_bytes() == name) {
+            Some((_, value)) if reader.u8()? == V_STRING && reader.bytes()? == value.as_bytes() => found += 1,
+            Some(_) => return Ok(false),
+            None => skip_value(&mut reader, 1)?,
+        }
+    }
+    Ok(found == fields.len())
+}
 
 /// Moves `reader` past one encoded value.
 fn skip_value(reader: &mut Reader<'_>, depth: usize) -> StorageResult<()> {
@@ -177,7 +207,7 @@ fn skip_value(reader: &mut Reader<'_>, depth: usize) -> StorageResult<()> {
     }
     match reader.u8()? {
         V_NULL | V_FALSE | V_TRUE => {}
-        V_SIGNED | V_UNSIGNED => { reader.var()?; }
+        V_SIGNED | V_UNSIGNED | V_DATE | V_TIMESTAMP => { reader.var()?; }
         V_FLOAT => { reader.take(8)?; }
         V_STRING => { reader.bytes()?; }
         V_ARRAY => {
@@ -227,6 +257,21 @@ pub(super) fn value_at_path<'a>(bytes: &'a [u8], path: &[FieldPathSegment]) -> S
         V_STRING => ProjectedValueRef::String(reader.str()?),
         _ => ProjectedValueRef::Owned(decode_value(&mut { start })?),
     }))
+}
+
+/// [`decode_document`] keeping only the top-level fields named in `fields`, the others read past undecoded.
+pub(super) fn decode_document_fields(reader: &mut Reader<'_>, fields: &[String]) -> StorageResult<Document> {
+    let mut document = Document::new();
+    for _ in 0..reader.len()? {
+        let name = reader.str()?;
+        if fields.iter().any(|field| field == name) {
+            let value = decode_value_at(reader, 0)?;
+            document.insert(name, value);
+        } else {
+            skip_value(reader, 1)?;
+        }
+    }
+    Ok(document)
 }
 
 fn decode_document_at(reader: &mut Reader<'_>, depth: usize) -> StorageResult<Document> {

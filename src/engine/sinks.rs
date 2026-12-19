@@ -56,8 +56,8 @@ pub(super) fn later_segments(operators: &[PhysicalOperator]) -> Option<Vec<&[Phy
 /// served by an index built at the first row, within the stage's memory.
 pub(super) struct LookupJoin<'p, 'q> {
     collection: &'p CollectionId,
-    alias: Option<&'p str>,
-    outer_alias: Option<&'p str>,
+    pub(crate) alias: Option<&'p str>,
+    pub(crate) outer_alias: Option<&'p str>,
     into: &'p str,
     /// The row-local head of the sub-pipeline, then its blocking segments,
     /// run on the joined rows of each outer row.
@@ -140,14 +140,6 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
         self.equality.as_ref()
     }
 
-    pub(super) const fn alias(&self) -> Option<&'p str> {
-        self.alias
-    }
-
-    pub(super) const fn outer_alias(&self) -> Option<&'p str> {
-        self.outer_alias
-    }
-
     pub(super) fn strategies(&self, strategies: ExecutionStrategies) -> ExecutionStrategies {
         if matches!(self.index, Some(Some(_))) { strategies.with(ExecutionStrategy::HashJoin) } else { strategies }
     }
@@ -200,7 +192,7 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
     /// The joined documents of `outer`.
     fn run(&mut self, engine: &Engine, outer: &ExecutionRow, filter: Option<&LookupKeyFilter>) -> EngineResult<Vec<Arc<Document>>> {
         if let (Some(equality), None) = (&self.equality, &self.index) {
-            let built = engine.build_lookup_index(self.collection, equality, self.alias, self.outer_alias, &self.index_memory, filter)?;
+            let built = engine.build_lookup_index(self.collection, equality, self.alias, self.outer_alias, &self.index_memory, filter, super::first_rows_bound(&self.pipeline, equality))?;
             if let Some(built) = &built {
                 self.scanned = self.scanned.saturating_add(built.scanned);
             }
@@ -245,7 +237,8 @@ enum Sink<'p, 'q> {
     TopN { keys: &'p [SortKey], memory: StageMemory<'q>, top: BoundedTopN },
     /// The first row of each key, emitted as it comes: only the keys are kept.
     Distinct { fields: &'p [ExpressionFieldPath], memory: StageMemory<'q>, seen: HashSet<Arc<[u8]>>, bytes: usize },
-    Group { keys: &'p [ExpressionFieldPath], grouping_keys: Vec<ExpressionFieldPath>, limit: Option<usize>, memory: StageMemory<'q>, spill: SpillEngine, groups: HashMap<Arc<[u8]>, Box<dyn IncrementalGroupAccumulator>>, bytes: usize, runs: Vec<SpillRun> },
+    /// `template` describes the group once: each new group is a fresh copy of it.
+    Group { keys: &'p [ExpressionFieldPath], grouping_keys: Vec<ExpressionFieldPath>, limit: Option<usize>, memory: StageMemory<'q>, spill: SpillEngine, template: Box<dyn IncrementalGroupAccumulator>, groups: HashMap<Arc<[u8]>, Box<dyn IncrementalGroupAccumulator>>, bytes: usize, runs: Vec<SpillRun> },
     Sample { reservoir: Reservoir<ExecutionRow>, limit: Option<usize> },
     Lookup(Box<LookupJoin<'p, 'q>>),
     Union { collection: &'p CollectionId, pipeline: &'p PhysicalSubPipeline, scanned: u64, filtered: u64 },
@@ -288,7 +281,8 @@ impl Engine {
                 PhysicalOperator::Distinct { fields } => Sink::Distinct { fields, memory: memory.stage(), seen: HashSet::new(), bytes: 0 },
                 PhysicalOperator::Group { keys, .. } => {
                     let (grouping_keys, _) = crate::query::group_field_layout(keys).map_err(EngineError::execution)?;
-                    Sink::Group { keys, grouping_keys, limit, memory: memory.stage(), spill: SpillEngine::default(), groups: HashMap::new(), bytes: 0, runs: Vec::new() }
+                    let template = self.runtime.incremental_group_accumulator(keys).map_err(EngineError::execution)?;
+                    Sink::Group { keys, grouping_keys, limit, memory: memory.stage(), spill: SpillEngine::default(), template, groups: HashMap::new(), bytes: 0, runs: Vec::new() }
                 }
                 PhysicalOperator::Pivot { specification } => {
                     let accumulator = self.runtime.incremental_pivot_accumulator(specification).map_err(EngineError::execution)?;
@@ -330,7 +324,7 @@ impl Engine {
             }
             Sink::TopN { keys, memory, top } => {
                 top.push_lazy(self.runtime.as_ref(), keys, row, execution_row_working_bytes).map_err(EngineError::execution)?;
-                if !memory.holds(top.live_bytes()) {
+                if !memory.holds(top.live_bytes) {
                     return Err(EngineError::execution(ExecutionError::evaluation("top-n candidates exceed the governed query working set")));
                 }
                 Ok(())
@@ -347,15 +341,15 @@ impl Engine {
                 seen.insert(key);
                 emit(row)
             }
-            Sink::Group { keys, grouping_keys, memory, spill, groups, bytes, runs, .. } => {
+            Sink::Group { keys, grouping_keys, memory, spill, template, groups, bytes, runs, .. } => {
                 let key = self.runtime.distinct_key(grouping_keys, row.document()).map_err(EngineError::execution)?;
                 if !groups.contains_key(&key) {
+                    let accumulator = new_group(self.runtime.as_ref(), keys, template.as_ref())?;
                     let estimate = group_state_estimate(key.len(), keys.len());
-                    if !groups.is_empty() && !memory.fits(bytes.saturating_add(estimate)) {
+                    if !groups.is_empty() && memory.spills(bytes.saturating_add(estimate)) {
                         flush_partial_group_run(self.runtime.as_ref(), keys, spill, groups, runs)?;
                         *bytes = 0;
                     }
-                    let accumulator = self.runtime.incremental_group_accumulator(keys).map_err(EngineError::execution)?;
                     *bytes = bytes.saturating_add(estimate);
                     groups.insert(Arc::clone(&key), accumulator);
                 }

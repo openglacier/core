@@ -1,18 +1,18 @@
 {
- "note": "The routing prompt (wip/APP_MODELE_SEMANTIQUE.md, step 9): the model reads the request and answers « action: <one> » under grammar, followed after a previous request by « suite: oui|non » (does it go on from it); route.rs then applies the deterministic rules. Read by service/generate.rs and llm-bench/router.py.",
+ "note": "The routing prompt (wip/APP_MODELE_SEMANTIQUE.md, step 9): the model reads the request and answers « action: <one> » under grammar, followed after a previous request by « suite: oui|non » (does it go on from it); route.rs then applies the deterministic rules. « absent » is not offered to the model: route.rs alone decides it (concepts.json), the models answering it where the data exists (2026-12-12). « commenter » (2026-12-15): an opinion asked on the App or the answer before, given in words by the Agent (agent.run), where a follow-up used to change the App. The texts of app (counts, totals and rankings), rechercher (lines to read one by one), creer_app (a work application, not an analysis) and projeter (adjusting a forecast) were sharpened for Gemma 4 31B QAT Q4_0 (2026-12-17): 60 → 64/65 on llm-bench/test_router.json. Read by service/generate.rs and llm-bench/router.py.",
  "intro": "Tu aiguilles une demande (français ou anglais) faite à l'assistant d'analyse de la Place. Réponds uniquement par « action: » et l'une de ces actions :",
  "actions": [
   {
    "name": "app",
-   "text": "construire une App d'analyse : indicateurs, graphiques, tableaux, classements, comparaisons, explications chiffrées, synthèses, commentaires ou conseils sur les données"
+   "text": "construire une App d'analyse : indicateurs, graphiques, tableaux, classements, comparaisons, explications chiffrées, synthèses, conseils ou axes d'amélioration tirés des données ; un nombre, un total, un « combien » ou un « quels … le plus » en relève"
+  },
+  {
+   "name": "commenter",
+   "text": "donner ton avis en quelques phrases sur l'App ou la réponse de la demande précédente, sans rien y ajouter : ce que tu en penses, comment tu lis une évolution, ce qu'il faut en retenir (« qu'en penses-tu ? », « ton avis sur cette évolution ? »)"
   },
   {
    "name": "repondre",
    "text": "répondre en quelques phrases : salutation, question sur l'assistant, ses capacités, les données disponibles ou leur fraîcheur"
-  },
-  {
-   "name": "absent",
-   "text": "la demande porte sur des données que la Place n'a pas (absentes du catalogue) : le dire et indiquer quoi importer"
   },
   {
    "name": "exporter",
@@ -20,7 +20,7 @@
   },
   {
    "name": "rechercher",
-   "text": "retrouver des lignes ou des opérations précises (une écriture, des comptes, des anomalies, des dossiers à traiter)"
+   "text": "retrouver des lignes ou des opérations précises à consulter une à une (une écriture, des comptes, des anomalies, des dossiers à traiter), pas un nombre ni un classement"
   },
   {
    "name": "copier_app",
@@ -28,11 +28,11 @@
   },
   {
    "name": "creer_app",
-   "text": "créer une nouvelle application pour un usage de l'équipe"
+   "text": "construire ou créer une nouvelle application de travail pour l'équipe (suivi, saisie, relances, processus), pas une analyse"
   },
   {
    "name": "projeter",
-   "text": "produire des chiffres futurs : prévisionnel, budget, objectifs, business plan"
+   "text": "produire ou ajuster des chiffres futurs : prévisionnel, forecast, budget, objectifs, business plan"
   },
   {
    "name": "simuler",
@@ -43,5 +43,5 @@
    "text": "une fiche sur un client, un fournisseur ou un article, réunissant plusieurs sources"
   }
  ],
- "outro": "Après une demande précédente (« Demande précédente »), ajoute la ligne « suite: ». « suite: oui » seulement si la demande ne se comprend pas seule et prolonge ou modifie la précédente : elle y renvoie (« et … », « la même chose … », « plutôt … ») ou ajoute un découpage, une période, une comparaison, un bloc à la même analyse. Une demande qui se comprend seule est une nouvelle demande, même sur un sujet voisin : « suite: non ». Une suite reprend en général l'action de la précédente."
+ "outro": "Après une demande précédente (« Demande précédente »), ajoute la ligne « suite: ». « suite: oui » seulement si la demande ne se comprend pas seule et prolonge ou modifie la précédente : elle y renvoie (« et … », « la même chose … », « plutôt … ») ou ajoute un découpage, une période, une comparaison, un bloc à la même analyse. Une demande qui se comprend seule est une nouvelle demande, même sur un sujet voisin : « suite: non ». Une suite reprend en général l'action de la précédente, sauf un avis demandé sur elle : « commenter »."
 }

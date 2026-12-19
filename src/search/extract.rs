@@ -116,7 +116,7 @@ mod documents {
 
     fn sheets(bytes: &[u8]) -> Option<String> {
         use calamine::Reader;
-        let mut book = calamine::open_workbook_auto_from_rs(Cursor::new(bytes)).ok()?;
+        let mut book = calamine::open_workbook_auto_from_rs(crate::zip_dates::Dated::new(Cursor::new(bytes)).ok()?).ok()?;
         let mut out = String::new();
         for name in book.sheet_names().clone() {
             let Ok(range) = book.worksheet_range(&name) else { continue };

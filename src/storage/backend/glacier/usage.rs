@@ -1,3 +1,4 @@
+#![cfg_attr(rustfmt, rustfmt_skip)]
 //! Stored bytes per value of a field (method B of POLICIES in `wip/README.md`): each row group's bytes
 //! (identifiers, versions and chunks) are shared by its rows, and the live rows are summed per
 //! value of the key field, read through its dictionary codes. A segment never changes, so its
@@ -63,12 +64,12 @@ fn segment_usage(segment: &Segment, key: &str, dead: Option<&DeadRows>) -> Stora
                     continue;
                 }
                 let index = match cell {
-                    Cell::Str(text, code) => {
+                    Cell::Str(span, code) => {
                         let cached = (*code != u32::MAX).then(|| by_code.get(*code as usize).copied()).flatten().filter(|index| *index != usize::MAX);
                         match cached {
                             Some(index) => index,
                             None => {
-                                let index = intern(text, &mut names);
+                                let index = intern(column.str(*span)?, &mut names);
                                 if *code != u32::MAX {
                                     let code = *code as usize;
                                     if by_code.len() <= code {
@@ -112,7 +113,7 @@ impl GlacierBackend {
         for collection in state.collections.values() {
             for part in &collection.segments {
                 let dead_count = part.dead.as_ref().map_or(0, |dead| dead.count());
-                let entry = (part.segment.number(), key.to_owned());
+                let entry = (part.segment.number, key.to_owned());
                 let result = match cache.segments.remove(&entry) {
                     Some((count, result)) if count == dead_count => result,
                     _ => Arc::new(segment_usage(&part.segment, key, part.dead.as_deref())?),

@@ -9,13 +9,13 @@
 //! position at the start of every 1 024-row block, so any block decodes
 //! independently.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::{
     codec::{corrupt, encode_value, put_bytes, put_u128, put_u32, put_u64, put_u8, Reader},
-    encoding::{pack, signed_from_key, signed_key, write_byte_strings, write_floats, write_ints, ByteStrings, Floats, Ints},
+    encoding::{compress_ints, compressed_ints_len, decompress_ints, pack, signed_from_key, signed_key, write_byte_strings, write_floats, write_ints, ByteStrings, Floats, Ints, Region, INT_ZSTD},
 };
-use crate::{model::{Number, Value}, storage::{FieldBounds, StorageResult}};
+use crate::{memory::{MemoryClass, MemoryGovernor, MemoryReservation}, model::{Number, Value}, storage::{FieldBounds, LoadCell, StorageResult}};
 
 /// Rows per independently decodable block.
 pub(super) const BLOCK: usize = 1024;
@@ -29,15 +29,19 @@ pub(super) const K_UNSIGNED: u8 = 5;
 pub(super) const K_FLOAT: u8 = 6;
 pub(super) const K_STRING: u8 = 7;
 pub(super) const K_NESTED: u8 = 8;
-pub(super) const KINDS: usize = 9;
-const STREAM_KINDS: [u8; 5] = [K_SIGNED, K_UNSIGNED, K_FLOAT, K_STRING, K_NESTED];
+/// Days since 1970-01-01, a stream of signed integers.
+pub(super) const K_DATE: u8 = 9;
+/// Epoch milliseconds, a stream of signed integers.
+pub(super) const K_TIMESTAMP: u8 = 10;
+pub(super) const KINDS: usize = 11;
+const STREAM_KINDS: [u8; 7] = [K_SIGNED, K_UNSIGNED, K_FLOAT, K_STRING, K_NESTED, K_DATE, K_TIMESTAMP];
 
 const TAGS_CONST: u8 = 0;
 const TAGS_SPARSE: u8 = 1;
 const TAGS_PACKED: u8 = 2;
 
 /// Per-field fact slots, in [`crate::model::PhysicalKind`] order.
-pub(super) const FACTS: usize = 6;
+pub(super) const FACTS: usize = 8;
 
 #[must_use]
 pub(super) const fn fact_index(value: &Value) -> usize {
@@ -48,21 +52,40 @@ pub(super) const fn fact_index(value: &Value) -> usize {
         Value::String(_) => 3,
         Value::Array(_) => 4,
         Value::Object(_) => 5,
+        Value::Date(_) => 6,
+        Value::Timestamp(_) => 7,
     }
 }
 
+/// The kind tag of a cell.
 #[must_use]
-pub(super) fn kind_of(value: Option<&Value>) -> u8 {
-    match value {
-        None => K_MISSING,
-        Some(Value::Null) => K_NULL,
-        Some(Value::Bool(false)) => K_FALSE,
-        Some(Value::Bool(true)) => K_TRUE,
-        Some(Value::Number(Number::Signed(_))) => K_SIGNED,
-        Some(Value::Number(Number::Unsigned(_))) => K_UNSIGNED,
-        Some(Value::Number(Number::Float(_))) => K_FLOAT,
-        Some(Value::String(_)) => K_STRING,
-        Some(Value::Array(_) | Value::Object(_)) => K_NESTED,
+pub(super) const fn cell_kind(cell: LoadCell<'_>) -> u8 {
+    match cell {
+        LoadCell::Missing => K_MISSING,
+        LoadCell::Null => K_NULL,
+        LoadCell::Bool(false) => K_FALSE,
+        LoadCell::Bool(true) => K_TRUE,
+        LoadCell::Signed(_) => K_SIGNED,
+        LoadCell::Unsigned(_) => K_UNSIGNED,
+        LoadCell::Float(_) => K_FLOAT,
+        LoadCell::Str(_) => K_STRING,
+        LoadCell::Nested(_) => K_NESTED,
+        LoadCell::Date(_) => K_DATE,
+        LoadCell::Timestamp(_) => K_TIMESTAMP,
+    }
+}
+
+/// The fact slot of a present cell, as [`fact_index`] its value's.
+#[must_use]
+pub(super) const fn cell_fact(cell: LoadCell<'_>) -> usize {
+    match cell {
+        LoadCell::Missing | LoadCell::Null => 0,
+        LoadCell::Bool(_) => 1,
+        LoadCell::Signed(_) | LoadCell::Unsigned(_) | LoadCell::Float(_) => 2,
+        LoadCell::Str(_) => 3,
+        LoadCell::Nested(value) => fact_index(value),
+        LoadCell::Date(_) => 6,
+        LoadCell::Timestamp(_) => 7,
     }
 }
 
@@ -81,12 +104,13 @@ impl ChunkStats {
     pub(super) fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.kinds.to_le_bytes());
         let bounds = &self.bounds;
-        let flags = u8::from(bounds.signed.is_some()) | u8::from(bounds.unsigned.is_some()) << 1 | u8::from(bounds.float.is_some()) << 2 | u8::from(bounds.string.is_some()) << 3;
+        let flags = u8::from(bounds.signed.is_some()) | u8::from(bounds.unsigned.is_some()) << 1 | u8::from(bounds.float.is_some()) << 2 | u8::from(bounds.string.is_some()) << 3 | u8::from(bounds.date.is_some()) << 4 | u8::from(bounds.timestamp.is_some()) << 5;
         put_u8(out, flags);
         if let Some((low, high)) = bounds.signed { put_u64(out, low as u64); put_u64(out, high as u64); }
         if let Some((low, high)) = bounds.unsigned { put_u64(out, low); put_u64(out, high); }
         if let Some((low, high)) = bounds.float { put_u64(out, low.to_bits()); put_u64(out, high.to_bits()); }
         if let Some((low, high)) = &bounds.string { put_bytes(out, low.as_bytes()); put_bytes(out, high.as_bytes()); }
+        for (low, high) in [bounds.date, bounds.timestamp].into_iter().flatten() { put_u64(out, low as u64); put_u64(out, high as u64); }
     }
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> StorageResult<Self> {
@@ -97,14 +121,16 @@ impl ChunkStats {
         if flags & 2 != 0 { bounds.unsigned = Some((reader.u64()?, reader.u64()?)); }
         if flags & 4 != 0 { bounds.float = Some((f64::from_bits(reader.u64()?), f64::from_bits(reader.u64()?))); }
         if flags & 8 != 0 { bounds.string = Some((Arc::from(reader.str()?), Arc::from(reader.str()?))); }
+        if flags & 16 != 0 { bounds.date = Some((reader.u64()? as i64, reader.u64()? as i64)); }
+        if flags & 32 != 0 { bounds.timestamp = Some((reader.u64()? as i64, reader.u64()? as i64)); }
         Ok(Self { kinds, bounds })
     }
 }
 
 /// Encodes one column chunk; `cells[row]` is the field value of that row.
-pub(super) fn write_column(cells: &[Option<&Value>], out: &mut Vec<u8>) -> ChunkStats {
+pub(super) fn write_column(cells: &[LoadCell<'_>], out: &mut Vec<u8>) -> ChunkStats {
     let rows = cells.len();
-    let tags = cells.iter().map(|cell| kind_of(*cell)).collect::<Vec<_>>();
+    let tags = cells.iter().map(|cell| cell_kind(*cell)).collect::<Vec<_>>();
     let mut counts = [0usize; KINDS];
     for tag in &tags {
         counts[*tag as usize] += 1;
@@ -112,10 +138,10 @@ pub(super) fn write_column(cells: &[Option<&Value>], out: &mut Vec<u8>) -> Chunk
     let present = counts.iter().enumerate().filter(|(_, count)| **count > 0).fold(0u16, |mask, (kind, _)| mask | (1 << kind));
     let mut stats = ChunkStats { kinds: present, bounds: FieldBounds::default() };
     let mut long_string = false;
-    for value in cells.iter().flatten() {
-        match value {
-            Value::String(text) if text.len() > MAX_BOUND_BYTES => long_string = true,
-            value => stats.bounds.add(value),
+    for cell in cells {
+        match cell {
+            LoadCell::Str(text) if text.len() > MAX_BOUND_BYTES => long_string = true,
+            cell => stats.bounds.add_cell(*cell),
         }
     }
     if long_string {
@@ -159,24 +185,36 @@ pub(super) fn write_column(cells: &[Option<&Value>], out: &mut Vec<u8>) -> Chunk
     }
     for kind in streams {
         let mut stream = Vec::new();
-        let values = cells.iter().filter_map(|cell| cell.filter(|value| kind_of(Some(value)) == kind));
+        let values = cells.iter().zip(&tags).filter(|(_, tag)| **tag == kind).map(|(cell, _)| *cell);
         match kind {
-            K_SIGNED => write_ints(&values.filter_map(|v| v.as_number().and_then(|n| n.as_signed())).map(signed_key).collect::<Vec<_>>(), &mut stream),
-            K_UNSIGNED => write_ints(&values.filter_map(|v| v.as_number().and_then(|n| n.as_unsigned())).collect::<Vec<_>>(), &mut stream),
-            K_FLOAT => write_floats(&values.filter_map(|v| v.as_number().and_then(|n| n.as_float())).collect::<Vec<_>>(), &mut stream),
-            K_STRING => write_byte_strings(&values.filter_map(|v| v.as_str()).map(str::as_bytes).collect::<Vec<_>>(), true, &mut stream),
+            K_SIGNED => write_ints(&values.filter_map(|cell| match cell { LoadCell::Signed(v) => Some(signed_key(v)), _ => None }).collect::<Vec<_>>(), &mut stream),
+            K_UNSIGNED => write_ints(&values.filter_map(|cell| match cell { LoadCell::Unsigned(v) => Some(v), _ => None }).collect::<Vec<_>>(), &mut stream),
+            K_FLOAT => write_floats(&values.filter_map(|cell| match cell { LoadCell::Float(v) => Some(v), _ => None }).collect::<Vec<_>>(), &mut stream),
+            K_STRING => write_byte_strings(&values.filter_map(|cell| match cell { LoadCell::Str(text) => Some(text.as_bytes()), _ => None }).collect::<Vec<_>>(), true, &mut stream),
+            K_DATE | K_TIMESTAMP => write_ints(&values.filter_map(|cell| match cell { LoadCell::Date(v) | LoadCell::Timestamp(v) => Some(signed_key(v)), _ => None }).collect::<Vec<_>>(), &mut stream),
             _ => {
-                let encoded = values.map(|value| { let mut bytes = Vec::new(); encode_value(&mut bytes, value); bytes }).collect::<Vec<_>>();
+                let encoded = values.filter_map(|cell| match cell { LoadCell::Nested(value) => { let mut bytes = Vec::new(); encode_value(&mut bytes, value); Some(bytes) } _ => None }).collect::<Vec<_>>();
                 write_byte_strings(&encoded.iter().map(Vec::as_slice).collect::<Vec<_>>(), false, &mut stream);
             }
         }
+        // Integers compressed whole when it pays ([`compress_ints`]).
+        let stream = if matches!(kind, K_SIGNED | K_UNSIGNED | K_DATE | K_TIMESTAMP) { compress_ints(stream) } else { stream };
         put_u32(out, stream.len() as u32);
         out.extend_from_slice(&stream);
     }
     stats
 }
 
-/// A decoded cell borrowing its string from the mapped segment.
+/// Byte range of a string in the text of its column ([`ColumnReader::str`]).
+pub(super) use crate::storage::TextSpan as Span;
+
+/// A [`Span`] of a range of the text.
+fn span_of((start, end): (usize, usize)) -> StorageResult<Span> {
+    Ok(Span { start: u32::try_from(start).map_err(|_| corrupt("string range"))?, end: u32::try_from(end).map_err(|_| corrupt("string range"))? })
+}
+
+/// A decoded cell: a string is its span in its column's text, a nested value
+/// borrows the mapped segment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Cell<'a> {
     Missing,
@@ -186,8 +224,123 @@ pub(super) enum Cell<'a> {
     Unsigned(u64),
     Float(f64),
     /// String with its dictionary code (`u32::MAX` when plain).
-    Str(&'a str, u32),
+    Str(Span, u32),
     Nested(&'a [u8]),
+    Date(i64),
+    Timestamp(i64),
+}
+
+/// The text of a string stream: in the mapped segment, or decompressed and
+/// shared ([`TextCache`]).
+#[derive(Clone, Debug)]
+enum Text<'a> {
+    Mapped(&'a str),
+    Shared(Arc<String>),
+}
+
+impl Text<'_> {
+    fn as_str(&self) -> &str {
+        match self { Self::Mapped(text) => text, Self::Shared(text) => text.as_str() }
+    }
+}
+
+/// A chunk's key among a store's texts: (segment, group, field).
+type TextKey = (u64, usize, usize);
+
+/// A stream decompressed: a text, or an integer stream's bytes ([`IntStream`]).
+#[derive(Clone, Debug)]
+enum Shared {
+    Text(Arc<String>),
+    Ints(Arc<Vec<u8>>),
+}
+
+impl Shared {
+    fn len(&self) -> usize { match self { Self::Text(text) => text.len(), Self::Ints(bytes) => bytes.len() } }
+}
+
+/// Decompressed texts of the chunks a store's scans and reads open, shared by every segment. Up to the
+/// budget its governor gives ([`crate::MemoryProfileConfig::text_cache_bytes`], reserved as
+/// [`MemoryClass::PageCache`]) a text stays until its segment goes; past it a text joins only the
+/// latest ones, [`Self::RECENT`] in all. A scan wider than the budget keeps the share of its chunks
+/// that fits instead of each chunk evicting the next, and repeated reads of a row group (identifier
+/// lookups) still decompress each chunk once.
+#[derive(Debug, Default)]
+pub(super) struct TextCache {
+    state: Mutex<Texts>,
+}
+
+#[derive(Debug, Default)]
+struct Texts {
+    /// By chunk and stream kind.
+    kept: std::collections::HashMap<(TextKey, u8), Shared>,
+    recent: std::collections::VecDeque<((TextKey, u8), Shared)>,
+    /// Bytes `kept` may hold, and their reservation.
+    budget: usize,
+    reserved: Option<MemoryReservation>,
+}
+
+impl TextCache {
+    /// Bytes of the latest texts kept past the budget.
+    const RECENT: usize = 64 << 20;
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Texts> { self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
+    /// Keeps texts within `governor`'s budget from now on, the texts kept so far dropped.
+    pub(super) fn govern(&self, governor: &MemoryGovernor) {
+        let mut texts = self.lock();
+        texts.kept.clear();
+        texts.budget = governor.profile().text_cache_bytes;
+        texts.reserved = governor.reserve(MemoryClass::PageCache, 0).ok();
+    }
+
+    /// Drops the texts of a segment that goes.
+    pub(super) fn forget(&self, segment: u64) {
+        let mut texts = self.lock();
+        let before = texts.kept.len();
+        texts.recent.retain(|(key, _)| key.0 .0 != segment);
+        if before == 0 { return; }
+        let mut freed = 0;
+        texts.kept.retain(|key, text| key.0 .0 != segment || { freed += text.len(); false });
+        if let Some(reserved) = &mut texts.reserved { reserved.shrink_by(freed); }
+    }
+
+    fn get(&self, key: TextKey, make: impl FnOnce() -> StorageResult<String>) -> StorageResult<Arc<String>> {
+        match self.shared((key, K_STRING), || Ok(Shared::Text(Arc::new(make()?))))? {
+            Shared::Text(text) => Ok(text),
+            Shared::Ints(_) => Err(corrupt("cached text")),
+        }
+    }
+
+    /// The integer stream of `kind` of chunk `key`, decompressed by `make`.
+    fn ints(&self, key: TextKey, kind: u8, make: impl FnOnce() -> StorageResult<Vec<u8>>) -> StorageResult<Arc<Vec<u8>>> {
+        match self.shared((key, kind), || Ok(Shared::Ints(Arc::new(make()?))))? {
+            Shared::Ints(bytes) => Ok(bytes),
+            Shared::Text(_) => Err(corrupt("cached integers")),
+        }
+    }
+
+    fn shared(&self, key: (TextKey, u8), make: impl FnOnce() -> StorageResult<Shared>) -> StorageResult<Shared> {
+        {
+            let texts = self.lock();
+            if let Some(text) = texts.kept.get(&key).or_else(|| texts.recent.iter().find(|(known, _)| *known == key).map(|(_, text)| text)) {
+                return Ok(text.clone());
+            }
+        }
+        let text = make()?;
+        let mut texts = self.lock();
+        let texts = &mut *texts;
+        let held = texts.reserved.as_ref().map_or(0, MemoryReservation::bytes);
+        if held + text.len() <= texts.budget && texts.reserved.as_mut().is_some_and(|reserved| reserved.try_grow(text.len()).is_ok()) {
+            // Another thread may have made the same text meanwhile.
+            let known = texts.kept.insert(key, text.clone()).map_or(0, |known| known.len());
+            if let Some(reserved) = &mut texts.reserved { reserved.shrink_by(known); }
+        } else {
+            texts.recent.push_front((key, text.clone()));
+            let mut kept = 0;
+            texts.recent.retain(|(_, text)| { kept += text.len(); kept <= Self::RECENT });
+        }
+        Ok(text)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -214,15 +367,43 @@ pub(super) struct ColumnReader<'a> {
     present: u16,
     ranks: &'a [u8],
     stream_count: usize,
-    signed: Option<Ints<'a>>,
-    unsigned: Option<Ints<'a>>,
+    signed: Option<IntStream<'a>>,
+    unsigned: Option<IntStream<'a>>,
     floats: Option<Floats<'a>>,
     strings: Option<ByteStrings<'a>>,
-    /// `strings`' bytes, validated as UTF-8 on the first block decode.
-    text: std::cell::OnceCell<&'a str>,
-    /// Decoded dictionary of `strings`, built on the first block decode.
-    dictionary: std::cell::OnceCell<Vec<&'a str>>,
+    /// `strings`' bytes, validated as UTF-8 (decompressed first) on the
+    /// first block decode.
+    text: std::cell::OnceCell<Text<'a>>,
+    /// Spans of the dictionary entries of `strings`, found on the first block decode.
+    dictionary: std::cell::OnceCell<Vec<Span>>,
+    /// The dictionary entries themselves, when the text is read in place.
+    mapped: std::cell::OnceCell<Option<Vec<&'a str>>>,
+    /// The code of the empty dictionary entry ([`Self::empty_code`]).
+    empty: std::cell::OnceCell<u32>,
     nested: Option<ByteStrings<'a>>,
+    dates: Option<IntStream<'a>>,
+    timestamps: Option<IntStream<'a>>,
+    /// The integer streams decompressed, by [`Self::int_slot`], on their first read.
+    unpacked: [std::cell::OnceCell<Arc<Vec<u8>>>; 4],
+    /// Where the decompressed text is shared, and this chunk's key there.
+    texts: Option<(&'a TextCache, TextKey)>,
+}
+
+/// An integer stream: read in place, or compressed whole ([`INT_ZSTD`]), its `count` values read once
+/// decompressed ([`ColumnReader::ints`]).
+#[derive(Clone, Copy, Debug)]
+enum IntStream<'a> {
+    Mapped(Ints<'a>),
+    Compressed { bytes: &'a [u8], count: usize },
+}
+
+impl<'a> IntStream<'a> {
+    fn read(bytes: &'a [u8], count: usize) -> StorageResult<Self> {
+        if bytes.first() == Some(&INT_ZSTD) {
+            return Ok(Self::Compressed { bytes, count });
+        }
+        Ints::read(&mut Reader::new(bytes), count).map(Self::Mapped)
+    }
 }
 
 impl<'a> ColumnReader<'a> {
@@ -249,24 +430,71 @@ impl<'a> ColumnReader<'a> {
             return Err(corrupt("kind counts"));
         }
         let ranks = if matches!(tags, Tags::Const(_)) { &[][..] } else { reader.take(rows.div_ceil(BLOCK) * streams.len() * 4)? };
-        let mut column = Self { rows, tags, present, ranks, stream_count: streams.len(), signed: None, unsigned: None, floats: None, strings: None, text: std::cell::OnceCell::new(), dictionary: std::cell::OnceCell::new(), nested: None };
+        let mut column = Self { rows, tags, present, ranks, stream_count: streams.len(), signed: None, unsigned: None, floats: None, strings: None, text: std::cell::OnceCell::new(), dictionary: std::cell::OnceCell::new(), mapped: std::cell::OnceCell::new(), empty: std::cell::OnceCell::new(), nested: None, dates: None, timestamps: None, unpacked: Default::default(), texts: None };
         for kind in streams {
             let len = reader.u32()? as usize;
             let mut stream = Reader::new(reader.take(len)?);
             let count = counts[kind as usize];
             match kind {
-                K_SIGNED => column.signed = Some(Ints::read(&mut stream, count)?),
-                K_UNSIGNED => column.unsigned = Some(Ints::read(&mut stream, count)?),
+                K_SIGNED => column.signed = Some(IntStream::read(stream.take(len)?, count)?),
+                K_UNSIGNED => column.unsigned = Some(IntStream::read(stream.take(len)?, count)?),
                 K_FLOAT => column.floats = Some(Floats::read(&mut stream, count)?),
                 K_STRING => column.strings = Some(ByteStrings::read(&mut stream, count)?),
+                K_DATE => column.dates = Some(IntStream::read(stream.take(len)?, count)?),
+                K_TIMESTAMP => column.timestamps = Some(IntStream::read(stream.take(len)?, count)?),
                 _ => column.nested = Some(ByteStrings::read(&mut stream, count)?),
             }
         }
         Ok(column)
     }
 
+    /// The integer stream of `kind`, and its place in [`Self::unpacked`].
+    const fn int_slot(&self, kind: u8) -> (Option<IntStream<'a>>, usize) {
+        match kind { K_SIGNED => (self.signed, 0), K_UNSIGNED => (self.unsigned, 1), K_DATE => (self.dates, 2), K_TIMESTAMP => (self.timestamps, 3), _ => (None, 0) }
+    }
+
+    /// The integer stream of `kind`: in place, or decompressed on its first read (shared through
+    /// [`Self::with_texts`]), checked then, read again unchecked.
+    fn ints(&self, kind: u8) -> StorageResult<Option<Ints<'_>>> {
+        let (stream, slot) = self.int_slot(kind);
+        let (bytes, count) = match stream {
+            None => return Ok(None),
+            Some(IntStream::Mapped(ints)) => return Ok(Some(ints)),
+            Some(IntStream::Compressed { bytes, count }) => (bytes, count),
+        };
+        let unpacked = match self.unpacked[slot].get() {
+            Some(unpacked) => unpacked,
+            None => {
+                let make = || { let stream = decompress_ints(bytes)?; Ints::read(&mut Reader::new(&stream), count)?; Ok(stream) };
+                let stream = match self.texts { Some((texts, key)) => texts.ints(key, kind, make)?, None => Arc::new(make()?) };
+                self.unpacked[slot].get_or_init(|| stream)
+            }
+        };
+        Ints::read_checked(&mut Reader::new(unpacked), count, false).map(Some)
+    }
+
+    /// The reader sharing its decompressed text in `texts` under `key`.
+    #[must_use]
+    pub(super) const fn with_texts(mut self, texts: &'a TextCache, key: TextKey) -> Self {
+        self.texts = Some((texts, key));
+        self
+    }
+
     #[must_use]
     pub(super) const fn rows(&self) -> usize { self.rows }
+
+    /// The string at `span` of this column's text.
+    #[inline]
+    pub(super) fn str(&self, span: Span) -> StorageResult<&str> {
+        if let Some(text) = self.text.get() {
+            return text.as_str().get(span.range()).ok_or_else(|| corrupt("string range"));
+        }
+        match self.strings.ok_or_else(|| corrupt("string stream"))?.region().raw() {
+            // A lone read of a text in place validates only its own string.
+            Some(region) => std::str::from_utf8(region.get(span.range()).ok_or_else(|| corrupt("string range"))?).map_err(|_| corrupt("string utf-8")),
+            None => self.text()?.get(span.range()).ok_or_else(|| corrupt("string range")),
+        }
+    }
 
     #[inline]
     fn tag(&self, row: usize) -> u8 {
@@ -302,8 +530,8 @@ impl<'a> ColumnReader<'a> {
             K_NULL => Cell::Null,
             K_FALSE => Cell::Bool(false),
             K_TRUE => Cell::Bool(true),
-            K_SIGNED => Cell::Signed(signed_from_key(self.signed.ok_or_else(|| corrupt("signed stream"))?.get(rank))),
-            K_UNSIGNED => Cell::Unsigned(self.unsigned.ok_or_else(|| corrupt("unsigned stream"))?.get(rank)),
+            K_SIGNED => Cell::Signed(signed_from_key(self.ints(K_SIGNED)?.ok_or_else(|| corrupt("signed stream"))?.get(rank))),
+            K_UNSIGNED => Cell::Unsigned(self.ints(K_UNSIGNED)?.ok_or_else(|| corrupt("unsigned stream"))?.get(rank)),
             K_FLOAT => Cell::Float(self.floats.ok_or_else(|| corrupt("float stream"))?.get(rank)),
             K_STRING => {
                 let strings = self.strings.ok_or_else(|| corrupt("string stream"))?;
@@ -311,15 +539,11 @@ impl<'a> ColumnReader<'a> {
                 if let (Some(code), Some(dictionary)) = (code, self.dictionary.get()) {
                     return Ok(Cell::Str(dictionary.get(code).copied().ok_or_else(|| corrupt("dictionary code"))?, code as u32));
                 }
-                let (start, end) = strings.range(rank);
-                let text = match self.text.get() {
-                    Some(text) => text.get(start..end).ok_or_else(|| corrupt("string range"))?,
-                    // A lone read validates only its own string.
-                    None => std::str::from_utf8(strings.region().get(start..end).ok_or_else(|| corrupt("string range"))?).map_err(|_| corrupt("string utf-8"))?,
-                };
-                Cell::Str(text, code.map_or(u32::MAX, |code| code as u32))
+                Cell::Str(span_of(strings.range(rank))?, code.map_or(u32::MAX, |code| code as u32))
             }
             K_NESTED => Cell::Nested(self.nested.ok_or_else(|| corrupt("nested stream"))?.get(rank)?),
+            K_DATE => Cell::Date(signed_from_key(self.ints(K_DATE)?.ok_or_else(|| corrupt("date stream"))?.get(rank))),
+            K_TIMESTAMP => Cell::Timestamp(signed_from_key(self.ints(K_TIMESTAMP)?.ok_or_else(|| corrupt("timestamp stream"))?.get(rank))),
             _ => return Err(corrupt("cell kind")),
         })
     }
@@ -340,19 +564,51 @@ impl<'a> ColumnReader<'a> {
         let mut ranks = self.ranks_at(block);
         match self.tags {
             Tags::Sparse { dominant, exceptions } => {
-                let mut next = lower_exception(exceptions, start);
-                for (offset, slot) in out.iter_mut().enumerate() {
-                    let row = start + offset;
-                    let kind = if next * 5 < exceptions.len() && exception_row(exceptions, next) == row { next += 1; exceptions[next * 5 - 1] } else { dominant };
-                    *slot = self.cell(kind, ranks[kind as usize % KINDS])?;
+                // The block's exceptions with their ranks; the dominant cells decoded at once into the front of `out`,
+                // then spread from the back to their rows around the exceptions.
+                let mut spread = Vec::new();
+                let mut at = lower_exception(exceptions, start);
+                while at * 5 < exceptions.len() && exception_row(exceptions, at) < start + len {
+                    let kind = exceptions[at * 5 + 4];
+                    spread.push((exception_row(exceptions, at) - start, self.cell(kind, ranks[kind as usize % KINDS])?));
                     ranks[kind as usize % KINDS] += 1;
+                    at += 1;
+                }
+                let mut dominants = len - spread.len();
+                self.decode_const(dominant, ranks[dominant as usize % KINDS], &mut out[..dominants], scratch)?;
+                for row in (0..len).rev() {
+                    match spread.last() {
+                        Some((exception, cell)) if *exception == row => {
+                            out[row] = *cell;
+                            spread.pop();
+                        }
+                        _ => {
+                            dominants -= 1;
+                            out[row] = out[dominants];
+                        }
+                    }
                 }
             }
             _ => {
-                for (offset, slot) in out.iter_mut().enumerate() {
-                    let kind = self.tag(start + offset);
-                    *slot = self.cell(kind, ranks[kind as usize % KINDS])?;
-                    ranks[kind as usize % KINDS] += 1;
+                // Mixed kinds: each kind's cells decoded at once, kind after kind, then taken in row order.
+                let kinds = (start..start + len).map(|row| self.tag(row) as usize).collect::<Vec<_>>();
+                if kinds.iter().any(|kind| *kind >= KINDS) {
+                    return Err(corrupt("cell kind"));
+                }
+                let mut at = [0usize; KINDS];
+                kinds.iter().for_each(|kind| at[*kind] += 1);
+                let mut decoded = vec![Cell::Missing; len];
+                let mut from = 0;
+                for (kind, slot) in at.iter_mut().enumerate() {
+                    let count = std::mem::replace(slot, from);
+                    if count > 0 {
+                        self.decode_const(kind as u8, ranks[kind], &mut decoded[from..from + count], scratch)?;
+                        from += count;
+                    }
+                }
+                for (slot, kind) in out.iter_mut().zip(&kinds) {
+                    *slot = decoded[at[*kind]];
+                    at[*kind] += 1;
                 }
             }
         }
@@ -362,12 +618,12 @@ impl<'a> ColumnReader<'a> {
     fn decode_const(&self, kind: u8, start: usize, out: &mut [Cell<'a>], scratch: &mut Scratch) -> StorageResult<()> {
         let len = out.len();
         match kind {
-            K_SIGNED | K_UNSIGNED => {
-                let stream = if kind == K_SIGNED { self.signed } else { self.unsigned }.ok_or_else(|| corrupt("integer stream"))?;
+            K_SIGNED | K_UNSIGNED | K_DATE | K_TIMESTAMP => {
+                let stream = self.ints(kind)?.ok_or_else(|| corrupt("integer stream"))?;
                 let ints = &mut scratch.ints[..len];
                 stream.decode(start, ints);
                 for (slot, value) in out.iter_mut().zip(ints.iter()) {
-                    *slot = if kind == K_SIGNED { Cell::Signed(signed_from_key(*value)) } else { Cell::Unsigned(*value) };
+                    *slot = match kind { K_SIGNED => Cell::Signed(signed_from_key(*value)), K_DATE => Cell::Date(signed_from_key(*value)), K_TIMESTAMP => Cell::Timestamp(signed_from_key(*value)), _ => Cell::Unsigned(*value) };
                 }
             }
             K_FLOAT => {
@@ -411,7 +667,7 @@ impl<'a> ColumnReader<'a> {
             }
             Tags::Packed(_) => return None,
         };
-        matches!(kind, K_SIGNED | K_UNSIGNED | K_FLOAT | K_STRING).then_some(kind)
+        matches!(kind, K_SIGNED | K_UNSIGNED | K_FLOAT | K_STRING | K_DATE | K_TIMESTAMP).then_some(kind)
     }
 
     /// Whether rows `[block * BLOCK, block * BLOCK + len)` share one scalar
@@ -424,7 +680,7 @@ impl<'a> ColumnReader<'a> {
     /// they share one kind; returns `false` (and leaves `out` unspecified)
     /// otherwise.
     /// `number_codes`: also the dictionary codes of number cells.
-    pub(super) fn decode_typed(&self, block: usize, len: usize, out: &mut TypedBlock<'a>, scratch: &mut Scratch, number_codes: bool) -> StorageResult<bool> {
+    pub(super) fn decode_typed(&self, block: usize, len: usize, out: &mut TypedBlock, scratch: &mut Scratch, number_codes: bool) -> StorageResult<bool> {
         let start = block * BLOCK;
         if start + len > self.rows {
             return Err(corrupt("block range"));
@@ -436,13 +692,13 @@ impl<'a> ColumnReader<'a> {
         out.codes.clear();
         // Number streams under a dictionary give their codes, as strings do.
         match kind {
-            K_SIGNED => {
+            K_SIGNED | K_DATE | K_TIMESTAMP => {
                 out.signed.resize(len, 0);
-                self.signed.ok_or_else(|| corrupt("signed stream"))?.decode_map(rank, &mut scratch.ints, &mut out.signed, number_codes.then_some(&mut out.codes), signed_from_key);
+                self.ints(kind)?.ok_or_else(|| corrupt("signed stream"))?.decode_map(rank, &mut scratch.ints, &mut out.signed, number_codes.then_some(&mut out.codes), signed_from_key);
             }
             K_UNSIGNED => {
                 out.unsigned.resize(len, 0);
-                self.unsigned.ok_or_else(|| corrupt("unsigned stream"))?.decode_map(rank, &mut scratch.ints, &mut out.unsigned, number_codes.then_some(&mut out.codes), |value| value);
+                self.ints(K_UNSIGNED)?.ok_or_else(|| corrupt("unsigned stream"))?.decode_map(rank, &mut scratch.ints, &mut out.unsigned, number_codes.then_some(&mut out.codes), |value| value);
             }
             K_FLOAT => {
                 out.floats.resize(len, 0.0);
@@ -452,19 +708,17 @@ impl<'a> ColumnReader<'a> {
                 let strings = self.strings.ok_or_else(|| corrupt("string stream"))?;
                 out.strings.clear();
                 if strings.dictionary_len() > 0 {
-                    let dictionary = self.dictionary()?;
+                    // Entries are checked against the text when read ([`Self::mapped_dictionary`]).
                     let codes = &mut scratch.ints[..len];
                     strings.codes(rank, codes);
-                    if codes.iter().any(|code| *code as usize >= dictionary.len()) {
+                    if codes.iter().any(|code| *code as usize >= strings.dictionary_len()) {
                         return Err(corrupt("dictionary code"));
                     }
-                    out.strings.extend(codes.iter().map(|code| dictionary[*code as usize]));
                     out.codes.extend(codes.iter().map(|code| *code as u32));
                 } else {
-                    let text = self.text()?;
+                    // Spans are checked against the text when read ([`Self::text_at`]).
                     for position in rank..rank + len {
-                        let (start, end) = strings.range(position);
-                        out.strings.push(text.get(start..end).ok_or_else(|| corrupt("string range"))?);
+                        out.strings.push(span_of(strings.range(position))?);
                     }
                 }
             }
@@ -472,28 +726,114 @@ impl<'a> ColumnReader<'a> {
         Ok(true)
     }
 
-    /// Every string of the chunk, when they all come from its dictionary.
-    pub(super) fn dictionary_strings(&self) -> StorageResult<Option<&[&'a str]>> {
-        if self.strings.is_some_and(|strings| strings.dictionary_len() > 0) { self.dictionary().map(Some) } else { Ok(None) }
+    /// Whether some number of the chunk lies within `low..=high`, every one a signed integer listed by its
+    /// dictionary (or one value); `None` otherwise ([`crate::storage::GroupValues::any_signed`]).
+    pub(super) fn any_signed(&self, low: i64, high: i64) -> Option<bool> {
+        if self.unsigned.is_some() || self.floats.is_some() {
+            return None;
+        }
+        self.ints(K_SIGNED).ok()??.any_within(signed_key(low), signed_key(high))
     }
 
-    fn dictionary(&self) -> StorageResult<&[&'a str]> {
+    /// Every string of the chunk, when they all come from its dictionary.
+    pub(super) fn dictionary_strings(&self) -> StorageResult<Option<Vec<&str>>> {
+        if !self.strings.is_some_and(|strings| strings.dictionary_len() > 0) {
+            return Ok(None);
+        }
+        if let Some(mapped) = self.mapped_dictionary()? {
+            return Ok(Some(mapped.to_vec()));
+        }
+        let (dictionary, text) = (self.dictionary()?, self.text()?);
+        Ok(Some(dictionary.iter().map(|span| &text[span.range()]).collect()))
+    }
+
+    /// The dictionary entries, found once, when the text is read in place
+    /// (a decompressed text is resolved span by span instead).
+    pub(super) fn mapped_dictionary(&self) -> StorageResult<Option<&[&'a str]>> {
+        if let Some(mapped) = self.mapped.get() {
+            return Ok(mapped.as_deref());
+        }
+        let strings = self.strings.filter(|strings| strings.dictionary_len() > 0);
+        let mapped = match strings.map(|_| self.text()).transpose()?.and(self.text.get()) {
+            Some(Text::Mapped(text)) => {
+                let strings = strings.ok_or_else(|| corrupt("string stream"))?;
+                Some((0..strings.dictionary_len()).map(|code| { let range = strings.entry_range(code); text.get(range.0..range.1).ok_or_else(|| corrupt("dictionary range")) }).collect::<StorageResult<Vec<_>>>()?)
+            }
+            _ => None,
+        };
+        Ok(self.mapped.get_or_init(|| mapped).as_deref())
+    }
+
+    /// The code of the dictionary's empty string, from the lengths of its entries alone (no text is read),
+    /// [`crate::storage::BlockCodes::NONE`] when it holds none.
+    pub(super) fn empty_code(&self) -> u32 {
+        *self.empty.get_or_init(|| self.strings.and_then(|strings| (0..strings.dictionary_len()).find(|code| { let (start, end) = strings.entry_range(*code); start == end })).map_or(crate::storage::BlockCodes::NONE, |code| code as u32))
+    }
+
+    /// The text of each entry of the dictionary, `None` when the strings have none.
+    pub(super) fn dictionary_texts(&self) -> StorageResult<Option<crate::storage::DictionaryTexts<'_>>> {
+        if !self.strings.is_some_and(|strings| strings.dictionary_len() > 0) {
+            return Ok(None);
+        }
+        Ok(Some(crate::storage::DictionaryTexts { spans: self.dictionary()?, text: self.text()? }))
+    }
+
+    /// The text when it is decompressed and shared ([`Text::Shared`]), read first (a text read in place is never
+    /// shared).
+    pub(super) fn shared_text(&self) -> StorageResult<Option<&Arc<String>>> {
+        if self.strings.is_some_and(|strings| matches!(strings.region(), Region::Compressed { .. })) {
+            self.text()?;
+        }
+        Ok(match self.text.get() { Some(Text::Shared(text)) => Some(text), _ => None })
+    }
+
+    /// The spans of the dictionary entries, each checked against the text.
+    pub(super) fn dictionary(&self) -> StorageResult<&[Span]> {
         if let Some(dictionary) = self.dictionary.get() {
             return Ok(dictionary);
         }
         let strings = self.strings.ok_or_else(|| corrupt("string stream"))?;
         let text = self.text()?;
-        let dictionary = (0..strings.dictionary_len()).map(|code| { let (start, end) = strings.entry_range(code); text.get(start..end).ok_or_else(|| corrupt("dictionary range")) }).collect::<StorageResult<Vec<_>>>()?;
+        let dictionary = (0..strings.dictionary_len()).map(|code| { let range = strings.entry_range(code); text.get(range.0..range.1).ok_or_else(|| corrupt("dictionary range"))?; span_of(range) }).collect::<StorageResult<Vec<_>>>()?;
         Ok(self.dictionary.get_or_init(|| dictionary))
     }
 
-    fn text(&self) -> StorageResult<&'a str> {
+    /// The text holding the bytes `range` of the string stream, and where it
+    /// starts: a text read in place and not yet validated is validated
+    /// only there (a block's strings, while they are in cache).
+    pub(super) fn text_at(&self, range: std::ops::Range<usize>) -> StorageResult<(&str, usize)> {
         if let Some(text) = self.text.get() {
-            return Ok(text);
+            return Ok((text.as_str(), 0));
         }
-        let strings = self.strings.ok_or_else(|| corrupt("string stream"))?;
-        let text = std::str::from_utf8(strings.region()).map_err(|_| corrupt("string utf-8"))?;
-        Ok(*self.text.get_or_init(|| text))
+        match self.strings.ok_or_else(|| corrupt("string stream"))?.region().raw() {
+            Some(bytes) => Ok((std::str::from_utf8(bytes.get(range.clone()).ok_or_else(|| corrupt("string range"))?).map_err(|_| corrupt("string utf-8"))?, range.start)),
+            None => Ok((self.text()?, 0)),
+        }
+    }
+
+    /// The bytes its compressed streams gain decompressed.
+    #[must_use]
+    pub(super) fn expanded_bytes(&self) -> u64 {
+        let texts = [self.strings, self.nested].into_iter().flatten().map(|stream| match stream.region() { Region::Compressed { bytes, raw } => (raw as u64).saturating_sub(bytes.len() as u64), Region::Raw(_) => 0 });
+        let ints = [self.signed, self.unsigned, self.dates, self.timestamps].into_iter().flatten().map(|stream| match stream { IntStream::Compressed { bytes, .. } => compressed_ints_len(bytes).saturating_sub(bytes.len() as u64), IntStream::Mapped(_) => 0 });
+        texts.chain(ints).sum()
+    }
+
+    /// The text of the string stream: validated in place, or decompressed
+    /// (shared through [`Self::with_texts`]).
+    pub(super) fn text(&self) -> StorageResult<&str> {
+        if let Some(text) = self.text.get() {
+            return Ok(text.as_str());
+        }
+        let region = self.strings.ok_or_else(|| corrupt("string stream"))?.region();
+        let text = match region {
+            Region::Raw(bytes) => Text::Mapped(std::str::from_utf8(bytes).map_err(|_| corrupt("string utf-8"))?),
+            Region::Compressed { .. } => {
+                let make = || String::from_utf8(region.decompress()?).map_err(|_| corrupt("string utf-8"));
+                Text::Shared(match self.texts { Some((texts, key)) => texts.get(key, make)?, None => Arc::new(make()?) })
+            }
+        };
+        Ok(self.text.get_or_init(|| text).as_str())
     }
 
     /// [`fact_index`] of a row's value (`None` when missing), decoding
@@ -504,7 +844,7 @@ impl<'a> ColumnReader<'a> {
             K_NULL => Some(0),
             K_FALSE | K_TRUE => Some(1),
             K_STRING => Some(3),
-            K_NESTED => cell_value(self.get_ranked(row, cursor)?, None)?.as_ref().map(fact_index),
+            K_NESTED => cell_value(self.get_ranked(row, cursor)?, Some(self), None)?.as_ref().map(fact_index),
             _ => Some(2),
         })
     }
@@ -542,17 +882,20 @@ fn lower_exception(exceptions: &[u8], row: usize) -> usize { crate::helpers::par
 /// One block of one column decoded into a slice of its single kind
 /// ([`ColumnReader::decode_typed`]); only the slice of `kind` is valid.
 #[derive(Debug, Default)]
-pub(super) struct TypedBlock<'a> {
+pub(super) struct TypedBlock {
     pub(super) kind: u8,
+    /// Integers of signed, date and timestamp kinds.
     pub(super) signed: Vec<i64>,
     pub(super) unsigned: Vec<u64>,
     pub(super) floats: Vec<f64>,
-    pub(super) strings: Vec<&'a str>,
+    /// Spans of the strings in their column's text ([`ColumnReader::str`]),
+    /// when they come without a dictionary (else `codes` give them).
+    pub(super) strings: Vec<Span>,
     /// Dictionary codes of the values (empty without a dictionary).
     pub(super) codes: Vec<u32>,
 }
 
-impl TypedBlock<'_> {
+impl TypedBlock {
     /// Keeps the rows at `live` (ascending offsets).
     pub(super) fn retain(&mut self, live: &[usize]) {
         fn keep<T: Copy>(values: &mut Vec<T>, live: &[usize]) {
@@ -565,7 +908,7 @@ impl TypedBlock<'_> {
             values.truncate(live.len());
         }
         match self.kind {
-            K_SIGNED => keep(&mut self.signed, live),
+            K_SIGNED | K_DATE | K_TIMESTAMP => keep(&mut self.signed, live),
             K_UNSIGNED => keep(&mut self.unsigned, live),
             K_FLOAT => keep(&mut self.floats, live),
             _ => keep(&mut self.strings, live),
@@ -582,12 +925,27 @@ pub(super) struct Scratch {
     ints: Vec<u64>,
     lows: Vec<u64>,
     floats: Vec<f64>,
-    ids: Vec<u128>,
-    ids_at: Option<(usize, usize)>,
+    /// The identifier blocks decoded last, each with its chunk's anchors and its block, replaced in turn: rows looked
+    /// up in ascending order through segments whose ranges overlap (a delta flushed beside the rows it replaced)
+    /// decode each block of each once, instead of again at every row.
+    ids: Vec<((usize, usize), Vec<u128>)>,
+    ids_next: usize,
 }
 
+/// Identifier blocks a [`Scratch`] keeps decoded.
+const ID_BLOCKS: usize = 4;
+
 impl Default for Scratch {
-    fn default() -> Self { Self { ints: vec![0; BLOCK], lows: vec![0; BLOCK], floats: vec![0.0; BLOCK], ids: Vec::with_capacity(BLOCK), ids_at: None } }
+    fn default() -> Self { Self { ints: vec![0; BLOCK], lows: vec![0; BLOCK], floats: vec![0.0; BLOCK], ids: Vec::new(), ids_next: 0 } }
+}
+
+impl Scratch {
+    /// The row of `id` in the identifier chunk `chunk`, when its block is one decoded last (`Some(None)`: not there).
+    pub(super) fn find_in_block(&self, chunk: &[u8], id: u128) -> Option<Option<usize>> {
+        let range = chunk.as_ptr_range();
+        self.ids.iter().find(|((anchors, _), ids)| (range.start as usize..range.end as usize).contains(anchors) && ids.first() <= Some(&id) && Some(&id) <= ids.last())
+            .map(|((_, block), ids)| ids.binary_search(&id).ok().map(|offset| block * BLOCK + offset))
+    }
 }
 
 const IDS_DELTA: u8 = 0;
@@ -689,18 +1047,24 @@ impl<'a> IdsReader<'a> {
     /// Row holding `id`, if any: ascending identifiers decode each block once.
     pub(super) fn find(&self, id: u128, scratch: &mut Scratch) -> Option<usize> {
         let block = self.block_of(id)?;
-        let at = Some((self.anchors.as_ptr() as usize, block));
-        if scratch.ids_at != at {
-            let mut ids = std::mem::take(&mut scratch.ids);
-            self.decode_block(block, &mut ids, scratch);
-            (scratch.ids, scratch.ids_at) = (ids, at);
-        }
-        scratch.ids.binary_search(&id).ok().map(|offset| block * BLOCK + offset)
+        let at = (self.anchors.as_ptr() as usize, block);
+        let slot = match scratch.ids.iter().position(|(kept, _)| *kept == at) {
+            Some(slot) => slot,
+            None => {
+                let slot = if scratch.ids.len() < ID_BLOCKS { scratch.ids.push((at, Vec::with_capacity(BLOCK))); scratch.ids.len() - 1 } else { (scratch.ids_next + 1) % ID_BLOCKS };
+                scratch.ids_next = slot;
+                let mut ids = std::mem::take(&mut scratch.ids[slot].1);
+                self.decode_block(block, &mut ids, scratch);
+                scratch.ids[slot] = (at, ids);
+                slot
+            }
+        };
+        scratch.ids[slot].1.binary_search(&id).ok().map(|offset| block * BLOCK + offset)
     }
 }
 
-/// Owned conversion of a decoded cell (`None` for a missing field).
-pub(super) fn cell_value(cell: Cell<'_>, strings: Option<&mut StringCache>) -> StorageResult<Option<Value>> {
+/// Owned conversion of a cell decoded from `column` (`None` for a missing field).
+pub(super) fn cell_value(cell: Cell<'_>, column: Option<&ColumnReader<'_>>, strings: Option<&mut StringCache>) -> StorageResult<Option<Value>> {
     Ok(Some(match cell {
         Cell::Missing => return Ok(None),
         Cell::Null => Value::Null,
@@ -708,11 +1072,16 @@ pub(super) fn cell_value(cell: Cell<'_>, strings: Option<&mut StringCache>) -> S
         Cell::Signed(value) => Value::Number(Number::Signed(value)),
         Cell::Unsigned(value) => Value::Number(Number::Unsigned(value)),
         Cell::Float(value) => Value::Number(Number::Float(value)),
-        Cell::Str(text, code) => Value::String(match strings {
-            Some(cache) if code != u32::MAX => cache.get(code, text),
-            _ => Arc::from(text),
-        }),
+        Cell::Str(span, code) => {
+            let text = column.ok_or_else(|| corrupt("string reader"))?.str(span)?;
+            Value::String(match strings {
+                Some(cache) if code != u32::MAX => cache.get(code, text),
+                _ => Arc::from(text),
+            })
+        }
         Cell::Nested(bytes) => super::codec::decode_value(&mut Reader::new(bytes))?,
+        Cell::Date(days) => Value::Date(days),
+        Cell::Timestamp(millis) => Value::Timestamp(millis),
     }))
 }
 
@@ -742,7 +1111,7 @@ mod tests {
     use super::*;
 
     fn round_trip(cells: &[Option<Value>]) {
-        let refs = cells.iter().map(Option::as_ref).collect::<Vec<_>>();
+        let refs = cells.iter().map(|cell| LoadCell::from(cell.as_ref())).collect::<Vec<_>>();
         let mut out = Vec::new();
         write_column(&refs, &mut out);
         let column = ColumnReader::open(&out).unwrap();
@@ -753,14 +1122,17 @@ mod tests {
             column.decode_block(block, &mut decoded, &mut scratch).unwrap();
             for (offset, cell) in decoded.into_iter().enumerate() {
                 let row = block * BLOCK + offset;
-                assert_eq!(cell_value(cell, None).unwrap(), cells[row], "row {row}");
-                assert_eq!(cell_value(column.get_ranked(row, &mut RankCursor::default()).unwrap(), None).unwrap(), cells[row], "get {row}");
+                assert_eq!(cell_value(cell, Some(&column), None).unwrap(), cells[row], "row {row}");
+                assert_eq!(cell_value(column.get_ranked(row, &mut RankCursor::default()).unwrap(), Some(&column), None).unwrap(), cells[row], "get {row}");
             }
         }
     }
 
-    #[test] fn constant_kind_columns_round_trip() { round_trip(&(0..3000).map(|v| Some(Value::float(f64::from(v) / 4.0).unwrap())).collect::<Vec<_>>()); round_trip(&(0..2000).map(|v| Some(Value::string(format!("s{}", v % 7)))).collect::<Vec<_>>()); round_trip(&vec![None; 1500]); round_trip(&vec![Some(Value::Null); 10]); }
-    #[test] fn sparse_kind_columns_round_trip() { round_trip(&(0..5000).map(|v| Some(if v % 97 == 0 { Value::signed(-v) } else if v % 1001 == 0 { Value::Null } else { Value::float(v as f64 + 0.5).unwrap() })).collect::<Vec<_>>()); }
+    #[test] fn constant_kind_columns_round_trip() { round_trip(&(0..3000).map(|v| Some(Value::float(f64::from(v) / 4.0).unwrap())).collect::<Vec<_>>()); round_trip(&(0..2000).map(|v| Some(Value::string(format!("s{}", v % 7)))).collect::<Vec<_>>()); /* Compressed texts: plain (each distinct) and as a dictionary, among other kinds. */ round_trip(&(0..5000).map(|v| Some(Value::string(format!("https://example.org/é/{v}")))).collect::<Vec<_>>()); round_trip(&(0..6000).map(|v| Some(if v % 11 == 0 { Value::signed(v) } else { Value::string(format!("https://example.org/page/{}", v % 700)) })).collect::<Vec<_>>()); round_trip(&vec![None; 1500]); round_trip(&vec![Some(Value::Null); 10]); }
+    #[test] fn sparse_kind_columns_round_trip() { round_trip(&(0..5000).map(|v| Some(if v % 97 == 0 { Value::signed(-v) } else if v % 1001 == 0 { Value::Null } else { Value::float(v as f64 + 0.5).unwrap() })).collect::<Vec<_>>()); /* Exceptions on a block's first and last rows, among dictionary strings. */ round_trip(&(0..4000).map(|v| if [0, 1023, 1024, 2047, 3999].contains(&v) || v % 333 == 5 { None } else if v % 500 == 7 { Some(Value::signed(v)) } else { Some(Value::string(format!("a{}", v % 40))) }).collect::<Vec<_>>()); }
     #[test] fn packed_kind_columns_round_trip() { round_trip(&(0..4100).map(|v| match v % 6 { 0 => None, 1 => Some(Value::bool(v % 4 == 1)), 2 => Some(Value::unsigned(v as u64 * 1_000_000_007)), 3 => Some(Value::string("x")), 4 => Some(Value::array([Value::signed(v)])), _ => Some(Value::signed(i64::MIN + v)) }).collect::<Vec<_>>()); }
+    #[test] fn identifier_blocks_of_overlapping_chunks_stay_decoded() { let (mut old, mut new) = (Vec::new(), Vec::new()); write_ids(&(0..3000u128).map(|v| v * 2).collect::<Vec<_>>(), &mut old); write_ids(&(0..3000u128).map(|v| v * 2 + 1).collect::<Vec<_>>(), &mut new); let (old_reader, new_reader) = (IdsReader::open(&old).unwrap(), IdsReader::open(&new).unwrap()); let mut scratch = Scratch::default(); for id in 0..200u128 { let reader = if id % 2 == 0 { &old_reader } else { &new_reader }; assert_eq!(reader.find(id, &mut scratch), Some(usize::try_from(id / 2).unwrap())); assert_eq!(scratch.find_in_block(&old, 2 * (id / 2)), Some(Some(usize::try_from(id / 2).unwrap())), "{id}"); } assert_eq!(scratch.ids.len(), 2); }
     #[test] fn identifiers_round_trip_and_find() { for ids in [(0..3000u128).map(|v| (7u128 << 100) + v * 3).collect::<Vec<_>>(), (0..2100u128).map(|v| v << 80).collect::<Vec<_>>(), (0..2500u128).map(|v| ((0x01a0_0010_0058_7000 + (v / 12) * 0x1_0000) << 64) | (0xbb10_7cba_3899_2b20 + 2 * (v % 12))).collect::<Vec<_>>(), { let mut ids = (0..1500u128).map(|v| ((v / 3) << 64) | u128::from(v.wrapping_mul(0x9E37_79B9_7F4A_7C15) as u64)).collect::<Vec<_>>(); ids.sort_unstable(); ids.dedup(); ids }] { let mut out = Vec::new(); write_ids(&ids, &mut out); let reader = IdsReader::open(&out).unwrap(); let mut scratch = Scratch::default(); let mut block = Vec::new(); let mut all = Vec::new(); for b in 0..ids.len().div_ceil(BLOCK) { reader.decode_block(b, &mut block, &mut scratch); all.extend_from_slice(&block); } assert_eq!(all, ids); for (row, id) in ids.iter().enumerate().step_by(37) { assert_eq!(reader.find(*id, &mut scratch), Some(row)); } assert_eq!(reader.find(ids[5] + 1, &mut scratch), None); if ids[0] > 0 { assert_eq!(reader.find(ids[0] - 1, &mut scratch), None); } assert_eq!(reader.find(ids[ids.len() - 1] + 1, &mut scratch), None); } }
+    #[test] fn integer_streams_compressed_whole_read_back_alike() { /* Few frequent values: the stream is compressed (INT_ZSTD), read by block, by row, typed, through the cache and pruned alike. */ let cells = (0..20_000i64).map(|v| Some(if v % 50 == 0 { Value::Null } else { Value::signed([3, 1 << 40, -7, 1 << 50, 12][(v * v % 7) as usize % 5] + v % 3) })).collect::<Vec<_>>(); round_trip(&cells); let refs = cells.iter().map(|cell| LoadCell::from(cell.as_ref())).collect::<Vec<_>>(); let mut out = Vec::new(); write_column(&refs, &mut out); let cache = TextCache::default(); let column = ColumnReader::open(&out).unwrap().with_texts(&cache, (1, 0, 0)); assert!(matches!(column.signed, Some(IntStream::Compressed { .. }))); assert!(column.expanded_bytes() > 0); let mut typed = TypedBlock::default(); assert!(!column.decode_typed(1, BLOCK, &mut typed, &mut Scratch::default(), true).unwrap() || typed.signed.len() == BLOCK); assert_eq!(column.any_signed(1 << 40, 1 << 40), Some(true)); assert_eq!(column.any_signed(100, 1000), Some(false)); assert_eq!(cache.ints((1, 0, 0), K_SIGNED, || panic!("cached")).unwrap().len(), compressed_ints_len(match column.signed { Some(IntStream::Compressed { bytes, .. }) => bytes, _ => &[] }) as usize); }
+    #[test] fn texts_stay_within_their_governed_budget_until_their_segment_goes() { let governor = MemoryGovernor::with_limit(400); let cache = TextCache::default(); cache.govern(&governor); let held = || governor.snapshot().classes.iter().find(|class| class.class == MemoryClass::PageCache).map_or(0, |class| class.current_bytes); let text = |n: usize| move || Ok("x".repeat(n)); cache.get((1, 0, 0), text(60)).unwrap(); cache.get((2, 0, 0), text(60)).unwrap(); assert_eq!(held(), 60); assert_eq!(cache.get((1, 0, 0), || panic!("kept")).unwrap().len(), 60); assert_eq!(cache.get((2, 0, 0), || panic!("recent")).unwrap().len(), 60); cache.forget(1); assert_eq!(held(), 0); assert_eq!(cache.get((1, 0, 0), text(10)).unwrap().len(), 10); assert_eq!(held(), 10); }
 }

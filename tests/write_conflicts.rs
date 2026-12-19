@@ -37,8 +37,7 @@ impl StorageTransaction for RefusingTransaction<'_> {
     fn insert(&mut self, collection: &CollectionId, id: DocumentId, document: Arc<Document>) -> StorageResult<InsertResult> { self.inner.insert(collection, id, document) }
     fn replace(&mut self, collection: &CollectionId, id: &DocumentId, document: Arc<Document>, precondition: VersionPrecondition) -> StorageResult<ReplaceResult> { self.inner.replace(collection, id, document, precondition) }
     fn delete(&mut self, collection: &CollectionId, id: &DocumentId, precondition: VersionPrecondition) -> StorageResult<DeleteResult> { self.inner.delete(collection, id, precondition) }
-    fn commit(self: Box<Self>) -> StorageResult<CommitResult> { if self.refuse { self.inner.rollback()?; Err(StorageError::transaction_conflict("refused for the test")) } else { self.inner.commit() } }
-    fn rollback(self: Box<Self>) -> StorageResult<()> { self.inner.rollback() }
+    fn commit(self: Box<Self>) -> StorageResult<CommitResult> { if self.refuse { drop(self.inner); Err(StorageError::transaction_conflict("refused for the test")) } else { self.inner.commit() } }
 }
 
 impl StorageEngine for Refusing {

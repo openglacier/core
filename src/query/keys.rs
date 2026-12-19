@@ -6,7 +6,9 @@
 //! their own ([`ValueIds`]), found from the typed cell of a batch column
 //! (tag and bits, borrowed text, or the dictionary code of a source string)
 //! without building a value or an encoded key; several fields combine their
-//! value identifiers. Two rows get the same key exactly when their encoded
+//! value identifiers; a key of two fields or more takes its scalar cells as
+//! they are (tag and bits) and only its texts and composites by identifier
+//! ([`KeyTable::new`]). Two rows get the same key exactly when their encoded
 //! keys (`write_projected_ref_distinct_key_indexes`) are equal: a scalar
 //! cell's tag and bits, and a string's text, are what its encoding holds.
 //! The encoded key of a key is built only when a consumer asks for it, once.
@@ -72,6 +74,11 @@ pub(crate) type KeyMap<K> = HashMap<K, u32, BuildHasherDefault<KeyHasher>>;
 /// Bytes charged per identifier besides its encoding (map entries, value).
 const ENTRY_BYTES: usize = 64;
 
+/// Scalar tags of a date and a timestamp cell, after those of the texts
+/// ([`ValueIds::TEXT`]) and of the identifiers ([`ATOM_ID`]).
+const DATE: u8 = 7;
+const TIMESTAMP: u8 = 8;
+
 /// One cell, as the identifiers see it.
 enum Cell<'a> {
     Scalar(u8, u64),
@@ -92,6 +99,8 @@ impl Cell<'_> {
             Tag::Float => Cell::Scalar(5, column.bits(row)),
             Tag::Str => Cell::Text(column.str(row)),
             Tag::Other | Tag::List => Cell::Composite(column.value(row).expect("present cell")),
+            Tag::Date => Cell::Scalar(DATE, column.bits(row)),
+            Tag::Timestamp => Cell::Scalar(TIMESTAMP, column.bits(row)),
         }
     }
 
@@ -109,6 +118,49 @@ impl Cell<'_> {
         }
     }
 
+    #[inline]
+    fn of_block<'a>(column: &'a BlockColumn<'_, 'a>, row: usize) -> Cell<'a> {
+        match column {
+            BlockColumn::Signed(values) => Cell::Scalar(3, values[row] as u64),
+            BlockColumn::Unsigned(values) => Cell::Scalar(4, values[row]),
+            BlockColumn::Floats(values) => Cell::Scalar(5, values[row].to_bits()),
+            BlockColumn::Strings(texts) => Cell::Text(texts[row]),
+            BlockColumn::Values(values) => Cell::of_ref(values[row].as_ref()),
+            BlockColumn::Dates(values) => Cell::Scalar(DATE, values[row] as u64),
+            BlockColumn::Timestamps(values) => Cell::Scalar(TIMESTAMP, values[row] as u64),
+        }
+    }
+
+    /// The encoded component of a scalar ([`KeyTable::write_component`]: presence, tag, big-endian word) as one
+    /// number of the same order; `None` for a text or a composite.
+    #[inline]
+    fn order(&self) -> Option<u128> {
+        let (tag, word) = match *self {
+            Cell::Scalar(0, _) => return Some(0),
+            Cell::Scalar(1, _) => (0, 0),
+            Cell::Scalar(2, bits) => (1 + u8::from(bits != 0), 0),
+            Cell::Scalar(tag @ 3..=5, bits) => (tag, bits),
+            Cell::Scalar(DATE, bits) => (9, bits),
+            Cell::Scalar(TIMESTAMP, bits) => (10, bits),
+            _ => return None,
+        };
+        Some(1 << 72 | u128::from(tag) << 64 | u128::from(word))
+    }
+
+    /// Adds the cell to a key's hash ([`KeyTable::key_hash`]).
+    #[inline]
+    fn hash(&self, hasher: &mut KeyHasher) {
+        match self {
+            Cell::Scalar(tag, bits) => std::hash::Hasher::write_u64(hasher, bits ^ u64::from(*tag) << 56),
+            Cell::Text(text) => std::hash::Hasher::write(hasher, text.as_bytes()),
+            Cell::Composite(value) => {
+                let mut bytes = Vec::new();
+                encode_value(&mut bytes, value);
+                std::hash::Hasher::write(hasher, &bytes);
+            }
+        }
+    }
+
     fn of_value(value: &Value) -> Cell<'_> {
         match value {
             Value::Null => Cell::Scalar(1, 0),
@@ -117,6 +169,8 @@ impl Cell<'_> {
             Value::Number(Number::Unsigned(value)) => Cell::Scalar(4, *value),
             Value::Number(Number::Float(value)) => Cell::Scalar(5, value.to_bits()),
             Value::String(text) => Cell::Text(text),
+            Value::Date(days) => Cell::Scalar(DATE, *days as u64),
+            Value::Timestamp(millis) => Cell::Scalar(TIMESTAMP, *millis as u64),
             other => Cell::Composite(other.clone()),
         }
     }
@@ -129,6 +183,8 @@ impl Cell<'_> {
             Cell::Scalar(2, bits) => Value::Bool(bits != 0),
             Cell::Scalar(3, bits) => Value::Number(Number::Signed(bits as i64)),
             Cell::Scalar(4, bits) => Value::Number(Number::Unsigned(bits)),
+            Cell::Scalar(DATE, bits) => Value::Date(bits as i64),
+            Cell::Scalar(TIMESTAMP, bits) => Value::Timestamp(bits as i64),
             Cell::Scalar(_, bits) => Value::Number(Number::Float(f64::from_bits(bits))),
             Cell::Text(text) => Value::string(text),
             Cell::Composite(ref value) => value.clone(),
@@ -288,6 +344,11 @@ impl ValueIds {
         self.values.len()
     }
 
+    /// Cell of identifier `id`.
+    fn cell(&self, id: u32) -> Cell<'_> {
+        self.values[id as usize].as_ref().map_or(Cell::Scalar(0, 0), Cell::of_value)
+    }
+
     /// Value of identifier `id` (`None`: missing).
     #[must_use]
     pub(crate) fn value(&self, id: u32) -> Option<&Value> {
@@ -315,6 +376,8 @@ struct WordIndex {
 
 impl WordIndex {
     const EMPTY: u32 = u32::MAX;
+    /// Slots beyond which the index outgrows the caches (16 MiB).
+    const CACHED_SLOTS: usize = 1 << 20;
 
     fn hash(bytes: &[u8]) -> u64 {
         let mut hasher = KeyHasher::default();
@@ -389,6 +452,41 @@ impl WordIndex {
     }
 }
 
+/// Distinct byte strings numbered in order of first sight, held end to end in one buffer: no allocation per
+/// string, where a map of boxed strings makes one and frees it.
+#[derive(Default)]
+pub(crate) struct ByteKeys {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    index: WordIndex,
+}
+
+impl ByteKeys {
+    /// Number of `key`, and whether it is new.
+    pub(crate) fn insert(&mut self, key: &[u8]) -> (u32, bool) {
+        let next = u32::try_from(self.ends.len()).expect("fewer than 2^32 distinct keys");
+        let (bytes, ends) = (&self.bytes, &self.ends);
+        let id = self.index.find_or_insert(WordIndex::hash(key), 0, next, |id| Self::slice(bytes, ends, id) == key);
+        if id == next {
+            self.bytes.extend_from_slice(key);
+            self.ends.push(self.bytes.len());
+        }
+        (id, id == next)
+    }
+
+    /// The string numbered `id`.
+    #[must_use]
+    pub(crate) fn key(&self, id: u32) -> &[u8] { Self::slice(&self.bytes, &self.ends, id) }
+
+    #[must_use]
+    pub(crate) fn len(&self) -> usize { self.ends.len() }
+
+    fn slice<'a>(bytes: &'a [u8], ends: &[usize], id: u32) -> &'a [u8] {
+        let id = id as usize;
+        &bytes[id.checked_sub(1).map_or(0, |before| ends[before])..ends[id]]
+    }
+}
+
 /// Dense identifiers of the distinct keys of rows, in order of first sight.
 pub(crate) struct KeyTable {
     fields: Vec<ValueIds>,
@@ -408,13 +506,88 @@ pub(crate) struct KeyTable {
     /// Per field, the value identifiers of the current batch's rows.
     batch: Vec<Vec<u32>>,
     tuple: Vec<u32>,
+    /// Compact keys (two fields or more, [`Self::new`]): per key, `width` atoms, a scalar's bits under its cell
+    /// tag, a text or composite's identifier in its field under [`ATOM_ID`]; found by their hash in `by_tuple`.
+    compact: bool,
+    words: Vec<u64>,
+    tags: Vec<u8>,
+    atoms: Vec<(u64, u8)>,
 }
 
+/// Rank of each identifier of `order` (one number per distinct value, of its encoded order, with its identifier
+/// `0..len`).
+fn ranks_of(mut order: Vec<(u128, u32)>) -> Vec<u32> {
+    order.sort_unstable();
+    let mut ranks = vec![0u32; order.len()];
+    for (rank, (_, id)) in order.into_iter().enumerate() {
+        ranks[id as usize] = rank as u32;
+    }
+    ranks
+}
+
+/// Tag of an atom holding a field's value identifier (a text or a composite), beside the scalar cell tags.
+const ATOM_ID: u8 = 6;
+
 impl KeyTable {
+    /// A table of keys of `width` fields: two fields or more, compact keys, their scalar cells held as they are
+    /// (no value per distinct scalar, one lookup per row), unless the first cells it sees hold texts.
     #[must_use]
     pub(crate) fn new(width: usize) -> Self {
+        Self { compact: width > 1, ..Self::by_fields(width) }
+    }
+
+    /// A table whose keys combine dense identifiers of each field's values, which a bounded group reads field by
+    /// field ([`Self::batch_field`]).
+    #[must_use]
+    pub(crate) fn by_fields(width: usize) -> Self {
         assert!(width > 0, "a key has at least one field");
-        Self { fields: (0..width).map(|_| ValueIds::default()).collect(), tuples: Vec::new(), by_tuple: WordIndex::default(), keys: 0, recent: Vec::new(), recent_on: true, batches: 0, batch: vec![Vec::new(); width], tuple: Vec::with_capacity(width) }
+        Self { fields: (0..width).map(|_| ValueIds::default()).collect(), tuples: Vec::new(), by_tuple: WordIndex::default(), keys: 0, recent: Vec::new(), recent_on: true, batches: 0, batch: vec![Vec::new(); width], tuple: Vec::with_capacity(width), compact: false, words: Vec::new(), tags: Vec::new(), atoms: Vec::with_capacity(width) }
+    }
+
+    /// Key of the atoms in `atoms` (compact keys), created when new.
+    #[inline]
+    fn of_atoms(&mut self, atoms: &[(u64, u8)]) -> u32 {
+        let next = u32::try_from(self.keys).expect("fewer than 2^32 distinct keys");
+        let mut hasher = KeyHasher::default();
+        for (word, tag) in atoms {
+            std::hash::Hasher::write_u64(&mut hasher, *word);
+            std::hash::Hasher::write_u8(&mut hasher, *tag);
+        }
+        let (words, tags, width) = (&self.words, &self.tags, atoms.len());
+        let key = self.by_tuple.find_or_insert(std::hash::Hasher::finish(&hasher), 0, next, |key| {
+            let at = key as usize * width;
+            atoms.iter().zip(&words[at..at + width]).zip(&tags[at..at + width]).all(|((atom, word), tag)| atom.0 == *word && atom.1 == *tag)
+        });
+        if key == next {
+            self.words.extend(atoms.iter().map(|atom| atom.0));
+            self.tags.extend(atoms.iter().map(|atom| atom.1));
+            self.keys += 1;
+        }
+        key
+    }
+
+    /// Atom of cell `row` of `column` in field `field` (compact keys).
+    #[inline(always)]
+    fn atom_of_column(values: &mut ValueIds, column: &Column, row: usize) -> (u64, u8) {
+        match column.tag(row) {
+            Tag::Missing => (0, 0),
+            Tag::Null => (0, 1),
+            Tag::Bool => (column.bits(row), 2),
+            Tag::Signed => (column.bits(row), 3),
+            Tag::Unsigned => (column.bits(row), 4),
+            Tag::Float => (column.bits(row), 5),
+            Tag::Date => (column.bits(row), DATE),
+            Tag::Timestamp => (column.bits(row), TIMESTAMP),
+            Tag::Str | Tag::Other | Tag::List => (u64::from(values.of_column(column, row)), ATOM_ID),
+        }
+    }
+
+    /// Atom of a cell read row by row (compact keys).
+    fn atom_of_ref(values: &mut ValueIds, value: Option<&ProjectedValueRef<'_>>) -> (u64, u8) {
+        match Cell::of_ref(value) {
+            Cell::Scalar(tag, bits) => (bits, tag),
+            cell => (u64::from(values.of_cell(cell)), ATOM_ID),
+        }
     }
 
     /// Keys of every row of a block's key column, for a one-field key, into
@@ -422,21 +595,23 @@ impl KeyTable {
     pub(crate) fn block_keys(&mut self, column: &BlockColumn<'_, '_>, codes: Option<BlockCodes<'_>>, keys: &mut Vec<u32>) {
         let [field] = self.fields.as_mut_slice() else { unreachable!("a one-field key") };
         keys.clear();
+        // Past the caches, the block's slots are read first: their misses overlap.
+        let far = field.words.slots.len() > WordIndex::CACHED_SLOTS;
         match (column, codes) {
-            (BlockColumn::Signed(values), None) => return keys.extend(values.iter().map(|value| field.of_scalar(3, *value as u64))),
-            (BlockColumn::Unsigned(values), None) => return keys.extend(values.iter().map(|value| field.of_scalar(4, *value))),
+            (BlockColumn::Signed(values), None) => {
+                if far { field.words.touch(values.iter().map(|value| *value as u64)); }
+                return keys.extend(values.iter().map(|value| field.of_scalar(3, *value as u64)));
+            }
+            (BlockColumn::Unsigned(values), None) => {
+                if far { field.words.touch(values.iter().copied()); }
+                return keys.extend(values.iter().map(|value| field.of_scalar(4, *value)));
+            }
             (BlockColumn::Floats(values), None) => return keys.extend(values.iter().map(|value| field.of_scalar(5, value.to_bits()))),
             _ => {}
         }
-        let cell = |row: usize| match column {
-            BlockColumn::Signed(values) => Cell::Scalar(3, values[row] as u64),
-            BlockColumn::Unsigned(values) => Cell::Scalar(4, values[row]),
-            BlockColumn::Floats(values) => Cell::Scalar(5, values[row].to_bits()),
-            BlockColumn::Strings(texts) => Cell::Text(texts[row]),
-            BlockColumn::Values(values) => Cell::of_ref(values[row].as_ref()),
-        };
+        let cell = |row: usize| Cell::of_block(column, row);
         match codes {
-            Some(BlockCodes { dictionary, codes }) => keys.extend(codes.iter().enumerate().map(|(row, &code)| match code {
+            Some(BlockCodes { dictionary, codes, .. }) => keys.extend(codes.iter().enumerate().map(|(row, &code)| match code {
                 BlockCodes::NONE => field.of_cell(cell(row)),
                 code => field.of_code(dictionary, code, || cell(row)),
             })),
@@ -462,6 +637,24 @@ impl KeyTable {
         keys.clear();
         if let [column] = columns {
             return self.fields[0].of_rows(*column, selection, keys);
+        }
+        // Keys holding texts keep identifiers by fields, which find a row's tuple again through `recent`: an
+        // empty table decides on its first batch.
+        if self.compact && self.keys == 0 && columns.iter().flatten().any(|column| selection.iter().any(|row| matches!(column.tag(*row as usize), Tag::Str | Tag::Other | Tag::List))) {
+            self.compact = false;
+        }
+        if self.compact {
+            let mut atoms = std::mem::take(&mut self.atoms);
+            for &row in selection {
+                atoms.clear();
+                atoms.extend(self.fields.iter_mut().zip(columns).map(|(values, column)| match column {
+                    Some(column) => Self::atom_of_column(values, column, row as usize),
+                    None => (0, 0),
+                }));
+                keys.push(self.of_atoms(&atoms));
+            }
+            self.atoms = atoms;
+            return;
         }
         self.batch_fields(columns, selection);
         // One batch in 64 decides whether `recent` serves the next ones.
@@ -528,6 +721,7 @@ impl KeyTable {
     /// rows at `positions` of `selection` (all of them when `None`): the
     /// others keep no identifier for that field.
     pub(crate) fn batch_field(&mut self, field: usize, column: Option<&Column>, selection: &[u32], positions: Option<&[u32]>) {
+        debug_assert!(!self.compact, "field by field, keys by fields ([`Self::by_fields`])");
         let (values, ids) = (&mut self.fields[field], &mut self.batch[field]);
         match positions {
             None => {
@@ -585,9 +779,97 @@ impl KeyTable {
     pub(crate) const KEY_HEADER: usize = 9;
 
     /// Key of one row read row by row: its key fields in `values`.
+    /// Cell of field `field` of key `key`.
+    fn cell(&self, key: u32, field: usize) -> Cell<'_> {
+        if self.compact {
+            let at = key as usize * self.fields.len() + field;
+            return match (self.words[at], self.tags[at]) {
+                (id, ATOM_ID) => self.fields[field].cell(id as u32),
+                (bits, tag) => Cell::Scalar(tag, bits),
+            };
+        }
+        let id = if self.fields.len() == 1 { key } else { self.tuples[key as usize * self.fields.len() + field] };
+        self.fields[field].cell(id)
+    }
+
+    /// A hash of key `key` read from its cells: a key hashes alike in every table of the same fields (the
+    /// partition of a key among the tables of a parallel scan's workers).
+    pub(crate) fn key_hash(&self, key: u32) -> u64 {
+        Self::hash_cells((0..self.fields.len()).map(|field| self.cell(key, field)))
+    }
+
+    #[inline]
+    fn hash_cells<'a>(cells: impl Iterator<Item = Cell<'a>>) -> u64 {
+        let mut hasher = KeyHasher::default();
+        cells.for_each(|cell| cell.hash(&mut hasher));
+        std::hash::Hasher::finish(&hasher)
+    }
+
+    /// [`Self::key_hash`] of the key of row `row` of a batch, its key fields in `columns` (`None`: a field no row
+    /// holds).
+    #[inline]
+    pub(crate) fn column_hash(columns: &[Option<&Column>], row: usize) -> u64 {
+        Self::hash_cells(columns.iter().map(|column| column.map_or(Cell::Scalar(0, 0), |column| Cell::of_column(column, row))))
+    }
+
+    /// [`Self::key_hash`] of the one-field key of row `row` of a storage block's key column.
+    #[inline]
+    pub(crate) fn block_hash(column: &BlockColumn<'_, '_>, row: usize) -> u64 {
+        Self::hash_cells(std::iter::once(Cell::of_block(column, row)))
+    }
+
+    /// Whether a key field took a text.
+    pub(crate) fn holds_texts(&self) -> bool {
+        self.fields.iter().any(|field| field.last_text.is_some())
+    }
+
+    /// [`Self::key_hash`] of a key read row by row.
+    pub(crate) fn ref_hash(values: &[Option<ProjectedValueRef<'_>>]) -> u64 {
+        Self::hash_cells(values.iter().map(|value| Cell::of_ref(value.as_ref())))
+    }
+
+    /// Key of key `key` of `other`, a table of the same fields, added when new: [`Self::row`] of its values,
+    /// read as cells, no value built.
+    pub(crate) fn absorb(&mut self, other: &Self, key: u32) -> u32 {
+        if let [field] = self.fields.as_mut_slice() {
+            return field.of_cell(other.cell(key, 0));
+        }
+        if self.compact && self.keys == 0 && (0..self.fields.len()).any(|field| !matches!(other.cell(key, field), Cell::Scalar(..))) {
+            self.compact = false;
+        }
+        if self.compact {
+            let mut atoms = std::mem::take(&mut self.atoms);
+            atoms.clear();
+            atoms.extend(self.fields.iter_mut().enumerate().map(|(field, ids)| match other.cell(key, field) {
+                Cell::Scalar(tag, bits) => (bits, tag),
+                cell => (u64::from(ids.of_cell(cell)), ATOM_ID),
+            }));
+            let key = self.of_atoms(&atoms);
+            self.atoms = atoms;
+            return key;
+        }
+        let mut tuple = std::mem::take(&mut self.tuple);
+        tuple.clear();
+        tuple.extend(self.fields.iter_mut().enumerate().map(|(field, ids)| ids.of_cell(other.cell(key, field))));
+        let key = self.of_tuple(&tuple);
+        self.tuple = tuple;
+        key
+    }
+
     pub(crate) fn row(&mut self, values: &[Option<ProjectedValueRef<'_>>]) -> u32 {
         if let ([field], [value]) = (self.fields.as_mut_slice(), values) {
             return field.of_ref(value.as_ref());
+        }
+        if self.compact && self.keys == 0 && values.iter().flatten().any(|value| matches!(value, ProjectedValueRef::String(_) | ProjectedValueRef::Owned(_))) {
+            self.compact = false;
+        }
+        if self.compact {
+            let mut atoms = std::mem::take(&mut self.atoms);
+            atoms.clear();
+            atoms.extend(self.fields.iter_mut().zip(values).map(|(field, value)| Self::atom_of_ref(field, value.as_ref())));
+            let key = self.of_atoms(&atoms);
+            self.atoms = atoms;
+            return key;
         }
         let mut tuple = std::mem::take(&mut self.tuple);
         tuple.clear();
@@ -622,9 +904,16 @@ impl KeyTable {
 
     /// Value of field `field` of `key` (`None`: missing).
     #[must_use]
-    pub(crate) fn value(&self, key: u32, field: usize) -> Option<&Value> {
+    pub(crate) fn value(&self, key: u32, field: usize) -> Option<std::borrow::Cow<'_, Value>> {
+        if self.compact {
+            let at = key as usize * self.fields.len() + field;
+            return match (self.words[at], self.tags[at]) {
+                (id, ATOM_ID) => self.fields[field].value(id as u32).map(std::borrow::Cow::Borrowed),
+                (bits, tag) => Cell::Scalar(tag, bits).value().map(std::borrow::Cow::Owned),
+            };
+        }
         let id = if self.fields.len() == 1 { key } else { self.tuples[key as usize * self.fields.len() + field] };
-        self.fields[field].value(id)
+        self.fields[field].value(id).map(std::borrow::Cow::Borrowed)
     }
 
     /// Writes the explicit-field distinct key of `key`, byte for byte as
@@ -637,7 +926,7 @@ impl KeyTable {
             match self.value(key, field) {
                 Some(value) => {
                     output.push(1);
-                    encode_value(output, value);
+                    encode_value(output, &value);
                 }
                 None => output.push(0),
             }
@@ -646,7 +935,7 @@ impl KeyTable {
 
     /// Writes the whole-document distinct key of the document holding the
     /// present fields of `key`, named `names` (in name order), as
-    /// `write_projected_ref_document_key` does.
+    /// `RuntimeMaterializer::write_distinct_key` does for the document.
     pub(crate) fn write_document_key(&self, key: u32, names: &[&str], output: &mut Vec<u8>) {
         output.clear();
         output.push(0);
@@ -654,7 +943,7 @@ impl KeyTable {
         for (field, name) in names.iter().enumerate() {
             if let Some(value) = self.value(key, field) {
                 encode_bytes(output, name.as_bytes());
-                encode_value(output, value);
+                encode_value(output, &value);
             }
         }
     }
@@ -666,8 +955,9 @@ impl KeyTable {
     /// Each item's ranks are read once, packed into one word when they fit.
     pub(crate) fn sort_by_key<T: Copy>(&self, items: &mut [T], key_of: impl Fn(&T) -> u32) {
         let width = self.fields.len();
-        let ranks = (0..width).map(|field| self.field_ranks(field)).collect::<Vec<_>>();
-        let id = |key: u32, field: usize| if width == 1 { key } else { self.tuples[key as usize * width + field] };
+        // Compact keys rank each field's component of every key, others each field's values.
+        let ranks = (0..width).map(|field| if self.compact { self.key_ranks(field) } else { self.field_ranks(field) }).collect::<Vec<_>>();
+        let id = |key: u32, field: usize| if width == 1 || self.compact { key } else { self.tuples[key as usize * width + field] };
         let bits = ranks.iter().map(|ranks| usize::BITS - ranks.len().leading_zeros()).collect::<Vec<_>>();
         if bits.iter().sum::<u32>() <= 64 {
             let mut keyed = items.iter().map(|item| (ranks.iter().zip(&bits).enumerate().fold(0u64, |word, (field, (ranks, bits))| word << bits | u64::from(ranks[id(key_of(item), field) as usize])), *item)).collect::<Vec<_>>();
@@ -681,10 +971,53 @@ impl KeyTable {
         });
     }
 
+    /// Rank of the component of field `field` of each key (compact keys), equal components equal ranks: the
+    /// field's distinct atoms are ranked, once each.
+    fn key_ranks(&self, field: usize) -> Vec<u32> {
+        let width = self.fields.len();
+        let (mut index, mut distinct, mut local) = (WordIndex::default(), Vec::<(u64, u8)>::new(), Vec::with_capacity(self.keys));
+        for key in 0..self.keys {
+            let atom = (self.words[key * width + field], self.tags[key * width + field]);
+            let next = distinct.len() as u32;
+            let id = index.find_or_insert(atom.0, atom.1, next, |_| true);
+            if id == next {
+                distinct.push(atom);
+            }
+            local.push(id);
+        }
+        if let Some(order) = distinct.iter().zip(0..).map(|(&(word, tag), id)| (tag != ATOM_ID).then(|| Cell::Scalar(tag, word).order()).flatten().map(|order| (order, id))).collect::<Option<Vec<_>>>() {
+            let ranks = ranks_of(order);
+            return local.into_iter().map(|id| ranks[id as usize]).collect();
+        }
+        let (mut encoded, mut ends) = (Vec::new(), Vec::with_capacity(distinct.len()));
+        for &(word, tag) in &distinct {
+            let value = if tag == ATOM_ID { self.fields[field].value(word as u32).cloned() } else { Cell::Scalar(tag, word).value() };
+            match value {
+                Some(value) => {
+                    encoded.push(1);
+                    encode_value(&mut encoded, &value);
+                }
+                None => encoded.push(0),
+            }
+            ends.push(encoded.len());
+        }
+        let component = |id: u32| &encoded[if id == 0 { 0 } else { ends[id as usize - 1] }..ends[id as usize]];
+        let mut order = (0..distinct.len() as u32).collect::<Vec<_>>();
+        order.sort_unstable_by(|left, right| component(*left).cmp(component(*right)));
+        let mut ranks = vec![0u32; distinct.len()];
+        for (rank, id) in order.into_iter().enumerate() {
+            ranks[id as usize] = rank as u32;
+        }
+        local.into_iter().map(|id| ranks[id as usize]).collect()
+    }
+
     /// Rank of each value of field `field` in the order of its encoded
     /// component ([`Self::write_component`]).
     fn field_ranks(&self, field: usize) -> Vec<u32> {
         let count = self.fields[field].len();
+        if let Some(order) = (0..count as u32).map(|id| self.fields[field].cell(id).order().map(|order| (order, id))).collect::<Option<Vec<_>>>() {
+            return ranks_of(order);
+        }
         let (mut encoded, mut ends) = (Vec::new(), Vec::with_capacity(count));
         for id in 0..count as u32 {
             self.write_component(field, id, &mut encoded);
@@ -703,6 +1036,9 @@ impl KeyTable {
     /// Bytes retained, estimated.
     #[must_use]
     pub(crate) fn bytes(&self) -> usize {
+        if self.compact {
+            return self.fields.iter().map(ValueIds::bytes).sum::<usize>() + self.keys * self.fields.len() * 9 + self.by_tuple.slots.len() * 16;
+        }
         self.fields.iter().map(ValueIds::bytes).sum::<usize>() + self.keys * (self.fields.len() * 8 + ENTRY_BYTES) + self.recent.len() * 16
     }
 }
@@ -711,5 +1047,11 @@ impl KeyTable {
 mod tests {
     use super::*;
 
+    #[test] fn absorbed_keys_match_rows_of_their_values() { let cells = [None, Some(Value::Null), Some(Value::signed(0)), Some(Value::Bool(false)), Some(Value::unsigned(0)), Some(Value::Number(Number::Float(0.0))), Some(Value::Number(Number::Float(-0.0))), Some(Value::Date(0)), Some(Value::string("")), Some(Value::string("a")), Some(Value::Array(vec![Value::signed(1)].into()))]; let (mut left, mut right) = (Vec::new(), Vec::new()); for width in [1, 2, 3] { for kinds in [8, cells.len()] { for mut source in [KeyTable::new(width), KeyTable::by_fields(width)] { for n in (0..kinds * kinds).rev() { let row = (0..width).map(|field| cells[(n / kinds.pow(field as u32 % 2) + field) % kinds].as_ref().map(ProjectedValueRef::borrowed)).collect::<Vec<_>>(); source.row(&row); } let (mut absorbed, mut by_rows) = (KeyTable::new(width), KeyTable::new(width)); for key in (0..source.len() as u32).rev() { let values = (0..width).map(|field| source.value(key, field).map(ProjectedValueRef::from_cow)).collect::<Vec<_>>(); assert_eq!(absorbed.absorb(&source, key), by_rows.row(&values)); let merged = absorbed.len() as u32 - 1; absorbed.write_key(merged, &mut left); source.write_key(key, &mut right); if left == right { assert_eq!(absorbed.key_hash(merged), source.key_hash(key)); } } assert_eq!(absorbed.len(), by_rows.len()); for key in 0..absorbed.len() as u32 { absorbed.write_key(key, &mut left); by_rows.write_key(key, &mut right); assert_eq!((&left, absorbed.key_hash(key)), (&right, by_rows.key_hash(key))); } } } } }
+    #[test] fn byte_keys_number_strings_in_order_of_first_sight() { let mut keys = ByteKeys::default(); let words: Vec<Vec<u8>> = (0..1000u32).map(|n| n.to_string().into_bytes()).collect(); words.iter().enumerate().for_each(|(n, word)| assert_eq!(keys.insert(word), (n as u32, true))); assert_eq!(keys.insert(b""), (1000, true)); assert_eq!(keys.insert(b"17"), (17, false)); assert_eq!((keys.key(17), keys.key(1000), keys.len()), (&b"17"[..], &b""[..], 1001)); }
     #[test] fn block_keys_of_typed_numbers_match_their_cells() { let mut table = KeyTable::new(1); let mut keys = Vec::new(); table.block_keys(&BlockColumn::Floats(&[2.0, 1.5, 2.0, -0.0, 0.0]), None, &mut keys); assert_eq!(keys, [0, 1, 0, 2, 3]); table.block_keys(&BlockColumn::Signed(&[2, 2]), None, &mut keys); assert_eq!(keys, [4, 4]); assert_eq!(table.fields[0].value(1), Some(&Value::Number(Number::Float(1.5)))); }
+    /// Compact keys number, give back, encode and order keys as keys by fields do: cells of equal bits and other
+    /// kinds (missing, null, 0, false, 0 unsigned, 0.0, -0.0), texts, composites.
+    #[test] fn scalar_keys_sort_as_their_encoded_keys() { let cells = [None, Some(Value::Null), Some(Value::Bool(true)), Some(Value::Bool(false)), Some(Value::signed(-1)), Some(Value::signed(i64::MIN)), Some(Value::signed(3)), Some(Value::unsigned(u64::MAX)), Some(Value::unsigned(3)), Some(Value::Number(Number::Float(-0.0))), Some(Value::Number(Number::Float(0.0))), Some(Value::Number(Number::Float(-2.5))), Some(Value::Number(Number::Float(1e300))), Some(Value::Date(-3)), Some(Value::Date(7)), Some(Value::Timestamp(-1)), Some(Value::Timestamp(5))]; for width in [1, 2] { let mut table = if width == 1 { KeyTable::by_fields(1) } else { KeyTable::new(2) }; let keys = cells.iter().flat_map(|left| cells.iter().take(if width == 1 { 1 } else { cells.len() }).map(move |right| (left, right))).map(|(left, right)| { let values = [left.as_ref().map(ProjectedValueRef::borrowed), right.as_ref().map(ProjectedValueRef::borrowed)]; table.row(&values[..width]) }).collect::<Vec<_>>(); assert!(width == 1 || table.compact); let mut sorted = keys.clone(); table.sort_by_key(&mut sorted, |key| *key); sorted.dedup(); let mut encoded = keys.iter().map(|key| { let mut bytes = Vec::new(); table.write_key(*key, &mut bytes); (bytes, *key) }).collect::<Vec<_>>(); encoded.sort(); encoded.dedup(); assert_eq!(sorted, encoded.into_iter().map(|(_, key)| key).collect::<Vec<_>>(), "width {width}"); } }
+    #[test] fn compact_keys_match_keys_by_fields() { let cells = [None, Some(Value::Null), Some(Value::signed(0)), Some(Value::Bool(false)), Some(Value::unsigned(0)), Some(Value::Number(Number::Float(0.0))), Some(Value::Number(Number::Float(-0.0))), Some(Value::signed(-1)), Some(Value::string("")), Some(Value::string("a")), Some(Value::Array(vec![Value::signed(1)].into()))]; let (mut compact, mut fields) = (KeyTable::new(2), KeyTable::by_fields(2)); assert!(compact.compact && !fields.compact); let mut keys = Vec::new(); for (n, left) in cells.iter().enumerate() { for right in cells.iter().skip(n % 3) { let values = [left.as_ref().map(ProjectedValueRef::borrowed), right.as_ref().map(ProjectedValueRef::borrowed)]; let key = compact.row(&values); assert_eq!(key, fields.row(&values)); keys.push(key); } } assert_eq!(compact.len(), fields.len()); let (mut left, mut right) = (Vec::new(), Vec::new()); for key in 0..compact.len() as u32 { for field in 0..2 { assert_eq!(compact.value(key, field), fields.value(key, field)); } compact.write_key(key, &mut left); fields.write_key(key, &mut right); assert_eq!(left, right); } let (mut by_compact, mut by_fields) = (keys.clone(), keys.clone()); compact.sort_by_key(&mut by_compact, |key| *key); fields.sort_by_key(&mut by_fields, |key| *key); assert_eq!(by_compact, by_fields); let scalars = &cells[..8]; let (mut lefts, mut rights) = (Vec::new(), Vec::new()); for left in scalars { for right in scalars { lefts.push(left.clone()); rights.push(right.clone()); } } let (left, right) = (super::super::batch::Column::of_cells(&lefts), super::super::batch::Column::of_cells(&rights)); let (mut batched, mut found, mut rows) = (KeyTable::new(2), Vec::new(), KeyTable::by_fields(2)); batched.batch(&[Some(&left), Some(&right)], &(0..lefts.len() as u32).collect::<Vec<_>>(), &mut found); assert!(batched.compact, "scalar keys stay compact"); let expected = lefts.iter().zip(&rights).map(|(left, right)| rows.row(&[left.as_ref().map(ProjectedValueRef::borrowed), right.as_ref().map(ProjectedValueRef::borrowed)])).collect::<Vec<_>>(); assert_eq!(found, expected, "batches find the keys rows find"); let mut texts = KeyTable::new(2); texts.row(&[Some(ProjectedValueRef::String("a")), None]); assert!(!texts.compact, "keys holding texts go by fields"); }
 }

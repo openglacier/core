@@ -5,7 +5,7 @@ use crate::helpers::{elapsed_micros, usize_to_u64_saturating};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
@@ -76,12 +76,6 @@ impl Default for SpillEngine {
 }
 
 impl SpillEngine {
-    #[must_use]
-    pub fn new(directory: impl Into<PathBuf>) -> Self {
-        Self {
-            directory: directory.into(),
-        }
-    }
     pub fn create_run(&self) -> io::Result<SpillRunWriter> {
         let started = Instant::now();
         fs::create_dir_all(&self.directory)?;
@@ -147,7 +141,6 @@ impl SpillRunWriter {
         crate::helpers::raise_peak_u64(&SPILL_PEAK_LIVE_BYTES, live);
         Ok(SpillRun {
             path: self.path.clone(),
-            records: self.records,
             bytes,
         })
     }
@@ -163,16 +156,11 @@ impl Drop for SpillRunWriter {
 #[derive(Debug)]
 pub struct SpillRun {
     path: PathBuf,
-    records: u64,
     bytes: u64,
 }
 impl SpillRun {
     #[must_use]
-    pub const fn records(&self) -> u64 { self.records }
-    #[must_use]
     pub const fn bytes(&self) -> u64 { self.bytes }
-    #[must_use]
-    pub fn path(&self) -> &Path { &self.path }
     pub fn reader(&self) -> io::Result<SpillRunReader> { Ok(SpillRunReader { reader: BufReader::new(File::open(&self.path)?), }) }
 }
 impl Drop for SpillRun {
@@ -262,6 +250,7 @@ impl SpillRunReader {
 
 #[cfg(test)]
 mod tests {
+    impl super::SpillEngine { pub(crate) fn new(directory: impl Into<PathBuf>) -> Self { Self { directory: directory.into(), } } }
     use super::*;
-    #[test] fn run_round_trips_and_is_deleted() { let root = std::env::temp_dir().join(format!( "ogd-spill-test-{}", NEXT_SPILL_ID.fetch_add(1, Ordering::Relaxed) )); let engine = SpillEngine::new(&root); let mut writer = engine.create_run().unwrap(); writer.append(b"one").unwrap(); writer.append(b"two").unwrap(); let run = writer.finish().unwrap(); let path = run.path().to_path_buf(); let mut reader = run.reader().unwrap(); assert_eq!(reader.next_record().unwrap(), Some(b"one".to_vec())); assert_eq!(reader.next_record().unwrap(), Some(b"two".to_vec())); assert_eq!(reader.next_record().unwrap(), None); drop(run); assert!(!path.exists()); let _ = fs::remove_dir(root); }
+    #[test] fn run_round_trips_and_is_deleted() { let root = std::env::temp_dir().join(format!( "ogd-spill-test-{}", NEXT_SPILL_ID.fetch_add(1, Ordering::Relaxed) )); let engine = SpillEngine::new(&root); let mut writer = engine.create_run().unwrap(); writer.append(b"one").unwrap(); writer.append(b"two").unwrap(); let run = writer.finish().unwrap(); let path = run.path.to_path_buf(); let mut reader = run.reader().unwrap(); assert_eq!(reader.next_record().unwrap(), Some(b"one".to_vec())); assert_eq!(reader.next_record().unwrap(), Some(b"two".to_vec())); assert_eq!(reader.next_record().unwrap(), None); drop(run); assert!(!path.exists()); let _ = fs::remove_dir(root); }
 }

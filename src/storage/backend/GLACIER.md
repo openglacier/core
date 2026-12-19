@@ -32,6 +32,10 @@ Source: `glacier/`, one file per layer: `codec.rs` (bytes, checksum, value codec
   signed, unsigned, float and string value (strings over 64 bytes leave the string bounds unknown). They feed
   `StorageRead::field_bounds`, which the planner uses to prove expressions total. Version 1 segments stay readable,
   their fields' bounds unknown.
+- Version 3 adds leaf chunks (nested fields), version 4 the facts of dates and timestamps, version 5 each group's
+  decompressed bytes, version 6 integer streams compressed whole or packed in frames. A new encoding takes a new
+  footer version; every older version stays readable (section 7), and an ogd refuses a newer one as written by a
+  newer ogd, not as damage.
 
 | Chunk | Encoding |
 |---|---|
@@ -73,7 +77,8 @@ identifiers take about 1 byte per row split in halves; written raw, as before th
 - **Flush**: when the delta reaches 65 536 rows (or the log 64 MiB), the delta is written as segments and a new
   manifest is installed (write, sync, rename, sync directory); the log restarts empty.
 - **Compaction**, during a flush: segments with half their rows dead, and runs of 8 small segments (under 262 144
-  rows), are rewritten with the delta.
+  rows), are rewritten with the delta. `storage.compact` also rewrites the segments of an older footer version
+  (section 7).
 - Transactions are optimistic: a commit fails with a conflict if another commit happened since
   the transaction began.
 
@@ -94,8 +99,9 @@ Readers take an immutable snapshot of the whole state (`Arc<State>`). Segment fi
 - Bit-packed streams unpack 8 values per bounds check, at offsets fixed per width; integer dictionaries of up to 256
   entries are decoded into a table once per block.
 - `scan_projected_blocks_each` hands the engine each row group's facts per projected field (missing rows, kinds, bounds, from the
-  footer statistics; unknown for a nested path) before reading it, and leaves the group out when the engine proves its leading filters drop every row
-  (`query::GroupPruning`); delta rows are always read.
+  footer statistics; unknown for a nested path; `exact` when no row of the group is deleted, so its bounds are those of its visible values)
+  before reading it, and leaves the group out when the engine proves its leading filters drop every row (`query::GroupPruning`) or takes what
+  it needs from the facts (`min`/`max` of a one-group `group`); delta rows are always read.
 - `sample_row_ids` draws distinct positions among stored rows, redraws dead ones, and decodes only the drawn identifiers and versions.
 - `count`, `field_facts` and `top_level_fields` are exact at every snapshot.
 
@@ -124,6 +130,7 @@ across restarts, until `hist/` is removed. It serves `on c as of …` and `on c 
   BASE                       generation at which recording started (its presence turns recording on)
   JOURNAL                    instead of BASE, a backup journal: the generation after which commits are kept
   TIMELINE                   time and author of each commit, appended without sync
+  CHAIN                      the chain of the commits and purges (chain.rs), appended without sync
   b-<gen>-<n>.g6 [.dead]     baseline: the live segments at BASE (hard links) and their deleted rows
   w-<base>.log               a retired log, holding the commits after generation <base>
   s-<gen>-<n>.g6             the rows put by commit <gen> written straight to segments, or imported (hard links)
@@ -142,6 +149,11 @@ across restarts, until `hist/` is removed. It serves `on c as of …` and `on c 
   deleted rows), then writes `BASE`. History starts there: earlier states are an error.
 - Write path: one unsynced `TIMELINE` append per commit (time, author from the committing thread). A crash may
   lose the last ones: those commits then have no time or author. Read path of current queries: unchanged.
+- Chain (`chain.rs`, `CHAIN`): each commit appends SHA-256(link before, generation, timeline record, content); the
+  content is the sum mod 2^256 of the digests of its events (a log commit hashes its entries before the log lock;
+  a commit written to segments, an import or a spilled transaction hashes its `s-`/`d-` files once linked). A purge
+  appends, by generation, the sum of what it removed. `verify_history` sums what is left, adds what the purges
+  removed, and checks every link (`ChainCheck`). Not in a journal.
 - Recovery: a log left behind by a crash between manifest and rename is archived at open; `s-`/`d-` files of a
   commit whose manifest was never installed (generation above the recovered one) are removed.
 - Disk: everything written since `BASE` stays, in log form for small commits.
@@ -158,3 +170,20 @@ is no longer read. Move its data with a standard backup, which keeps identifiers
    `OGD_BACKUP_PATH`): `.backup.restore {"name": "migration"}`.
 
 `.backup.inspect {"name": "migration"}` shows the collections and document counts the backup holds.
+
+## 7. Stores of older 2.0.x versions
+
+An ogd reads the stores every 2.0.x wrote as they are: manifests of version 1, segments of footer versions 1 to 5
+(`.seg` files included), their logs. Nothing is rewritten when the store opens; what an older segment lacks reads
+as unknown (bounds, facts of dates, decompressed bytes counted at their stored size).
+
+`storage.compact` (and `og-compact.timer`, which runs it) upgrades them: after the checkpoint, every live segment of
+an older footer version is rewritten in the current format, with the current encodings and compression
+(`GlacierBackend::upgrade`), one segment at a time under the writer lock; commits waiting for the lock pass
+between two segments, so a commit waits at most the rewrite of one segment. The answer gives the segments and live
+rows rewritten (`upgraded`), and `store.outdated_segments` those left; a second run finds none. Measured on the
+v1 bench store written in October (21 segments of footer version 2, 16.8 M rows): 20 s, 298 to 223 MB, query
+results unchanged, commits every 250 ms meanwhile waiting at most 1.1 s.
+
+The first flush of a newer ogd writes a manifest of the current version: an older ogd then refuses the store
+(`Glacier manifest version 2 was written by a newer ogd`). Going back to an older 2.0.x goes through a backup.

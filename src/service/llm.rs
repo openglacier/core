@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::operation::LlmGenerateInput;
 
-pub use config::{LlmConfig, LlmConfigError, LlmDevice, LlmGpuLayers, LlmPooling, LlmThinking};
+pub use config::{LlmConfig, LlmConfigError, LlmDevice, LlmGpuLayers, LlmKvCache, LlmPooling, LlmSplit, LlmThinking};
 use runtime::LlmRuntime;
 pub use runtime::{LlmEmbeddings, LlmError, LlmGenerationEvent, LlmGenerationStats};
 pub use scheduler::ScheduledRun as LlmRun;
@@ -50,7 +50,7 @@ impl LlmService {
                 ready: true,
                 state: "ready",
                 backend: "llama.cpp",
-                model: Some(runtime.model_name().to_owned()),
+                model: Some(runtime.model_name.to_owned()),
                 context_size: Some(runtime.context_size()),
                 max_tokens: self.config.max_tokens,
                 max_parallel: runtime.max_parallel(),
@@ -75,11 +75,12 @@ impl LlmService {
         }
     }
 
-    pub fn schedule(&self, owner: String) -> Result<LlmRun, LlmError> {
+    /// A slot for `owner`'s next generation; a `background` one waits behind every interactive one.
+    pub fn schedule(&self, owner: String, background: bool) -> Result<LlmRun, LlmError> {
         self.runtime
             .as_ref()
             .ok_or(LlmError::Unconfigured)?
-            .schedule(owner)
+            .schedule(owner, background)
     }
 
     pub fn generate<F>( &self, run: &mut LlmRun, request: &LlmGenerateInput, emit: F, ) -> Result<LlmGenerationStats, LlmError> where F: FnMut(LlmGenerationEvent) -> bool, {
@@ -123,5 +124,5 @@ pub struct LlmStatus {
 mod tests {
     use super::*;
 
-    #[test] fn status_shape_is_stable_for_unconfigured_service() { let service = LlmService { config: LlmConfig { model_path: None, context_size: std::num::NonZeroU32::new(4096).unwrap(), threads: None, max_tokens: 512, seed: 1234, max_parallel: 1, queue_size: 16, chat_template: None, device: LlmDevice::Auto, gpu_layers: LlmGpuLayers::Auto, thinking: LlmThinking::Auto, prefix_cache_max_bytes: 1024 * 1024 * 1024, pooling: None, }, runtime: None, }; let status = service.status(); assert!(!status.ready); assert_eq!(status.state, "unconfigured"); assert_eq!(status.backend, "llama.cpp"); assert_eq!(status.thinking, "auto"); }
+    #[test] fn status_shape_is_stable_for_unconfigured_service() { let service = LlmService { config: LlmConfig { model_path: None, context_size: std::num::NonZeroU32::new(4096).unwrap(), threads: None, max_tokens: 512, seed: 1234, max_parallel: 1, queue_size: 16, chat_template: None, device: LlmDevice::Auto, gpu_layers: LlmGpuLayers::Auto, cpu_moe: 0, split: LlmSplit::Layer, thinking: LlmThinking::Auto, prefix_cache_max_bytes: 1024 * 1024 * 1024, pooling: None, kv_cache: LlmKvCache::F16, swa_full: false, draft_model_path: None, draft_tokens: 3, }, runtime: None, }; let status = service.status(); assert!(!status.ready); assert_eq!(status.state, "unconfigured"); assert_eq!(status.backend, "llama.cpp"); assert_eq!(status.thinking, "auto"); }
 }

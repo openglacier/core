@@ -105,7 +105,7 @@ impl WindowSpec {
 /// `sort` before compares them (`1` and `1.0` too).
 fn same_partition(keys: &[SortKey], left: &ExecutionRow, right: &ExecutionRow) -> ExecutionResult<bool> {
     for key in keys {
-        if compare_sort_values(path_value(left.document(), key.field()), path_value(right.document(), key.field()), key)?.is_ne() {
+        if compare_sort_values(path_value(left.document(), &key.field), path_value(right.document(), &key.field), key)?.is_ne() {
             return Ok(false);
         }
     }
@@ -161,7 +161,7 @@ impl FillSpec {
     /// the end without `row`), the partition's fields read from `template`;
     /// returns the next grid position.
     pub(crate) fn fill<E>(&self, template: &ExecutionRow, row: Option<&ExecutionRow>, mut next: usize, generated: &mut u64, emit: &mut impl FnMut(ExecutionRow) -> Result<(), E>) -> Result<usize, E> where E: From<ExecutionError> {
-        let value = row.map(|row| path_value(row.document(), self.field.field()));
+        let value = row.map(|row| path_value(row.document(), &self.field.field));
         while let Some(grid) = self.grid.get(next) {
             let ordering = value.map_or(Ok(std::cmp::Ordering::Less), |value| compare_sort_values(Some(grid), value, &self.field))?;
             if ordering.is_gt() {
@@ -173,11 +173,11 @@ impl FillSpec {
             }
             let mut document = Document::new();
             for key in &self.partition {
-                if let Some(value) = path_value(template.document(), key.field()) {
-                    insert_path(&mut document, &key.field().iter().collect::<Vec<_>>(), value.clone());
+                if let Some(value) = path_value(template.document(), &key.field) {
+                    insert_path(&mut document, &key.field.iter().collect::<Vec<_>>(), value.clone());
                 }
             }
-            insert_path(&mut document, &self.field.field().iter().collect::<Vec<_>>(), grid.clone());
+            insert_path(&mut document, &self.field.field.iter().collect::<Vec<_>>(), grid.clone());
             for (field, value) in &self.defaults {
                 insert_path(&mut document, field, value.clone());
             }

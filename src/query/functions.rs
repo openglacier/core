@@ -7,10 +7,12 @@
 
 use std::sync::Arc;
 
-use crate::model::{compare, equals, Comparison, Document, Number, Value};
+use std::cmp::Ordering;
+
+use crate::model::{compare, equals, Document, Number, Value};
 
 use super::dates::{self, DateUnit};
-use super::eval::{error, float, integral, number, text, POLICY};
+use super::eval::{error, float, integral, number, text};
 use super::{ExecutionResult, Function, Function as F};
 
 /// Largest array `range` may build, so a typo cannot allocate unbounded memory.
@@ -19,6 +21,14 @@ const MAX_RANGE_ITEMS: i64 = 1_000_000;
 /// Calls one eager built-in function.
 pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<Value> {
     let name = function.as_str();
+    // A text function reads a date or a timestamp as its canonical text.
+    let rendered;
+    let arguments = if reads_text(function) && arguments.iter().any(|argument| argument.instant().is_some()) {
+        rendered = arguments.iter().map(|argument| argument.time_text().map_or_else(|| argument.clone(), Value::string)).collect::<Vec<_>>();
+        &rendered[..]
+    } else {
+        arguments
+    };
     let argument = |index: usize| &arguments[index];
     let optional = |index: usize| arguments.get(index);
     Ok(match function {
@@ -69,12 +79,12 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
                 [Value::Array(items)] => items.as_ref(),
                 _ => arguments,
             };
-            let wanted = if function == F::Min { Comparison::Less } else { Comparison::Greater };
+            let wanted = if function == F::Min { Ordering::Less } else { Ordering::Greater };
             let mut best: Option<&Value> = None;
             for value in values {
                 let replace = match best {
                     None => true,
-                    Some(current) => compare(value, current, POLICY)
+                    Some(current) => compare(value, current)
                         .map_err(|failure| error(format!("`{name}` cannot compare {value:?} and {current:?}: {failure}")))?
                         == wanted,
                 };
@@ -116,7 +126,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         F::Contains => {
             let (haystack, needle) = (argument(0), argument(1));
             match haystack {
-                Value::Array(items) => Value::bool(items.iter().any(|item| equals(item, needle, POLICY).unwrap_or(false))),
+                Value::Array(items) => Value::bool(items.iter().any(|item| equals(item, needle).unwrap_or(false))),
                 _ => Value::bool(text(name, haystack)?.contains(text(name, needle)?)),
             }
         }
@@ -130,9 +140,18 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         F::ToString => match argument(0) {
             Value::Null => Value::null(),
             Value::String(value) => Value::String(Arc::clone(value)),
+            time @ (Value::Date(_) | Value::Timestamp(_)) => Value::string(time.time_text().unwrap_or_default()),
             other => Value::string(crate::helpers::value_to_json(other).to_string()),
         },
         F::ToBool => to_bool(argument(0))?,
+        // A second argument is the value of one that does not read as a date (`to_date(d, d)` keeps such a text).
+        F::ToDate | F::ToTimestamp => match (argument(0), timestamp(name, argument(0))) {
+            (Value::Null, _) => Value::null(),
+            (Value::Date(days), _) if function == F::ToDate => Value::date(*days),
+            (_, Ok(millis)) => if function == F::ToDate { Value::date(dates::day_of(millis)) } else { Value::timestamp(millis) },
+            (_, Err(_)) if arguments.len() > 1 => argument(1).clone(),
+            (_, Err(error)) => return Err(error),
+        },
 
         // Mathematics.
         F::Ln | F::Log10 | F::Log => {
@@ -170,8 +189,9 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
                 if values.is_empty() {
                     return Ok(Value::null());
                 }
-                let total = values.iter().map(|value| number(name, value).map(Number::to_f64)).sum::<ExecutionResult<f64>>()?;
-                float(total / values.len() as f64)?
+                let mut total = super::total::Total::ZERO;
+                values.iter().try_for_each(|value| number(name, value).map(|number| total.add(number)))?;
+                float(total.to_f64() / values.len() as f64)?
             } else {
                 sum(values.into_iter())?
             }
@@ -207,6 +227,13 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
             let byte = |position: usize| value.char_indices().nth(position).map_or(value.len(), |(byte, _)| byte);
             Value::string(&value[byte(start)..byte(end)])
         }
+        F::Left | F::Right => {
+            let value = text(name, argument(0))?;
+            let len = value.chars().count();
+            let kept = count(name, argument(1))?.min(len);
+            let start = if function == F::Left { 0 } else { len - kept };
+            Value::string(value.chars().skip(start).take(kept).collect::<String>())
+        }
         F::Split => {
             let (value, separator) = (text(name, argument(0))?, text(name, argument(1))?);
             if separator.is_empty() {
@@ -223,7 +250,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
             Value::string(value.replace(from, to))
         }
         F::IndexOf => Value::signed(match argument(0) {
-            Value::Array(items) => items.iter().position(|item| equals(item, argument(1), POLICY).unwrap_or(false)),
+            Value::Array(items) => items.iter().position(|item| equals(item, argument(1)).unwrap_or(false)),
             value => {
                 let (value, needle) = (text(name, value)?, text(name, argument(1))?);
                 value.find(needle).map(|byte| value[..byte].chars().count())
@@ -272,11 +299,11 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
             };
             let mut items = array(name, argument(0))?.to_vec();
             let mut failure = None;
-            items.sort_by(|left, right| match compare(left, right, POLICY) {
-                Ok(comparison) => comparison.into_ordering(),
+            items.sort_by(|left, right| match compare(left, right) {
+                Ok(comparison) => comparison,
                 Err(_) => {
                     failure.get_or_insert_with(|| error(format!("`sort_array` cannot compare {left:?} and {right:?}")));
-                    std::cmp::Ordering::Equal
+                    Ordering::Equal
                 }
             });
             if let Some(failure) = failure {
@@ -290,7 +317,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         F::Unique => {
             let mut kept: Vec<Value> = Vec::new();
             for item in array(name, argument(0))? {
-                if !kept.iter().any(|existing| equals(existing, item, POLICY).unwrap_or(false)) {
+                if !kept.iter().any(|existing| equals(existing, item).unwrap_or(false)) {
                     kept.push(item.clone());
                 }
             }
@@ -336,12 +363,12 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         F::Has => Value::bool(object(name, argument(0))?.contains_key(text(name, argument(1))?)),
 
         // Comparison helpers.
-        F::Nullif => if equals(argument(0), argument(1), POLICY).unwrap_or(false) { Value::null() } else { argument(0).clone() },
+        F::Nullif => if equals(argument(0), argument(1)).unwrap_or(false) { Value::null() } else { argument(0).clone() },
         F::Between => {
             let ordered = |low: &Value, high: &Value| -> ExecutionResult<bool> {
-                let compared = |left: &Value, right: &Value| compare(left, right, POLICY)
+                let compared = |left: &Value, right: &Value| compare(left, right)
                     .map_err(|failure| error(format!("`between` cannot compare {left:?} and {right:?}: {failure}")));
-                Ok(compared(low, high)? != Comparison::Greater)
+                Ok(compared(low, high)? != Ordering::Greater)
             };
             let (value, low, high) = (argument(0), argument(1), argument(2));
             Value::bool(ordered(low, value)? && ordered(value, high)?)
@@ -352,8 +379,8 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
                 return Err(error("`bucket` expects at least two boundaries"));
             }
             for pair in bounds.windows(2) {
-                let ascending = compare(&pair[0], &pair[1], POLICY).map_err(|failure| error(format!("`bucket` boundaries must be comparable: {failure}")))?;
-                if ascending != Comparison::Less {
+                let ascending = compare(&pair[0], &pair[1]).map_err(|failure| error(format!("`bucket` boundaries must be comparable: {failure}")))?;
+                if ascending != Ordering::Less {
                     return Err(error("`bucket` boundaries must be strictly ascending"));
                 }
             }
@@ -362,7 +389,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
             // ending there. Bounds are ascending, so while every comparison
             // succeeds a binary search finds that range.
             let value = argument(0);
-            let not_below = |bound: &Value| compare(value, bound, POLICY).map(|comparison| comparison != Comparison::Less);
+            let not_below = |bound: &Value| compare(value, bound).map(|comparison| comparison != Ordering::Less);
             let failed = std::cell::Cell::new(false);
             let above = bounds.partition_point(|bound| not_below(bound).unwrap_or_else(|_| { failed.set(true); false }));
             let found = if failed.get() {
@@ -422,7 +449,7 @@ fn to_int(value: &Value) -> ExecutionResult<Value> {
                 }
             }
         }
-        Value::Array(_) | Value::Object(_) => return Err(failure()),
+        Value::Array(_) | Value::Object(_) | Value::Date(_) | Value::Timestamp(_) => return Err(failure()),
     })
 }
 
@@ -453,18 +480,15 @@ fn to_bool(value: &Value) -> ExecutionResult<Value> {
     })
 }
 
-/// Sums numbers, staying integral while every term is an integer and the total fits in i64.
+/// Sums numbers exactly ([`super::total::Total`]): an integer while every term is one and the total fits in i64.
 pub(super) fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> ExecutionResult<Value> {
-    let mut integer_total = Some(0_i64);
-    let mut float_total = 0.0;
+    let mut total = super::total::Total::ZERO;
     for value in values {
-        let term = number("sum", value)?;
-        integer_total = integer_total.zip(term.to_i64()).and_then(|(total, term)| total.checked_add(term));
-        float_total += term.to_f64();
+        total.add(number("sum", value)?);
     }
-    match integer_total {
-        Some(total) => Ok(Value::signed(total)),
-        None => float(float_total),
+    match total.number() {
+        Number::Float(total) => float(total),
+        number => Ok(Value::Number(number)),
     }
 }
 
@@ -505,9 +529,17 @@ fn window(name: &str, len: usize, start: &Value, length: Option<&Value>) -> Exec
     Ok((start as usize, end as usize))
 }
 
-/// Reads a timestamp: epoch milliseconds (a number) or an ISO-8601 string.
+/// Whether `function` works on texts, a date or a timestamp given as its
+/// canonical text.
+const fn reads_text(function: Function) -> bool {
+    matches!(function, F::Len | F::Lower | F::Upper | F::Trim | F::Ltrim | F::Rtrim | F::Concat | F::Contains | F::StartsWith | F::EndsWith | F::Substr | F::Left | F::Right | F::Split | F::Replace | F::IndexOf | F::PadLeft | F::PadRight)
+}
+
+/// Reads a timestamp: a date (its midnight), a timestamp, epoch milliseconds
+/// (a number) or an ISO-8601 string.
 fn timestamp(name: &str, value: &Value) -> ExecutionResult<i64> {
     match value {
+        Value::Date(_) | Value::Timestamp(_) => Ok(value.instant().unwrap_or_default()),
         Value::Number(number) => match number.to_i64() {
             Some(millis) => Ok(millis),
             None => {
@@ -519,8 +551,10 @@ fn timestamp(name: &str, value: &Value) -> ExecutionResult<i64> {
                 }
             }
         },
+        // `date_trunc("month", date)`, as SQL writes it.
+        Value::String(text) if DateUnit::parse(text).is_ok() => Err(error(format!("`{name}` takes the date first, then the unit: {name}(date, \"{text}\")"))),
         Value::String(text) => dates::parse_iso(text).map_err(|message| error(format!("`{name}`: {message}"))),
-        other => Err(error(format!("`{name}` expects epoch milliseconds or an ISO-8601 string, found {other:?}"))),
+        other => Err(error(format!("`{name}` expects a date, a timestamp, epoch milliseconds or an ISO-8601 string, found {other:?}"))),
     }
 }
 

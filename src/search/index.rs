@@ -36,9 +36,7 @@ impl Part {
         Self { origins, entries, words: index }
     }
     #[must_use]
-    pub fn len(&self) -> usize { self.entries.len() }
-    #[must_use]
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub(crate) fn len(&self) -> usize { self.entries.len() }
 
     /// The words of this part matching `word`, with the weight of the match; typos only when `typos`.
     fn matching(&self, word: &str, typos: bool) -> Vec<(&str, f32)> {
@@ -130,6 +128,7 @@ pub fn search<'a>(parts: &[&'a Part], text: &str, scope: &[String], visible: &dy
 
 #[cfg(test)]
 mod tests {
+    impl super::Part { pub(crate) fn is_empty(&self) -> bool { self.entries.is_empty() } }
     use super::*;
 
     fn part() -> Part {

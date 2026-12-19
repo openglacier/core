@@ -1,4 +1,7 @@
-//! Response frames of one streaming query, written in batches.
+//! The writing half of a connection, and the response frames of one streaming query, written in batches.
+//!
+//! Whoever answers on a connection writes through its [`Writer`]: each write goes out whole under one lock, so the
+//! whole frames of two writers never interleave.
 //!
 //! Clients receive exactly the same bytes in the same order. The first
 //! frames are written one by one, as before. Later frames share writes of
@@ -27,8 +30,40 @@ pub(super) const FLUSH_BYTES: usize = 64 * 1024;
 /// Longest time a frame waits in the buffer.
 const FLUSH_DELAY: Duration = Duration::from_millis(1);
 
+/// The writing half of a connection, shared by whoever answers on it. A write is written whole before another
+/// starts: a caller writing whole frames never has them split by another writer's.
+#[derive(Clone)]
+pub(super) struct Writer(Arc<Mutex<TcpStream>>);
+
+impl Writer {
+    pub(super) fn new(stream: TcpStream) -> Self {
+        Self(Arc::new(Mutex::new(stream)))
+    }
+
+    /// The stream itself, for a raw transfer: nothing else is written until it is given back.
+    pub(super) fn raw(&self) -> MutexGuard<'_, TcpStream> {
+        crate::helpers::lock_unpoisoned(&self.0)
+    }
+}
+
+impl Write for Writer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        super::activity::note_bytes(bytes.len());
+        self.raw().write_all(bytes).map(|()| bytes.len())
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        super::activity::note_bytes(bytes.len());
+        self.raw().write_all(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.raw().flush()
+    }
+}
+
 pub(super) struct FrameWriter<'a> {
-    stream: &'a mut TcpStream,
+    stream: &'a mut Writer,
     frames: u64,
     scratch: Vec<u8>,
     flusher: Option<(Arc<Shared>, JoinHandle<()>)>,
@@ -39,9 +74,9 @@ struct Shared {
     wake: Condvar,
 }
 
-/// Frames not written yet, on a clone of the connection stream.
+/// Frames not written yet, on a clone of the connection's writer.
 struct Pending {
-    stream: TcpStream,
+    stream: Writer,
     bytes: Vec<u8>,
     /// When the oldest buffered frame was queued.
     since: Option<Instant>,
@@ -54,7 +89,8 @@ impl Pending {
         if let Some(error) = self.failed.take() {
             return Err(ConnectionError::Write(error));
         }
-        let written = self.stream.write_all(&self.bytes);
+        // Counted when buffered, by the request: the flusher writes some of them.
+        let written = self.stream.raw().write_all(&self.bytes);
         self.bytes.clear();
         self.since = None;
         written.map_err(ConnectionError::Write)
@@ -86,7 +122,7 @@ impl Shared {
 }
 
 impl<'a> FrameWriter<'a> {
-    pub(super) fn new(stream: &'a mut TcpStream) -> Self {
+    pub(super) fn new(stream: &'a mut Writer) -> Self {
         Self { stream, frames: 0, scratch: Vec::new(), flusher: None }
     }
 
@@ -100,7 +136,9 @@ impl<'a> FrameWriter<'a> {
         }
         let shared = self.shared()?;
         let mut pending = shared.lock();
+        let buffered = pending.bytes.len();
         encode_frame(&mut pending.bytes, value)?;
+        super::activity::note_bytes(pending.bytes.len() - buffered);
         if pending.bytes.len() >= FLUSH_BYTES {
             return pending.write();
         }
@@ -113,11 +151,13 @@ impl<'a> FrameWriter<'a> {
 
     /// Writes the buffered frames, then the final `response`.
     pub(super) fn finish(mut self, response: &StreamResponse) -> Result<(), ConnectionError> {
+        super::activity::note_last_frame(response);
         let encoded = crate::protocol::encode_stream_response(response).map_err(ConnectionError::Encode)?;
         let Some((shared, _)) = &self.flusher else {
             return self.stream.write_all(&encoded).map_err(ConnectionError::Write);
         };
         let mut pending = shared.lock();
+        super::activity::note_bytes(encoded.len());
         pending.bytes.extend_from_slice(&encoded);
         let written = pending.write();
         drop(pending);
@@ -130,7 +170,7 @@ impl<'a> FrameWriter<'a> {
             return Ok(Arc::clone(shared));
         }
         let pending = Pending {
-            stream: self.stream.try_clone().map_err(ConnectionError::Write)?,
+            stream: self.stream.clone(),
             bytes: Vec::with_capacity(2 * FLUSH_BYTES),
             since: None,
             failed: None,
@@ -202,7 +242,7 @@ mod tests {
             TcpStream::connect(address).unwrap().read_to_end(&mut received).unwrap();
             received
         });
-        let (mut stream, _) = listener.accept().unwrap();
+        let mut stream = Writer::new(listener.accept().unwrap().0);
         let mut expected = Vec::new();
         let mut writer = FrameWriter::new(&mut stream);
         for index in 0..count {
@@ -222,5 +262,7 @@ mod tests {
 
     #[test] fn batched_frames_are_the_frames_written_one_by_one() { for count in [0, 1, DIRECT_FRAMES, DIRECT_FRAMES + 1, 5_000] { let (received, expected) = frames_of(count, Some(DIRECT_FRAMES + 3)); assert_eq!(received, expected, "{count} frames"); } }
 
-    #[test] fn a_buffered_frame_is_written_within_the_flush_delay() { let listener = TcpListener::bind("127.0.0.1:0").unwrap(); let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap(); let (mut stream, _) = listener.accept().unwrap(); let mut writer = FrameWriter::new(&mut stream); let mut frame = Vec::new(); for index in 0..=DIRECT_FRAMES { frame.clear(); encode_frame(&mut frame, &index).unwrap(); writer.push(&index).unwrap(); } /* The frame after the direct ones is buffered, then written by the */ /* flusher while the query is still running. */ client.set_read_timeout(Some(Duration::from_secs(5))).unwrap(); let mut received = vec![0; frame.len() * (DIRECT_FRAMES as usize + 1)]; client.read_exact(&mut received).unwrap(); assert!(received.ends_with(&frame)); drop(writer); }
+    #[test] fn frames_written_at_once_by_several_writers_of_a_connection_arrive_whole_and_in_each_writer_order() { let listener = TcpListener::bind("127.0.0.1:0").unwrap(); let address = listener.local_addr().unwrap(); let reader = thread::spawn(move || { let mut received = Vec::new(); TcpStream::connect(address).unwrap().read_to_end(&mut received).unwrap(); received }); let stream = Writer::new(listener.accept().unwrap().0); let writers = (0..4_u64).map(|writer| { let mut stream = stream.clone(); thread::spawn(move || { let mut frames = FrameWriter::new(&mut stream); for index in 0..2_000_u64 { frames.push(&serde_json::json!({ "writer": writer, "index": index, "text": "x".repeat(40 + (index % 7) as usize) })).unwrap(); } frames.finish(&StreamResponse::error(None, crate::protocol::WireError::new("done", "done"))).unwrap(); }) }).collect::<Vec<_>>(); for writer in writers { writer.join().unwrap(); } drop(stream); let (received, mut next, mut finished, mut offset) = (reader.join().unwrap(), [0_u64; 4], 0, 0); while offset < received.len() { let length = u32::from_be_bytes(received[offset..offset + LENGTH_PREFIX_BYTES].try_into().unwrap()) as usize; let frame: serde_json::Value = rmp_serde::from_slice(&received[offset + LENGTH_PREFIX_BYTES..offset + LENGTH_PREFIX_BYTES + length]).unwrap(); offset += LENGTH_PREFIX_BYTES + length; match frame["writer"].as_u64() { Some(writer) => { assert_eq!(frame["index"].as_u64(), Some(next[writer as usize])); next[writer as usize] += 1; } None => finished += 1 } } assert_eq!((offset, next, finished), (received.len(), [2_000; 4], 4)); }
+
+    #[test] fn a_buffered_frame_is_written_within_the_flush_delay() { let listener = TcpListener::bind("127.0.0.1:0").unwrap(); let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap(); let mut stream = Writer::new(listener.accept().unwrap().0); let mut writer = FrameWriter::new(&mut stream); let mut frame = Vec::new(); for index in 0..=DIRECT_FRAMES { frame.clear(); encode_frame(&mut frame, &index).unwrap(); writer.push(&index).unwrap(); } /* The frame after the direct ones is buffered, then written by the */ /* flusher while the query is still running. */ client.set_read_timeout(Some(Duration::from_secs(5))).unwrap(); let mut received = vec![0; frame.len() * (DIRECT_FRAMES as usize + 1)]; client.read_exact(&mut received).unwrap(); assert!(received.ends_with(&frame)); drop(writer); }
 }

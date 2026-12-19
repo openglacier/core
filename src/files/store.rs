@@ -1,9 +1,9 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 //! Provider-neutral file-store contract.
 
-use std::{error::Error as StdError, fmt, io::Read};
+use std::{error::Error as StdError, io::Read};
 
-use super::{FileCapabilities, FileKind, FileMetadata, StoreId};
+use super::{FileCapabilities, FileKind, FileMetadata};
 
 /// Reader returned by a [`FileStore`].
 pub type FileReader = Box<dyn Read + Send>;
@@ -53,9 +53,6 @@ pub struct FileStoreEntry {
 /// Remote identifiers are opaque. Implementations must not assume they are
 /// local filesystem paths.
 pub trait FileStore: Send + Sync {
-    /// Stable identifier used by `_files.storeId`.
-    fn store_id(&self) -> &StoreId;
-
     /// Operations implemented by this provider.
     fn capabilities(&self) -> FileCapabilities;
 
@@ -84,45 +81,21 @@ pub trait FileStore: Send + Sync {
     fn delete(&self, remote_id: &str) -> FileResult<()>;
 }
 
+crate::helpers::described! {
 /// Provider-level failure independent from any concrete backend SDK.
 #[derive(Debug)]
 pub enum FileStoreError {
-    NotFound,
-    AlreadyExists,
-    InvalidRemoteId,
-    InvalidName,
-    NotDirectory,
-    NotFile,
-    SizeMismatch { expected: u64, actual: u64 },
-    Unsupported(&'static str),
-    InvalidRange,
-    Io(std::io::Error),
-    Backend(String),
+    NotFound => "file entry not found",
+    AlreadyExists => "file entry already exists",
+    InvalidRemoteId => "invalid file-store remote ID",
+    InvalidName => "invalid file name",
+    NotDirectory => "file entry is not a directory",
+    NotFile => "file entry is not a regular file",
+    SizeMismatch { expected: u64, actual: u64 } => "file size mismatch: expected {expected} bytes, wrote {actual}",
+    Unsupported(operation: &'static str) => "file-store operation {operation} is unsupported",
+    InvalidRange => "invalid file byte range",
+    Io(error: std::io::Error) => "file-store I/O error: {error}",
 }
-
-impl fmt::Display for FileStoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotFound => f.write_str("file entry not found"),
-            Self::AlreadyExists => f.write_str("file entry already exists"),
-            Self::InvalidRemoteId => f.write_str("invalid file-store remote ID"),
-            Self::InvalidName => f.write_str("invalid file name"),
-            Self::NotDirectory => f.write_str("file entry is not a directory"),
-            Self::NotFile => f.write_str("file entry is not a regular file"),
-            Self::SizeMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "file size mismatch: expected {expected} bytes, wrote {actual}"
-                )
-            }
-            Self::Unsupported(operation) => {
-                write!(f, "file-store operation {operation} is unsupported")
-            }
-            Self::InvalidRange => f.write_str("invalid file byte range"),
-            Self::Io(error) => write!(f, "file-store I/O error: {error}"),
-            Self::Backend(message) => write!(f, "file-store backend error: {message}"),
-        }
-    }
 }
 
 impl StdError for FileStoreError {
@@ -144,13 +117,8 @@ impl From<std::io::Error> for FileStoreError {
 mod tests {
     use super::*;
 
-    struct ContractOnlyStore {
-        id: StoreId,
-    }
+    struct ContractOnlyStore;
     impl FileStore for ContractOnlyStore {
-        fn store_id(&self) -> &StoreId {
-            &self.id
-        }
         fn capabilities(&self) -> FileCapabilities {
             FileCapabilities::default()
         }
@@ -180,5 +148,5 @@ mod tests {
         }
     }
 
-    #[test] fn contract_is_object_safe() { let store: Box<dyn FileStore> = Box::new(ContractOnlyStore { id: StoreId::from("test"), }); assert_eq!(store.store_id().as_str(), "test"); assert!(store.list(None).expect("list root").is_empty()); }
+    #[test] fn contract_is_object_safe() { let store: Box<dyn FileStore> = Box::new(ContractOnlyStore); assert!(store.list(None).expect("list root").is_empty()); }
 }

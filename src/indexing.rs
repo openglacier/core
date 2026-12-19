@@ -30,8 +30,8 @@ impl QueryFingerprint {
     #[must_use]
     pub fn from_plan(plan: &PhysicalPlan) -> Self {
         let mut hasher = StableHasher::default();
-        plan.source().collection().hash(&mut hasher);
-        match plan.source().access() {
+        plan.source.collection.hash(&mut hasher);
+        match plan.source.access {
             PhysicalAccess::CollectionScan { options } => {
                 0_u8.hash(&mut hasher);
                 options.limit().hash(&mut hasher);
@@ -39,7 +39,7 @@ impl QueryFingerprint {
             }
             PhysicalAccess::PrimaryKeyLookup { .. } => 1_u8.hash(&mut hasher),
         }
-        plan.mode().hash(&mut hasher);
+        plan.mode.hash(&mut hasher);
         for operator in plan.operators() {
             operator.kind().hash(&mut hasher);
         }
@@ -72,12 +72,12 @@ impl QueryObservation {
     /// Builds an observation from a plan and its successful output.
     #[must_use]
     pub fn from_execution( plan: &PhysicalPlan, statistics: ExecutionStatistics, elapsed: Duration, ) -> Self {
-        let access = match plan.source().access() {
+        let access = match plan.source.access {
             PhysicalAccess::CollectionScan { .. } => ObservedAccess::CollectionScan,
             PhysicalAccess::PrimaryKeyLookup { .. } => ObservedAccess::PrimaryKeyLookup,
         };
         Self {
-            collection: plan.source().collection().clone(),
+            collection: plan.source.collection.clone(),
             fingerprint: QueryFingerprint::from_plan(plan),
             access,
             statistics,

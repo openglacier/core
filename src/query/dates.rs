@@ -1,14 +1,15 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 //! Calendar arithmetic behind the date functions.
 //!
-//! The language has no date type: a timestamp is a number of milliseconds since
-//! the Unix epoch, or an ISO-8601 string. Every computation happens in UTC on
-//! the proleptic Gregorian calendar, with no dependency on the host time zone.
+//! A timestamp is a `timestamp` or a `date` value, a number of milliseconds
+//! since the Unix epoch, or an ISO-8601 string. Every computation happens in
+//! UTC on the proleptic Gregorian calendar, with no dependency on the host
+//! time zone.
 
 const MS_PER_SECOND: i64 = 1_000;
 const MS_PER_MINUTE: i64 = 60 * MS_PER_SECOND;
 const MS_PER_HOUR: i64 = 60 * MS_PER_MINUTE;
-const MS_PER_DAY: i64 = 24 * MS_PER_HOUR;
+pub(crate) const MS_PER_DAY: i64 = 24 * MS_PER_HOUR;
 
 /// Calendar unit accepted by `date_trunc`, `date_add` and `date_diff`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +295,39 @@ fn format_year(year: i64) -> String {
     if year < 0 { format!("-{:04}", -year) } else { format!("{year:04}") }
 }
 
+/// Rendering of a date, `YYYY-MM-DD`, from its days since 1970-01-01.
+#[must_use]
+pub fn day_text(days: i64) -> String {
+    let (year, month, day) = civil_from_days(days);
+    format!("{}-{month:02}-{day:02}", format_year(year))
+}
+
+/// The day holding an instant.
+#[must_use]
+pub const fn day_of(millis: i64) -> i64 { millis.div_euclid(MS_PER_DAY) }
+
+/// A number a field declared as a date or a month holds from this one up is epoch milliseconds (1973-03-03 and later):
+/// what the imports of a month stored before og-core typed them.
+pub const EPOCH_MILLIS_FLOOR: i64 = 100_000_000_000;
+
+/// The value an ISO-8601 text strictly is: a date for `YYYY-MM-DD`, a
+/// timestamp for a date followed by `T` (or a space) and `HH:MM:SS`, an
+/// optional fraction and zone; `None` for any other text. An import types
+/// its columns with it.
+#[must_use]
+pub fn typed(text: &str) -> Option<crate::model::Value> {
+    let bytes = text.as_bytes();
+    let shaped = bytes.len() >= 10 && bytes[4] == b'-' && bytes[7] == b'-' && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|at| bytes[*at].is_ascii_digit());
+    if !shaped {
+        return None;
+    }
+    if bytes.len() == 10 {
+        return parse_iso(text).ok().map(|millis| crate::model::Value::date(day_of(millis)));
+    }
+    let timed = bytes.len() >= 19 && matches!(bytes[10], b'T' | b' ') && bytes[13] == b':' && bytes[16] == b':';
+    timed.then(|| parse_iso(text).ok().map(crate::model::Value::timestamp)).flatten()
+}
+
 /// Canonical ISO-8601 rendering: `YYYY-MM-DDTHH:MM:SS.sssZ`.
 #[must_use]
 pub fn to_iso(millis: i64) -> String {
@@ -303,13 +337,15 @@ pub fn to_iso(millis: i64) -> String {
 /// Truncates to the start of the unit containing `millis` (weeks start on
 /// Monday); an error when that start is outside the millisecond range.
 pub fn trunc(millis: i64, unit: DateUnit) -> Result<i64, String> {
+    if let Some(length) = unit.fixed_millis().filter(|_| unit != DateUnit::Week) {
+        return millis.checked_sub(millis.rem_euclid(length)).ok_or_else(|| "date_trunc overflows the supported range".to_owned());
+    }
     let date = DateTime::from_millis(millis);
     match unit {
         DateUnit::Year => DateTime { month: 1, day: 1, ..date.date_only() }.to_millis(),
         DateUnit::Quarter => DateTime { month: (date.month - 1) / 3 * 3 + 1, day: 1, ..date.date_only() }.to_millis(),
         DateUnit::Month => DateTime { day: 1, ..date.date_only() }.to_millis(),
-        DateUnit::Week => (date.days() - (date.iso_weekday() - 1)).checked_mul(MS_PER_DAY),
-        fixed => millis.checked_sub(millis.rem_euclid(fixed.fixed_millis().expect("non-calendar unit"))),
+        _ => (date.days() - (date.iso_weekday() - 1)).checked_mul(MS_PER_DAY),
     }
     .ok_or_else(|| "date_trunc overflows the supported range".to_owned())
 }
@@ -408,4 +444,5 @@ mod tests {
     #[test] fn extracts_parts() { let millis = iso("2021-01-03T10:20:30.400Z"); assert_eq!(part(millis, "week").unwrap(), 53); assert_eq!(part(millis, "day_of_week").unwrap(), 7); assert_eq!(part(millis, "quarter").unwrap(), 1); assert_eq!(part(millis, "millisecond").unwrap(), 400); assert!(part(millis, "century").is_err()); assert_eq!(DateUnit::parse("days").unwrap(), DateUnit::Day); assert!(DateUnit::parse("fortnight").is_err()); }
     #[test] fn fiscal_years_close_at_the_end_of_their_month() { let fiscal = |text: &str, closing: i64| { let [year, month, start, end] = fiscal(iso(text), closing).unwrap(); (year, month, to_iso(start)[..10].to_owned(), to_iso(end)[..10].to_owned()) }; assert_eq!(fiscal("2026-06-30T23:00:00Z", 6), (2026, 12, "2025-07-01".to_owned(), "2026-06-30".to_owned())); assert_eq!(fiscal("2026-07-01", 6), (2027, 1, "2026-07-01".to_owned(), "2027-06-30".to_owned())); assert_eq!(fiscal("2024-02-10", 2), (2024, 12, "2023-03-01".to_owned(), "2024-02-29".to_owned())); assert_eq!(fiscal("2026-01-15", 12), (2026, 1, "2026-01-01".to_owned(), "2026-12-31".to_owned())); assert_eq!(fiscal("2026-12-31", 1), (2027, 11, "2026-02-01".to_owned(), "2027-01-31".to_owned())); assert_eq!(fiscal("2026-07-01", iso("2019-07-01")), fiscal("2026-07-01", 6)); assert_eq!(fiscal("2026-03-01", 0), fiscal("2026-03-01", 12)); for closing in [13, -1, iso("2026-07-02"), iso("2026-07-01T08:00:00Z")] { assert!(super::fiscal(0, closing).is_err(), "{closing}"); } }
     #[test] fn calendar_steps_outside_the_millisecond_range_are_errors() { for unit in [DateUnit::Year, DateUnit::Quarter, DateUnit::Month, DateUnit::Week, DateUnit::Hour] { assert!(trunc(i64::MIN, unit).is_err(), "{unit:?}"); } assert!(trunc(i64::MAX, DateUnit::Hour).is_ok()); assert!(add(i64::MAX, 1, DateUnit::Month).is_err()); assert!(diff(i64::MIN, i64::MAX, DateUnit::Hour).is_err()); assert!(diff(0, 86_400_000, DateUnit::Hour).is_ok_and(|hours| hours == 24)); }
+    #[test] fn strict_iso_texts_are_dates_or_timestamps() { use crate::model::Value; assert_eq!(typed("2013-07-15"), Some(Value::date(15_901))); assert_eq!(typed("2013-07-15 12:34:56"), Some(Value::timestamp(1_373_891_696_000))); assert_eq!(typed("2013-07-15T12:34:56.5+02:00"), Some(Value::timestamp(1_373_884_496_500))); for text in ["2013-07", "2013-07-15x", "2013-02-30", "2013-07-15 12:34", "15/07/2013", "20130715", " 2013-07-15", "2013-07-15 "] { assert_eq!(typed(text), None, "{text}"); } assert_eq!((day_text(15_901), day_text(-1), day_of(-1)), ("2013-07-15".to_owned(), "1969-12-31".to_owned(), -1)); assert_eq!(Value::timestamp(1_373_891_696_000).time_text().as_deref(), Some("2013-07-15T12:34:56.000Z")); }
 }

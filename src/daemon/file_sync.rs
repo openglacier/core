@@ -46,6 +46,9 @@ impl<'a> FileSyncSource<'a> {
         RequestId::Number(id)
     }
 
+    /// The context of a local request, under the next id.
+    fn cx(&mut self) -> Cx<'a> { Cx { engine: self.engine, id: self.next_request_id() } }
+
     pub(super) fn gateway_data(&mut self, op: &str, data: JsonValue) -> Result<JsonValue, String> {
         let id = self.next_request_id();
         let request = OperationRequest::new(id, op, data);
@@ -66,8 +69,7 @@ impl<'a> FileSyncSource<'a> {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("Place {place_id} has no visible name"));
         }
-        let id = self.next_request_id();
-        load_place(self.engine, id, place_id)
+        load_place(self.cx(), place_id)
             .map(|place| place.name)
             .map_err(query_response_message)
     }
@@ -77,8 +79,7 @@ impl<'a> FileSyncSource<'a> {
             self.gateway_data("place.resource.list", serde_json::json!({"placeId": place_id}))?.array_field("assignments").cloned()
                 .ok_or_else(|| format!("place.resource.list returned no assignments for Place {place_id}"))?
         } else {
-            let id = self.next_request_id();
-            load_place(self.engine, id, place_id).map_err(query_response_message)?.resource_assignments
+            load_place(self.cx(), place_id).map_err(query_response_message)?.resource_assignments
         };
         Ok(assignments.iter().any(|entry| syncs_files(entry, identity_id, device_id)))
     }
@@ -110,8 +111,7 @@ impl<'a> FileSyncSource<'a> {
             self.gateway_data("app.list", serde_json::json!({}))?.array_field("apps").cloned()
                 .ok_or_else(|| "app.list returned no apps array".to_owned())?
         } else {
-            let id = self.next_request_id();
-            query_documents(self.engine, id, "on _apps | where state == \"active\" | sort name").map_err(query_response_message)?
+            self.cx().documents("on _apps | where state == \"active\" | sort name").map_err(query_response_message)?
         };
         let mut apps = HashMap::new();
         for document in documents {
@@ -128,9 +128,8 @@ impl<'a> FileSyncSource<'a> {
             self.gateway_data("app.instance.list", serde_json::json!({"placeId": place_id}))?.array_field("instances").cloned()
                 .ok_or_else(|| format!("app.instance.list returned no instances array for Place {place_id}"))?
         } else {
-            let id = self.next_request_id();
             let query = quoted!("on _app_instances | where placeId == {} and state == \"active\" | sort createdAt", place_id);
-            query_documents(self.engine, id, query).map_err(query_response_message)?
+            self.cx().documents(query).map_err(query_response_message)?
         };
         let mut instances = HashMap::new();
         for document in documents {
@@ -151,8 +150,7 @@ impl<'a> FileSyncSource<'a> {
             }))?;
             data.as_array().cloned().ok_or_else(|| "file.list returned no file array".to_owned())?
         } else {
-            let id = self.next_request_id();
-            list_file_entries(self.engine, id, place_id, instance_id, parent_id)
+            list_file_entries(self.cx(), place_id, instance_id, parent_id)
                 .map_err(query_response_message)?
         };
         documents.into_iter().map(|document| {
@@ -200,9 +198,9 @@ impl<'a> FileSyncSource<'a> {
             return json_to_file_entry(file).map_err(str::to_owned);
         }
 
-        let id = self.next_request_id();
-        archive_current_file(self.engine, self.settings, id, entry).map_err(query_response_message)?;
-        let store = scoped_native_file_store(self.settings, id, &entry.place_id, &entry.app_instance_id)
+        let cx = self.cx();
+        archive_current_file(cx, self.settings, entry).map_err(query_response_message)?;
+        let store = scoped_native_file_store(self.settings, cx.id, &entry.place_id, &entry.app_instance_id)
             .map_err(query_response_message)?;
         let mut input = fs::File::open(source_path).map_err(|error| error.to_string())?;
         let stored = store.write(
@@ -226,8 +224,8 @@ impl<'a> FileSyncSource<'a> {
             place_id: entry.place_id.clone(),
             app_instance_id: entry.app_instance_id.clone(),
         };
-        replace_file_entry(self.engine, id, &updated).map_err(query_response_message)?;
-        self.publish_file_event(id, "file.updated", &updated);
+        replace_file_entry(cx, &updated).map_err(query_response_message)?;
+        publish_file_event(cx, "file.updated", &updated);
         Ok(updated)
     }
 
@@ -248,11 +246,11 @@ impl<'a> FileSyncSource<'a> {
             return json_to_file_entry(file).map_err(str::to_owned);
         }
 
-        let id = self.next_request_id();
-        let store = scoped_native_file_store(self.settings, id, place_id, instance_id)
+        let cx = self.cx();
+        let store = scoped_native_file_store(self.settings, cx.id, place_id, instance_id)
             .map_err(query_response_message)?;
         let parent_remote = parent_id
-            .map(|parent| load_file_entry(self.engine, id, place_id, instance_id, parent))
+            .map(|parent| load_file_entry(cx, place_id, instance_id, parent))
             .transpose().map_err(query_response_message)?
             .map(|entry| entry.remote_id);
         let mut input = fs::File::open(source_path).map_err(|error| error.to_string())?;
@@ -264,8 +262,8 @@ impl<'a> FileSyncSource<'a> {
             size: Some(size),
         }, &mut input).map_err(|error| error.to_string())?;
         let entry = file_entry_from_store(place_id, instance_id, parent_id, stored);
-        persist_file_entry(self.engine, id, &entry).map_err(query_response_message)?;
-        self.publish_file_event(id, "file.created", &entry);
+        persist_file_entry(cx, &entry).map_err(query_response_message)?;
+        publish_file_event(cx, "file.created", &entry);
         Ok(entry)
     }
 
@@ -280,17 +278,17 @@ impl<'a> FileSyncSource<'a> {
             return json_to_file_entry(&data).map_err(str::to_owned);
         }
 
-        let id = self.next_request_id();
-        let store = scoped_native_file_store(self.settings, id, place_id, instance_id)
+        let cx = self.cx();
+        let store = scoped_native_file_store(self.settings, cx.id, place_id, instance_id)
             .map_err(query_response_message)?;
         let parent_remote = parent_id
-            .map(|parent| load_file_entry(self.engine, id, place_id, instance_id, parent))
+            .map(|parent| load_file_entry(cx, place_id, instance_id, parent))
             .transpose().map_err(query_response_message)?
             .map(|entry| entry.remote_id);
         let stored = store.mkdir(parent_remote.as_deref(), name).map_err(|error| error.to_string())?;
         let entry = file_entry_from_store(place_id, instance_id, parent_id, stored);
-        persist_file_entry(self.engine, id, &entry).map_err(query_response_message)?;
-        self.publish_file_event(id, "file.created", &entry);
+        persist_file_entry(cx, &entry).map_err(query_response_message)?;
+        publish_file_event(cx, "file.created", &entry);
         Ok(entry)
     }
 
@@ -300,11 +298,11 @@ impl<'a> FileSyncSource<'a> {
             return json_to_file_entry(&data).map_err(str::to_owned);
         }
 
-        let id = self.next_request_id();
-        let store = scoped_native_file_store(self.settings, id, &entry.place_id, &entry.app_instance_id)
+        let cx = self.cx();
+        let store = scoped_native_file_store(self.settings, cx.id, &entry.place_id, &entry.app_instance_id)
             .map_err(query_response_message)?;
         let parent_remote = parent_id
-            .map(|parent| load_file_entry(self.engine, id, &entry.place_id, &entry.app_instance_id, parent))
+            .map(|parent| load_file_entry(cx, &entry.place_id, &entry.app_instance_id, parent))
             .transpose().map_err(query_response_message)?
             .map(|parent| parent.remote_id);
         let stored = store.move_entry(&entry.remote_id, parent_remote.as_deref(), name).map_err(|error| error.to_string())?;
@@ -319,12 +317,12 @@ impl<'a> FileSyncSource<'a> {
             place_id: entry.place_id.clone(),
             app_instance_id: entry.app_instance_id.clone(),
         };
-        replace_file_entry(self.engine, id, &updated).map_err(query_response_message)?;
+        replace_file_entry(cx, &updated).map_err(query_response_message)?;
         if updated.kind == crate::files::FileKind::Directory {
-            sync_moved_children(self.engine, id, &store, &entry.place_id, &entry.app_instance_id, &updated)
+            sync_moved_children(cx, &store, &entry.place_id, &entry.app_instance_id, &updated)
                 .map_err(query_response_message)?;
         }
-        self.publish_file_event(id, "file.moved", &updated);
+        publish_file_event(cx, "file.moved", &updated);
         Ok(updated)
     }
 
@@ -333,18 +331,13 @@ impl<'a> FileSyncSource<'a> {
             self.gateway_data("file.delete", about(entry, serde_json::json!({})))?;
             return Ok(());
         }
-        let id = self.next_request_id();
-        trash_file_entry(self.engine, self.settings, id, &entry.place_id, &entry.app_instance_id, entry.file_id.as_str())
+        let cx = self.cx();
+        trash_file_entry(cx, self.settings, &entry.place_id, &entry.app_instance_id, entry.file_id.as_str())
             .map_err(query_response_message)?;
-        self.publish_file_event(id, "file.deleted", entry);
+        publish_file_event(cx, "file.deleted", entry);
         Ok(())
     }
 
-    pub(super) fn publish_file_event(&self, id: RequestId, event_type: &str, entry: &FileEntry) {
-        if let Ok(audience) = place_audience(self.engine, id, &entry.place_id) {
-            publish_durable_event(self.engine, audience, event_type, about(entry, serde_json::json!({"name": entry.name})));
-        }
-    }
 }
 
 impl Drop for FileSyncSource<'_> {
@@ -434,15 +427,18 @@ pub(super) fn file_sync_settling(path: &Path) -> bool {
         .is_some_and(|modified| modified <= now && now - modified < FILE_SYNC_SETTLE_MS)
 }
 
-/// The index entry of a file just uploaded: its local size and time are those
-/// read `before` the upload, so a change written meanwhile, which the uploaded
-/// content may lack, still shows on the next pass.
+/// Tells the members of the entry's Place that it changed (`file.created`, `file.moved`…), with its name.
+pub(super) fn publish_file_event(cx: Cx<'_>, event_type: &str, entry: &FileEntry) { publish_place_event(cx, &entry.place_id, event_type, about(entry, serde_json::json!({"name": entry.name}))); }
+
 /// The payload naming `entry` (its Place, instance and file), with the fields of `more`.
-fn about(entry: &FileEntry, mut more: JsonValue) -> JsonValue {
+pub(super) fn about(entry: &FileEntry, mut more: JsonValue) -> JsonValue {
     if let Some(fields) = more.as_object_mut() { fields.extend([("placeId".to_owned(), entry.place_id.clone().into()), ("instanceId".to_owned(), entry.app_instance_id.clone().into()), ("fileId".to_owned(), entry.file_id.as_str().into())]); }
     more
 }
 
+/// The index entry of a file just uploaded: its local size and time are those
+/// read `before` the upload, so a change written meanwhile, which the uploaded
+/// content may lack, still shows on the next pass.
 pub(super) fn file_sync_uploaded_entry(uploaded: &FileEntry, materialized_path: PathBuf, before: (Option<u64>, Option<u64>)) -> FileSyncIndexEntry {
     index_entry(uploaded, materialized_path, before, FileSyncEntryState::Synced, None)
 }
@@ -1260,7 +1256,7 @@ pub(super) fn run_file_sync_once( settings: &ConnectionSettings, engine: &Engine
         Ok(None) => FileSyncIndex::default(),
         Err(error) => return Err(format!("cannot read Files sync index: {error}")),
     };
-    let run_at = unix_time_millis();
+    let (run_at, started) = (unix_time_millis(), Instant::now());
     let allow_local_mutations = !config.local_baseline_required;
     let result = run_file_sync_materialization(settings, engine, &config, &mut index, identity_id, device_id, allow_local_mutations)
         .and_then(|summary| {
@@ -1290,6 +1286,8 @@ pub(super) fn run_file_sync_once( settings: &ConnectionSettings, engine: &Engine
         runtime.last_run_error = result.as_ref().err().cloned();
         runtime.last_run_errors = result.as_ref().ok().and_then(|summary| summary.array_field("errors")).cloned().unwrap_or_default();
     }
+    let counts = result.as_ref().map_or(JsonValue::Null, |summary| serde_json::json!({"downloaded": summary["downloaded"], "uploaded": summary["uploaded"], "deleted": summary["deleted"], "conflicts": summary["conflicts"], "errors": summary["errors"].as_array().map(Vec::len)}));
+    activity::internal("internal.sync", started, result.is_err().then_some("file_sync.failed"), counts);
     result.map(|summary| (run_at, summary))
 }
 

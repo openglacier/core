@@ -70,62 +70,53 @@ pub(super) fn write_node_message(websocket: &mut NodeWebSocket, value: &JsonValu
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn read_node_message(websocket: &mut NodeWebSocket) -> Result<Option<JsonValue>, String> {
-    loop {
-        match websocket.read() {
-            Ok(WebSocketMessage::Binary(payload)) => { return rmp_serde::from_slice::<JsonValue>(&payload).map(Some).map_err(|error| error.to_string()); }
-            Ok(WebSocketMessage::Close(_)) => return Ok(None),
-            Ok(WebSocketMessage::Ping(payload)) => { websocket.send(WebSocketMessage::Pong(payload)).map_err(|error| error.to_string())?; }
-            Ok(WebSocketMessage::Pong(_)) => {}
-            Ok(WebSocketMessage::Text(_)) => return Err("node control channel requires binary MessagePack frames".to_owned()),
-            Ok(_) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-}
-
-#[cfg(feature = "fabric")]
 pub(super) enum NodeMessagePoll {
     Message(JsonValue),
     Closed,
     Idle,
 }
 
+/// The next message of `websocket`, answering pings on the way: from MessagePack frames on a node's control channel
+/// (`binary`), else from JSON text frames; a read timing out is `Idle` when `poll`, else an error.
 #[cfg(feature = "fabric")]
-pub(super) fn poll_node_message(websocket: &mut NodeWebSocket) -> Result<NodeMessagePoll, String> {
+fn read_frame(websocket: &mut NodeWebSocket, binary: bool, poll: bool) -> Result<NodeMessagePoll, String> {
     loop {
-        match websocket.read() {
-            Ok(WebSocketMessage::Binary(payload)) => { let message = rmp_serde::from_slice::<JsonValue>(&payload).map_err(|error| error.to_string())?; return Ok(NodeMessagePoll::Message(message)); }
-            Ok(WebSocketMessage::Close(_)) => return Ok(NodeMessagePoll::Closed),
-            Ok(WebSocketMessage::Ping(payload)) => { websocket.send(WebSocketMessage::Pong(payload)).map_err(|error| error.to_string())?; }
-            Ok(WebSocketMessage::Pong(_)) => {}
+        let message = match websocket.read() {
+            Ok(WebSocketMessage::Binary(payload)) if binary => rmp_serde::from_slice::<JsonValue>(&payload).map_err(|error| error.to_string())?,
+            Ok(WebSocketMessage::Text(payload)) if !binary => serde_json::from_str::<JsonValue>(&payload).map_err(|error| error.to_string())?,
             Ok(WebSocketMessage::Text(_)) => return Err("node control channel requires binary MessagePack frames".to_owned()),
-            Ok(_) => {}
-            Err(WebSocketError::Io(error)) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => { return Ok(NodeMessagePoll::Idle); }
+            Ok(WebSocketMessage::Binary(_)) => return Err("gateway client channel requires JSON text frames".to_owned()),
+            Ok(WebSocketMessage::Close(_)) => return Ok(NodeMessagePoll::Closed),
+            Ok(WebSocketMessage::Ping(payload)) => { websocket.send(WebSocketMessage::Pong(payload)).map_err(|error| error.to_string())?; continue; }
+            Ok(_) => continue,
+            Err(WebSocketError::Io(error)) if poll && matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Ok(NodeMessagePoll::Idle),
             Err(error) => return Err(error.to_string()),
-        }
+        };
+        return Ok(NodeMessagePoll::Message(message));
     }
+}
+
+/// The next message of a node's control channel, `None` once it closed.
+#[cfg(feature = "fabric")]
+pub(super) fn read_node_message(websocket: &mut NodeWebSocket) -> Result<Option<JsonValue>, String> { read_frame(websocket, true, false).map(NodeMessagePoll::message) }
+
+/// The next message of a node's control channel, or `Idle` when none came before the read timed out.
+#[cfg(feature = "fabric")]
+pub(super) fn poll_node_message(websocket: &mut NodeWebSocket) -> Result<NodeMessagePoll, String> { read_frame(websocket, true, true) }
+
+/// The next message of a Gateway client channel, `None` once it closed.
+#[cfg(feature = "fabric")]
+pub(super) fn read_gateway_message(websocket: &mut NodeWebSocket) -> Result<Option<JsonValue>, String> { read_frame(websocket, false, false).map(NodeMessagePoll::message) }
+
+#[cfg(feature = "fabric")]
+impl NodeMessagePoll {
+    fn message(self) -> Option<JsonValue> { if let Self::Message(message) = self { Some(message) } else { None } }
 }
 
 #[cfg(feature = "fabric")]
 pub(super) fn write_gateway_message(websocket: &mut NodeWebSocket, value: &JsonValue) -> Result<(), String> {
     let payload = serde_json::to_string(value).map_err(|error| error.to_string())?;
     websocket.send(WebSocketMessage::Text(payload.into())).map_err(|error| error.to_string())
-}
-
-#[cfg(feature = "fabric")]
-pub(super) fn read_gateway_message(websocket: &mut NodeWebSocket) -> Result<Option<JsonValue>, String> {
-    loop {
-        match websocket.read() {
-            Ok(WebSocketMessage::Text(payload)) => { return serde_json::from_str::<JsonValue>(&payload).map(Some).map_err(|error| error.to_string()); }
-            Ok(WebSocketMessage::Close(_)) => return Ok(None),
-            Ok(WebSocketMessage::Ping(payload)) => { websocket.send(WebSocketMessage::Pong(payload)).map_err(|error| error.to_string())?; }
-            Ok(WebSocketMessage::Pong(_)) => {}
-            Ok(WebSocketMessage::Binary(_)) => return Err("gateway client channel requires JSON text frames".to_owned()),
-            Ok(_) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-    }
 }
 
 #[cfg(feature = "fabric")]
@@ -228,13 +219,13 @@ pub(super) fn connect_authenticated_gateway_client_any( _settings: &ConnectionSe
     Err("ogd was built without the `fabric` feature".to_owned())
 }
 
-pub(super) fn write_json_wire_response(writer: &mut TcpStream, response: &JsonValue) -> Result<(), ConnectionError> {
+pub(super) fn write_json_wire_response(writer: &mut Writer, response: &JsonValue) -> Result<(), ConnectionError> {
     let id = serde_json::from_value::<RequestId>(response["id"].clone()).ok();
     let encoded = super::encode_response_or_error(response, id)?;
     writer.write_all(&encoded).map_err(ConnectionError::Write)
 }
 
-pub(super) fn forward_authority_operation( writer: &mut TcpStream, settings: &ConnectionSettings, principal: &Principal, request: &OperationRequest, ) -> Result<bool, ConnectionError> {
+pub(super) fn forward_authority_operation( writer: &mut Writer, settings: &ConnectionSettings, principal: &Principal, request: &OperationRequest, ) -> Result<bool, ConnectionError> {
     if request.op.is_empty() || !has_upstream_gateway(settings) {
         return Ok(false);
     }
@@ -298,6 +289,9 @@ pub(super) fn tcp_pair() -> io::Result<(TcpStream, TcpStream)> {
     let address = listener.local_addr()?;
     let client = TcpStream::connect(address)?;
     let (server, _) = listener.accept()?;
+    // Both ends send what they are given at once (Nagle held a reply's second frame for the delayed ACK).
+    client.set_nodelay(true)?;
+    server.set_nodelay(true)?;
     Ok((server, client))
 }
 
@@ -480,21 +474,19 @@ pub(super) fn node_identity_proof(challenge: &str, node_id: &str, identity_id: &
 pub(super) fn registered_device_matches(engine: &Engine, identity_id: &str, device_id: &str, public_key: &str) -> bool {
     if identity_id.is_empty() || device_id.is_empty() || public_key.is_empty() { return false; }
     let query = quoted!("on _devices | where identityId == {} and deviceId == {} and publicKey == {} and state == \"active\" | limit 1", identity_id, device_id, public_key);
-    query_has_rows(engine, 0, query)
+    Cx::node(engine).has_rows(query)
 }
 
 pub(super) fn registered_identity_matches(engine: &Engine, identity_id: &str, public_key: &str) -> bool {
     if identity_id.is_empty() || public_key.is_empty() { return false; }
     let query = quoted!("on _identities | where identityId == {} and publicKey == {} and state == \"active\" | limit 1", identity_id, public_key);
-    query_has_rows(engine, 0, query)
+    Cx::node(engine).has_rows(query)
 }
 
 #[cfg(feature = "fabric")]
 pub(super) fn gateway_random_challenge() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|error| format!("unable to generate Gateway challenge: {error}"))?;
+    getrandom::fill(&mut bytes).map_err(|error| format!("unable to generate Gateway challenge: {error}"))?;
     Ok(encode_base64(&bytes))
 }
 
@@ -542,23 +534,23 @@ pub(super) fn ensure_gateway_device_registration(engine: &Engine, identity_id: &
     }
 
     let identity_lookup = quoted!("on _identities | where identityId == {} | limit 1", identity_id);
-    if query_has_rows(engine, 0, identity_lookup) {
+    if Cx::node(engine).has_rows(identity_lookup) {
         return Err(format!("Gateway identity {identity_id} conflicts with an existing identity"));
     }
     let device_lookup = quoted!("on _devices | where deviceId == {} | limit 1", device_id);
-    if query_has_rows(engine, 0, device_lookup) {
+    if Cx::node(engine).has_rows(device_lookup) {
         return Err(format!("Gateway device {device_id} conflicts with an existing Device"));
     }
 
     let created_at = unix_time_millis();
     let identity_insert = insert_query("_identities", serde_json::json!({"identityId": identity_id, "publicKey": public_key, "algorithm": "ed25519", "encoding": "spki-der", "state": "active", "createdAt": created_at, "kind": "gateway"}));
-    if !query_run(engine, 0, identity_insert).is_ok() {
+    if !Cx::node(engine).run(identity_insert).is_ok() {
         return Err("unable to persist Gateway identity".to_owned());
     }
     let device_insert = insert_query("_devices", serde_json::json!({"deviceId": device_id, "identityId": identity_id, "publicKey": public_key, "algorithm": "ed25519", "encoding": "spki-der", "state": "active", "createdAt": created_at, "kind": "gateway"}));
-    if !query_run(engine, 0, device_insert).is_ok() {
+    if !Cx::node(engine).run(device_insert).is_ok() {
         let rollback = quoted!("on _identities | where identityId == {} | delete", identity_id);
-        let _ = query_run(engine, 0, rollback);
+        let _ = Cx::node(engine).run(rollback);
         return Err("unable to persist Gateway Device".to_owned());
     }
     Ok(())
@@ -819,7 +811,9 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
         .contains(ServiceCapability::Auth)
         .then(|| event_engine.subscribe(vec!["fabric.device.revoked".to_owned()]));
     let channel_dispatcher = start_gateway_channel_dispatcher(Arc::clone(&settings.connection_admission))?;
+    let mut backoff = Backoff::default();
     loop {
+        let started = Instant::now();
         set_gateway_runtime_state(&settings, &endpoint, false, "connecting");
         debug::log(DebugTopic::Gateway, None, format!("connecting node fabric endpoint={endpoint}"));
         let mut control = match websocket_connect(endpoint.as_str()) {
@@ -827,14 +821,14 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
             Err(error) => {
                 set_gateway_runtime_state(&settings, &endpoint, false, "retrying");
                 eprintln!("ogd gateway connect {endpoint}: {error}; retrying");
-                thread::sleep(Duration::from_secs(2));
+                thread::sleep(backoff.delay(started.elapsed()));
                 continue;
             }
         };
         if let Err(error) = authenticate_gateway_fabric(&mut control, configuration, engine.as_deref()) {
             set_gateway_runtime_state(&settings, &endpoint, false, "retrying");
             eprintln!("ogd gateway identity {endpoint}: {error}; retrying");
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(backoff.delay(started.elapsed()));
             continue;
         }
         // Every Core participating in the fabric is a Node. `deviceId` is the stable
@@ -856,7 +850,7 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
         if let Err(error) = write_node_message(&mut control, &hello) {
             set_gateway_runtime_state(&settings, &endpoint, false, "retrying");
             eprintln!("ogd gateway hello {endpoint}: {error}");
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(backoff.delay(started.elapsed()));
             continue;
         }
         let mut accepted = false;
@@ -976,6 +970,10 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                     let delegated_place_id = message.str_field("placeId").map(str::to_owned);
                     let delegated_capability = message.str_field("capability").map(str::to_owned);
                     let delegated_token = message.str_field("delegationToken").map(str::to_owned);
+                    let delegated_local = message.get("localCapabilities").and_then(serde_json::Value::as_array).into_iter().flatten()
+                        .filter_map(|name| name.as_str().and_then(ServiceCapability::parse))
+                        .filter(|capability| configuration.published_capabilities.contains(*capability))
+                        .fold(ServiceCapabilities::default(), ServiceCapabilities::with);
                     if let Some(capability_name) = delegated_capability.as_deref() {
                         let Some(capability) = ServiceCapability::parse(capability_name) else {
                             debug::log( DebugTopic::Gateway, None, format!("rejecting node.open for unknown capability={capability_name}"), );
@@ -1044,6 +1042,7 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                                 public_access: delegated_public_access,
                                 token: delegated_token,
                                 filters: delegated_filters,
+                                local: delegated_local,
                             }),
                             (None, None, Some(capability)) if delegated_place_id.is_some() && delegated_public_access.is_some() => Some(GatewayDelegation {
                                 principal: Principal::Anonymous,
@@ -1054,6 +1053,7 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                                 public_access: delegated_public_access,
                                 token: delegated_token,
                                 filters: Vec::new(),
+                                local: delegated_local,
                             }),
                             _ => None,
                         };
@@ -1076,7 +1076,23 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
             }
         }
         set_gateway_runtime_state(&settings, &endpoint, false, "retrying");
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(backoff.delay(started.elapsed()));
+    }
+}
+
+/// The wait before the next attempt to reach the upstream Gateway: 1 s, doubled after each attempt, up to a minute; an
+/// attempt that held a minute starts again from 1 s. A node the Gateway refuses (an Identity its store does not know)
+/// knocks once a minute, not every second.
+pub(super) struct Backoff(Duration);
+impl Default for Backoff { fn default() -> Self { Self(BACKOFF_FIRST) } }
+const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+impl Backoff {
+    pub(super) fn delay(&mut self, held: Duration) -> Duration {
+        if held >= BACKOFF_MAX { self.0 = BACKOFF_FIRST; }
+        let delay = self.0;
+        self.0 = (delay * 2).min(BACKOFF_MAX);
+        delay
     }
 }
 
@@ -1327,9 +1343,11 @@ pub(super) fn start_upstream_event_relay( settings: Arc<ConnectionSettings>, eve
         return None;
     }
 
+    let mut backoff = Backoff::default();
     thread::Builder::new()
         .name("og-upstream-events".to_owned())
         .spawn(move || loop {
+            let started = Instant::now();
             match run_upstream_event_relay_session(&settings, &event_engine) {
                 Ok(()) => {}
                 Err(error) => {
@@ -1339,7 +1357,7 @@ pub(super) fn start_upstream_event_relay( settings: Arc<ConnectionSettings>, eve
                     }
                 }
             }
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(backoff.delay(started.elapsed()));
         })
         .ok()
 }
@@ -1424,6 +1442,8 @@ mod bridge_tests {
         answer
     }
 
+    #[test] fn a_refused_node_waits_longer_each_time_up_to_a_minute_and_again_1_s_once_it_held() { let mut backoff = Backoff::default(); let waits = (0..8).map(|_| backoff.delay(Duration::ZERO).as_secs()).collect::<Vec<_>>(); assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]); assert_eq!(backoff.delay(Duration::from_secs(3600)).as_secs(), 1); assert_eq!(backoff.delay(Duration::ZERO).as_secs(), 2); }
+
     #[test] fn a_core_keeps_the_enrolled_gateway_it_first_meets_and_refuses_another_key_after() { let engine = Engine::new(Arc::new(crate::storage::MemoryStorage::new())); let gateway = IdentityCredential::generate().unwrap(); let other = IdentityCredential::renew(gateway.identity_id.clone()).unwrap(); assert!(meet(&gateway, &other, Some(&engine)).unwrap_err().contains("signature rejected")); assert!(!registered_device_matches(&engine, &gateway.identity_id, &gateway.device_id, &gateway.public_key), "a failed proof keeps nothing"); meet(&gateway, &gateway, Some(&engine)).unwrap(); assert!(registered_identity_matches(&engine, &gateway.identity_id, &gateway.public_key) && registered_device_matches(&engine, &gateway.identity_id, &gateway.device_id, &gateway.public_key)); meet(&gateway, &gateway, Some(&engine)).unwrap(); assert!(meet(&other, &other, Some(&engine)).unwrap_err().contains("conflicts"), "another key for the same Gateway identity"); meet(&other, &other, None).unwrap(); }
 
     fn echo(mut core: TcpStream) -> thread::JoinHandle<()> {
@@ -1436,9 +1456,10 @@ mod bridge_tests {
         bytes
     }
 
+    #[test] fn both_ends_of_the_bridge_pair_send_at_once() { let (core, bridge) = tcp_pair().unwrap(); assert!(core.nodelay().unwrap() && bridge.nodelay().unwrap()); }
     #[test] fn an_exchange_crosses_the_bridge_without_waiting() { let (mut gateway, core, _bridge) = bridged(); let _echo = echo(core); let mut samples = (0..30).map(|_| { let started = Instant::now(); gateway.send(WebSocketMessage::Binary(vec![1u8; 32].into())).unwrap(); read_bytes(&mut gateway, 32); started.elapsed() }).collect::<Vec<_>>(); samples.sort(); assert!(samples[15] < Duration::from_millis(5), "median round trip {:?}", samples[15]); }
 
-    #[test] fn bytes_cross_both_ways_whole_and_in_order() { let (mut gateway, core, _bridge) = bridged(); let _echo = echo(core); let sent = (0..8 * 1024 * 1024u32).map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8).collect::<Vec<_>>(); let mut stream = gateway.get_ref().try_clone().unwrap(); stream.set_nodelay(true).unwrap(); let reader = thread::spawn(move || { let mut gateway = gateway; let bytes = read_bytes(&mut gateway, 8 * 1024 * 1024); (gateway, bytes) }); let mut writer = WebSocket::from_stream(stream, Role::Server); for chunk in sent.chunks(100_000) { writer.send(WebSocketMessage::Binary(chunk.to_vec().into())).unwrap(); } let (_gateway, received) = reader.join().unwrap(); assert!(received == sent); }
+    #[test] fn bytes_cross_both_ways_whole_and_in_order() { let (gateway, core, _bridge) = bridged(); let _echo = echo(core); let sent = (0..8 * 1024 * 1024u32).map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8).collect::<Vec<_>>(); let stream = gateway.get_ref().try_clone().unwrap(); stream.set_nodelay(true).unwrap(); let reader = thread::spawn(move || { let mut gateway = gateway; let bytes = read_bytes(&mut gateway, 8 * 1024 * 1024); (gateway, bytes) }); let mut writer = WebSocket::from_stream(stream, Role::Server); for chunk in sent.chunks(100_000) { writer.send(WebSocketMessage::Binary(chunk.to_vec().into())).unwrap(); } let (_gateway, received) = reader.join().unwrap(); assert!(received == sent); }
 
     #[test] fn the_core_closing_delivers_what_it_wrote_then_closes_the_websocket() { let (mut gateway, mut core, bridge) = bridged(); let written = vec![9u8; 3 * 1024 * 1024]; core.write_all(&written).unwrap(); drop(core); assert_eq!(read_bytes(&mut gateway, written.len()).len(), written.len()); loop { match gateway.read() { Ok(WebSocketMessage::Close(_)) | Err(WsError::ConnectionClosed) => break, Ok(_) => {} Err(error) => panic!("{error}") } } assert!(bridge.join().unwrap().is_ok()); }
 

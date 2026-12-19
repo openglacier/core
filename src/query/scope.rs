@@ -16,14 +16,6 @@ use crate::helpers::{APP_INSTANCE_SCOPE_FIELD, PLACE_SCOPE_FIELD};
 use crate::Value;
 use std::sync::Arc;
 
-/// `plan` restricted to the rows of `place` (and of `app_instance`, when
-/// given) in every source it reads; `None` for a plan that writes, which
-/// keeps the transactional executor and its scope enforcement.
-#[must_use]
-pub fn scoped_read_plan(plan: &PhysicalPlan, place: &str, app_instance: Option<&str>) -> Option<PhysicalPlan> {
-    scoped_plan(plan, place, app_instance, &[])
-}
-
 /// [`scoped_read_plan`] whose sources also keep only the rows whose field,
 /// when present, holds one of the values of each of `filters`.
 pub(crate) fn scoped_plan(plan: &PhysicalPlan, place: &str, app_instance: Option<&str>, filters: &[(Arc<str>, Arc<[Value]>)]) -> Option<PhysicalPlan> {
@@ -31,8 +23,8 @@ pub(crate) fn scoped_plan(plan: &PhysicalPlan, place: &str, app_instance: Option
         return None;
     }
     let scope = Scope { place, app_instance, filters };
-    let operators = scoped_operators(plan.operators().to_vec(), None, plan.source().collection().as_str(), &scope)?;
-    PhysicalPlan::new(plan.source().clone(), operators).ok()
+    let operators = scoped_operators(plan.operators().to_vec(), None, plan.source.collection.as_str(), &scope)?;
+    plan.with_operators(operators).ok()
 }
 
 /// The filters the rows of `collection` keep, each with whether a row must

@@ -10,7 +10,7 @@
 
 <p align="center">
 
-![Version](https://img.shields.io/badge/version-2.0.5-blue)
+![Version](https://img.shields.io/badge/version-2.0.11-blue)
 [![Build](https://github.com/openglacier/core/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/openglacier/core/actions/workflows/build.yml)
 [![Tests](https://github.com/openglacier/core/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/openglacier/core/actions/workflows/tests.yml)
 [![Clippy](https://github.com/openglacier/core/actions/workflows/clippy.yml/badge.svg?branch=main)](https://github.com/openglacier/core/actions/workflows/clippy.yml)
@@ -800,7 +800,8 @@ A Glacier store is a directory:
 - **Writes**: small commits are appended to the log and kept in an in-memory delta; large commits go straight to
   segments. The delta is flushed to segments, and small or mostly deleted segments are compacted, as it grows.
 - **Reads** work on an immutable snapshot. Analytical scans hand whole blocks of columns to the batch engine,
-  and skip row groups that the statistics prove the leading filters drop.
+  skip row groups that the statistics prove the leading filters drop, and take `min`/`max` of a one-group `group` from
+  the statistics of row groups without deleted rows.
 - **Recovery**: open replays the log after the manifest; a torn last record is cut, corruption is refused.
   `ogd verify-glacier <store>` checks every segment chunk.
 
@@ -983,6 +984,10 @@ query.execute
 query.context.resolve
 
 collections.list
+collections.describe
+place.links
+place.links.set
+place.links.remove
 storage.stats
 
 backup.create
@@ -1051,6 +1056,16 @@ file.sync.status
 
 Files participate in the openglacier execution and authorization model while remaining a separate capability from database queries.
 
+Each overwrite keeps the replaced content as a version. What a Place keeps follows the limits of its pool
+(policy enrollment mode), applied by `storage.compact` (nightly with `og-compact.timer`):
+
+- `fileVersions`: the last versions of each file, the current one included (at least 1), or instead
+  `fileVersionDays`: the days a replaced version is kept. Never both.
+- `trashDays`: the days an entry stays in the trash before it is deleted for good, with its versions.
+
+Without them, or for a Place of no bound pool, every version and trashed entry stays until deleted by hand.
+`storage.compact` answers `files: {versions, trashed, bytes}`.
+
 ---
 
 # Events capability
@@ -1115,13 +1130,10 @@ database
 data.import provider
    │
    ▼
-Python worker
-   │
-   ▼
-isolated venv
+ogd data-worker (a process of its own, under memory and processor limits)
 ```
 
-This keeps Python-specific transformation logic outside the Rust database kernel.
+A file that breaks the worker fails its request, never the Core.
 
 ## App table semantics
 
@@ -1142,11 +1154,91 @@ access as `app.instance.list`; an Authority operation, like it):
   `analytics` and its fields with their semantics;
 - `views`: the query views of the installed Apps, once per App, without their query: name, description, `fields`,
   `measures`;
-- `referentials`: the tables that provide a referential of the Place (`provides`);
+- `referentials`: the tables that provide a referential of the Place (`provides`), with their import key (`key`);
 - `collections`: each collection with the tables over it, its `owner` (the table that imports into it, else the first) and
-  their fields merged, the owner's first.
+  their fields merged, the owner's first;
+- `links`: the relations the Place saved (`place.links.set`), oldest first.
 
 The observed layer (the collections that hold rows of the Place) stays `collections.list`, on the node that holds the data.
+
+## Collection profile
+
+`collections.describe {"collection", "placeId"?, "appInstanceId"?}` profiles the fields of one collection (not a system
+one): the paths found in its first 1,000 rows (objects to three levels), each measured over every row by the engine's
+own `group`, in the scope and under the filters of who asks (og-core's own, without `placeId`, for an administrator, as
+`collections.list`). Per field: `types` (rows of each `type()`, `null` for a missing value), `filled`, `empty`,
+`distinct`, `unique`, `role` (`axis`, `measure`, `time` or `attribute`, as the import profile tells a column: a number
+named as a code or a business object with integers is an axis, a text shaped as a date is time), and, when it holds at
+most 100,000 distinct values, its five most frequent values with their rows (`top`), the `length` and
+most frequent `shape` of its texts (`A99-9`), and `labels`: the text fields a code determines in the same collection,
+kept when 90 % of its values have a single text (`share`; `conflicts` counts the others). A code is an axis named as a
+code or a business object, a number, or digits without a space; its text has from a quarter as many distinct values to a
+quarter more; the 16 most likely pairs are measured (a text named as a label, sharing the code's first word, longer),
+`import_id` never. A code holding a single text in half of its values only is measured again in each entity (a field
+named as an entity or a company, of at most 64 values): kept at 90 % there, its label tells it (`"by": "entity"`,
+`journal_code -> journal_lib` in a FEC of several companies). `derived` tells the field an axis is written from in the
+same rows: its code before a separator (` - `, a space, `-`) or a prefix of its fixed length, in 99 % of the rows holding
+both, the other field having more values (`{"from": "client", "transform": {"kind": "prefix", "length": 4, "expression":
+"if(client? != null, substr(to_string(client?), 0, 4), null)"}, "share": 1.0}`). A profile is kept per collection and scope until the collection changes; the next request then
+answers the last one with `"stale": true` while a thread profiles it again (256 MB of values at most). 16.7 M rows and 7
+fields: 4.0 s, then 2 ms; a 6.8 M-row FEC with 42 fields: 13.7 s. The Agent's `database.describe` is this operation.
+
+`valuesKept` tells that the profile holds every distinct value of the field: at most 100,000, for a field that is no
+measure.
+
+## Place links
+
+`place.links {"placeId", "appInstanceId"?, "collections"?, "from"?, "to"?}` lists the links between the collections of a
+Place (lots L1 and L2 of wip/LIENS_DONNEES.md), computed on read from their profiles (four collections profiled at once);
+with `collections`, only those between them, and only their profiles are read (as with `from` and `to` both, without
+listing the Place's collections; one of them that holds no row, empty or of no such name, is listed in `empty`, and the
+Place's own in `known`); with `from` or `to`, those touching that collection. Each link has `from` and `to` (`collection`, `field`, `distinct`,
+`unique`, the `label` that names its values: a key's text field, or the text a code determines), `kind`, `cardinality`,
+`declared`, `inclusion` (the share of `from`'s values found in `to`), `rowsInclusion`, `targetUsed`, `orphans` (`count`
+and five `samples`, the most frequent first), `named` and `score`, the best first and at most three from each field.
+
+- Declared links come first, whatever their values: a field's `values` (`source`, `code`, `label`), a `dimension` to
+  the referential a table `provides` (by its one-field key), `entity`, in any collection, to the Organisation's
+  `org.code`, and the relations the Place saved, which add their `linkId`, `label` (the link's name), `createdBy` and
+  `createdAt`. Their cardinality comes from the fields' profiles (`N:N` between two fields that are no key); an empty
+  referential counts as a key and leaves every value an orphan.
+- The others are guessed from the values: a `reference` (`N:1`, or `1:1`) when `to` is a key, a `conformed` axis
+  (`N:N`) when neither field is one. It needs 60 % of the values when the names agree (the same name; or the words of
+  one all in the other once accents, plurals, `id`/`code`/`num` and synonyms are left; or a bare code named by its
+  collection, `client` and `ventes_clients.code`), 90 % otherwise. Without such names it also needs 100 values and a
+  twentieth of the other side's; a dense range of integers needs them, and a conformed domain of under 20 values must be
+  held whole in the other. Measures, times, flags, constants, free texts and `import_id` are left out. A guess that a
+  declared link tells (the same link either way, or two fields declared to one referential) is left.
+- Two fields that did not meet are tried again with `from`'s values written over (lot L5): its code before a separator,
+  when nine in ten of its values are a word holding a digit then ` - `, a space or `-` (`"974 CASTELNAUD"` meets `"974"`),
+  then, the names agreeing, its prefix of `to`'s fixed length (`creances.client` meets `ventes.client_type`, `1701`).
+  Such a link carries `transform` (`kind`, `separator` or `length`, and the `expression` writing `from`'s field so,
+  null where it is null): a join derives it first, then looks up on it.
+- With `from` alone, `axes` lists the fields `from` reaches through references and declared links, two at most: those
+  grouped by of each collection reached but its key and its label, each once with its `label`, the ids of the links that lead to it
+  (`via`, the best path first) and whether all of them are `declared` (`ventes.article>ventes_articles.article`, then
+  `ventes_articles.family`). A field the other end of any of `from`'s links is written from (`derived`) comes too, with
+  `derive`, the expression writing it from `from`'s own field: `creances` reaches `ventes.client_type` through
+  `ventes.client>creances.client` by `if(client? != null, substr(to_string(client?), 0, 4), null)`, with no lookup.
+
+`place.links.set {"placeId", "from": {"collection", "field"}, "to": {"collection", "field"}, "label"?}` saves a relation
+of the Place in `_place_links`: its ends, its label, who saved it and when, nothing else (no status, no validation: a
+suggestion is never stored). The relation between the same fields keeps its `linkId` and takes the new label.
+`place.links.remove {"placeId", "linkId"}` removes one. Both need the right to write in the Place; whoever reads it
+reads its relations, in `place.links` and in `place.schema`.
+
+On the TAURUS demo it finds every reference, label and shared axis the §11.4 bench expects (a code's prefix waits for L5), and none it lists as false. On a real 20-collection Place it
+finds 72, in 21.6 s for the profiles (21 s for a 6.8 M-row FEC), then 139 ms. `collections.list` for a Place, which it
+reads first, takes 45 s on a store whose other Places hold 16 M-row collections.
+
+The Agent reads them with its tool `database.links {"from"?, "to"?, "collections"?}`, within its Place and its scope, one
+line per link with its proof (kind and cardinality, declared or guessed with its score, the share of codes and rows
+found, the orphans, the name field), ten at most, then the axes reachable; a question on how collections relate calls it
+first. The Gateway lets a delegated Agent call `place.links` and `collections.describe` in its Place. App generation
+(`agent.app`) reads, for each table, the axes of its referentials it lacks, one hop: through the axes naming a
+referential (`values`) and the relations saved to a referential's code (a relation to another field may be N:N), the
+labelled axes of the referential but its code, its label and the organisation, those two keys reach left out. The catalog
+lists them as the table's own (`creances.client_type : Type de client`) and the App reads them by a `lookup` on the key.
 
 ## Place search
 
@@ -1199,8 +1291,12 @@ is a query that reads them (`$import` names the import, usually through a view) 
   the staged rows go, all in one transaction (each step reads the rows as they were before the import). An import nobody
   resumes goes after a week.
 - Checks and summary read as the App reads the Place (scope of the Place, its views and their caches).
+- The fields the table declares of type `date` (`"fields": [{"name": "day", "type": "date"}]`) are staged as dates
+  when their text is strictly `YYYY-MM-DD` (other texts stay, a client still reads the same text). Before the checks,
+  the rows the App instance stored with such a text are typed the same way, so that a field never mixes dates and
+  texts; og-core also types them once for every App instance when it starts.
 - In Gateway fabric mode, the authority Core authorizes the import and answers its destination and checks (`planOnly`:
-  `collection`, `mode`, `import`); the Gateway gives them (`plan`) with the rows to the database Core of the Place, which
+  `collection`, `mode`, `import`, `dates`); the Gateway gives them (`plan`) with the rows to the database Core of the Place, which
   stages, checks and writes them under the Gateway's `database` delegation for the target App instance (write role).
 
 ---
@@ -1255,6 +1351,13 @@ profile); a member has one profile at most, its filters restricted further by th
 to a member cannot be removed (`place.profile_in_use`). The profiles are returned to the Owner only, in the Place record.
 The Owner previews a profile with `asProfile` in a query context (`query.execute`, `query.context.resolve`): its reads
 and App instances are those of the profile.
+
+A Place is read at a point of its past with `asOf` in the context of `query.execute`: a generation (an integer), a date
+(ISO-8601) or the name of one of its snapshots, as `as of` reads them. Every source of the query without its own `as of`
+or `history` reads there, lookups, unions and views included (a materialized view is computed from its sources);
+system collections read now. The query is read-only (`query.as_of_read_only`, `into` and view definitions included),
+refused as `as of` is (the floor of the pool, an unknown name, no history), and its rows are kept apart in the result
+cache. Any other operation given `asOf` in its context refuses it (`context.as_of_unsupported`).
 
 For the broader openglacier model and project vision, see:
 
@@ -1366,6 +1469,8 @@ node.status
 query.execute
 query.stages
 collections.list
+collections.describe
+place.links
 storage.stats
 
 file.read
@@ -1460,22 +1565,41 @@ Payloads are JSON:
 import ventes.csv
 import "exports/clients 2025.tsv" clients
 import codes.csv --sep ; --text
+import hits.tsv hits --escaped --names @names.txt
 ```
 
-The first line names the fields; the collection defaults to the file name (`ventes`), made an identifier.
+The first line names the fields, unless `--names a,b,…` (or `@FILE`, names separated by commas, tabs or lines) gives
+them; the collection defaults to the file name (`ventes`), made an identifier.
 The separator is a tab for `.tsv`, otherwise the most frequent of `, ; tab |` in the header (`--sep` forces it).
-Quoted fields, doubled quotes, line breaks inside quotes, CRLF and a UTF-8 BOM are handled.
+Quoted fields, doubled quotes, line breaks inside quotes, CRLF and a UTF-8 BOM are handled; with `--escaped`, a record
+is a line and cells take backslash escapes (`\t`, `\n`, `\\`…) and no quotes, as PostgreSQL and ClickHouse write TSV.
 
-Cells are typed: integers (a leading zero such as `07500` stays text, and so does an integer beyond ±2⁵³), floats
-(`12,5` as well with a `;` or tab separator), `true`/`false`, empty = `null`, text otherwise. `--text` keeps every cell as text.
+A column is typed as a whole: integers (64-bit; a leading zero such as `07500` keeps the column text), floats (`12,5`
+as well with a `;` or tab separator), `true`/`false`, or text; a later batch widens a column (integer, float, text) for
+the batches after it. An empty cell is `null`, except in a text column, where it is the empty text. `--text` keeps
+every column as text.
 
-Rows are sent as `load | with merge` requests of about 7 MiB, each committed on its own (a failure keeps the requests
-already committed); the next request is read while ogd writes the current one. Importing a file twice adds its rows twice.
-Measured: 2 M rows (97 MB, 7 columns) in 24.7 s on a local Glacier store, 1.5 s of it in the client.
+Rows go out column by column in `collection.load` batches of about 7 MiB, each sent before the reply to the one before:
+ogd writes them straight to column segments, and the import commits once, at the last batch (nothing is visible
+before; a failed batch leaves nothing). Importing a file twice adds its rows twice.
+Measured: 100 M rows × 105 columns (ClickBench `hits`, 75 GB of TSV) in 890 s (112 000 rows/s), ogd under 600 MB.
 
-From the shell: `ogcli import ventes.csv` (progress on stderr, summary on stdout).
+From the shell: `ogcli import ventes.csv` (progress on stderr, summary on stdout); `/dev/stdin` reads a pipe.
 
----
+### `collection.load`
+
+The operation behind `import`, for any client: a load bound to the connection, sent as numbered batches of columns.
+
+```json
+{"op": "collection.load", "data": {"collection": "ventes", "batch": 0, "columns": {"code": ["A", "B"], "qty": [3, null]}}}
+{"op": "collection.load", "data": {"collection": "ventes", "batch": 1, "columns": {"code": ["C"], "qty": [7]}, "end": true}}
+```
+
+- Every array of a batch has one length; `null` is a null value; the rows get fresh `_id`s.
+- Batch 0 opens the load (with the checks of a write into the collection, `context` as in `query.execute` for a Place),
+  the next ones follow in order, `end` commits every batch at once and replies `{"inserted": …}`. A batch out of order,
+  a failed batch or a closed connection ends the load with nothing written.
+- A client may send the next batch before the reply to the one before.
 
 ## Tables
 
@@ -1565,6 +1689,8 @@ Important variables include:
 | `OGD_STORAGE` | `memory` or `glacier` |
 | `OGD_STORAGE_PATH` | Glacier store path |
 | `OGD_MEMORY_LIMIT` | Process memory limit; unset, the control group limit or 3/4 of the machine memory; `unlimited` for none |
+| `OGD_MAX_THREADS` | Threads of the whole daemon (default 1): set it to the machine's logical threads (`nproc`). They are shared among the operations running, rounded down, at least one each: alone a query takes them all, under load each has one. Measured on an R730 (2 × 8 cores, 32 threads): 32 beats 16 and 8 at every load |
+| `OGD_THREADS_BY_LOAD` | Share `OGD_MAX_THREADS` among the operations running (on by default); `off`: every operation takes `OGD_MAX_THREADS` |
 | `OGD_READ_TIMEOUT_MS` | Read timeout |
 | `OGD_WRITE_TIMEOUT_MS` | Write timeout |
 | `OGD_NODE_CAPABILITIES` | Enabled service capabilities |
@@ -1582,7 +1708,9 @@ Important variables include:
 | `OGD_HEARTBEAT_ENABLED` | Enable heartbeat |
 | `OGD_HEARTBEAT_INTERVAL_MS` | Heartbeat interval |
 | `OGD_DEBUG_QUERY` | Query debugging |
-| `OGD_QUERY_TRACE` | File receiving one JSON line per `query.execute` (scope, prepared-text hash, durations, result cache) |
+| `OGD_DEBUG` | Debug topics written to stderr, comma separated, or `*` for all: `core`, `network`, `protocol`, `router`, `query`, `planner`, `executor`, `storage`, `memory`, `events`, `auth`, `identity`, `device`, `sharing`, `permission`, `gateway`, `agent`, `llm`, and `query.trace`: one JSON line per query sent back, its text and parameters in clear, its scope, durations, result cache and hash (the `hash` of `_activity`) |
+| `OGD_ACTIVITY` | What the node serves, kept in the system collection `_activity`: `off` (default, nothing measured), `summary` (one row per minute for each operation, status, error, Place, App instance and identity) or `all` (also one row per request, except `core.health` and `ping`) |
+| `OGD_ACTIVITY_KEEP` | Days an `_activity` row, and the past of the system collections (the audit read with `history`), is kept (default 30) |
 | `OGD_RESULT_CACHE` | Keep the rows of repeated Place reads (on by default; `off` for A/B) |
 | `OGD_IMPORT_METRICS` | Import worker metrics |
 
@@ -1876,6 +2004,11 @@ opt-level = 3
 LTO = thin
 codegen-units = 1
 ```
+
+Option `jemalloc` (`cargo build --release --features jemalloc`, Linux with glibc only, off by default): jemalloc as
+the allocator of the binaries, and ogd no longer installs its glibc hooks (`mallopt`, `malloc_trim`); run-time
+options through `_RJEM_MALLOC_CONF`. Measured under load: 20 to 45 % less memory, throughput unchanged. Replay
+`scripts/validate_memory_budget.sh` before relying on it with a tight `OGD_MEMORY_LIMIT`.
 
 ---
 

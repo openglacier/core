@@ -16,29 +16,20 @@ use crate::{helpers::{system_time_millis, u128_to_u64_saturating}, storage::Uuid
 
 use super::{
     FileCapabilities, FileKind, FileMetadata, FileRange, FileReader, FileResult, FileStore,
-    FileStoreEntry, FileStoreError, FileWrite, StoreId,
+    FileStoreEntry, FileStoreError, FileWrite,
 };
 
 /// Native store rooted in one private filesystem directory.
 #[derive(Clone, Debug)]
 pub struct NativeFileStore {
-    id: StoreId,
     root: PathBuf,
 }
 
 impl NativeFileStore {
-    pub fn new(id: impl Into<StoreId>, root: impl Into<PathBuf>) -> FileResult<Self> {
+    pub fn new(root: impl Into<PathBuf>) -> FileResult<Self> {
         let root = root.into();
         fs::create_dir_all(&root)?;
-        Ok(Self {
-            id: id.into(),
-            root,
-        })
-    }
-
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
+        Ok(Self { root })
     }
 
     fn relative_path(remote_id: &str) -> FileResult<PathBuf> {
@@ -157,6 +148,18 @@ impl NativeFileStore {
         Ok(path)
     }
 
+    /// Moves or copies (`place`) the existing entry `remote_id` to a new one named `new_name` in `new_parent_remote_id`.
+    fn relocate(&self, remote_id: &str, new_parent_remote_id: Option<&str>, new_name: &str, place: impl FnOnce(&Path, &Path) -> FileResult<()>) -> FileResult<FileStoreEntry> {
+        let source = self.resolve_existing(remote_id)?;
+        fs::symlink_metadata(&source).map_err(map_not_found)?;
+        self.ensure_directory(new_parent_remote_id)?;
+        let new_remote_id = Self::target_remote_id(new_parent_remote_id, new_name)?;
+        let destination = self.resolve_new(&new_remote_id)?;
+        Self::ensure_destination_absent(&destination)?;
+        place(&source, &destination)?;
+        self.entry(&new_remote_id)
+    }
+
     fn ensure_destination_absent(path: &Path) -> FileResult<()> {
         match fs::symlink_metadata(path) {
             Ok(_) => Err(FileStoreError::AlreadyExists),
@@ -187,10 +190,6 @@ impl NativeFileStore {
 }
 
 impl FileStore for NativeFileStore {
-    fn store_id(&self) -> &StoreId {
-        &self.id
-    }
-
     fn capabilities(&self) -> FileCapabilities {
         FileCapabilities {
             read: true,
@@ -314,32 +313,13 @@ impl FileStore for NativeFileStore {
     }
 
     fn move_entry( &self, remote_id: &str, new_parent_remote_id: Option<&str>, new_name: &str, ) -> FileResult<FileStoreEntry> {
-        let source = self.resolve_existing(remote_id)?;
-        fs::symlink_metadata(&source).map_err(map_not_found)?;
-        self.ensure_directory(new_parent_remote_id)?;
-        let new_remote_id = Self::target_remote_id(new_parent_remote_id, new_name)?;
-        let destination = self.resolve_new(&new_remote_id)?;
-        Self::ensure_destination_absent(&destination)?;
-        fs::rename(source, destination)?;
-        self.entry(&new_remote_id)
+        self.relocate(remote_id, new_parent_remote_id, new_name, |source, destination| Ok(fs::rename(source, destination)?))
     }
 
     fn copy( &self, remote_id: &str, new_parent_remote_id: Option<&str>, new_name: &str, ) -> FileResult<FileStoreEntry> {
-        let source = self.resolve_existing(remote_id)?;
-        fs::symlink_metadata(&source).map_err(map_not_found)?;
-        self.ensure_directory(new_parent_remote_id)?;
-        let new_remote_id = Self::target_remote_id(new_parent_remote_id, new_name)?;
-        let destination = self.resolve_new(&new_remote_id)?;
-        Self::ensure_destination_absent(&destination)?;
-        if let Err(error) = Self::copy_tree(&source, &destination) {
-            let _ = if destination.is_dir() {
-                fs::remove_dir_all(&destination)
-            } else {
-                fs::remove_file(&destination)
-            };
-            return Err(error);
-        }
-        self.entry(&new_remote_id)
+        self.relocate(remote_id, new_parent_remote_id, new_name, |source, destination| {
+            Self::copy_tree(source, destination).inspect_err(|_| { let _ = if destination.is_dir() { fs::remove_dir_all(destination) } else { fs::remove_file(destination) }; })
+        })
     }
 
     fn delete(&self, remote_id: &str) -> FileResult<()> {
@@ -410,7 +390,7 @@ mod tests {
             UuidV7Generator::new().next_id()
         ));
         (
-            NativeFileStore::new("native-test", &root).expect("create native store"),
+            NativeFileStore::new(&root).expect("create native store"),
             root,
         )
     }
