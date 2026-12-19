@@ -624,6 +624,10 @@ impl Segment {
             for chunk in fields.iter().flatten().filter_map(|field| meta.columns.get(*field).copied().flatten()).chain(own) {
                 let end = chunk.offset + u64::from(chunk.len);
                 for start in (chunk.offset..end).step_by(PIECE as usize) {
+                    // macOS has no posix_fadvise.
+                    #[cfg(target_vendor = "apple")]
+                    let _ = rustix::fs::fcntl_rdadvise(file, start, PIECE.min(end - start));
+                    #[cfg(not(target_vendor = "apple"))]
                     let _ = rustix::fs::fadvise(file, start, std::num::NonZeroU64::new(PIECE.min(end - start)), rustix::fs::Advice::WillNeed);
                 }
             }

@@ -971,7 +971,8 @@ struct GroupMeasure {
     alias: Arc<str>,
 }
 
-const _: () = assert!(std::mem::size_of::<MeasureState>() == 32);
+// At most: 28 on i686, whose u64 align to 4 bytes.
+const _: () = assert!(std::mem::size_of::<MeasureState>() <= 32);
 
 /// Running state of one `group` measure or `pivot` cell.
 #[derive(Clone, Debug)]
