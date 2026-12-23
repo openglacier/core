@@ -33,15 +33,11 @@ fn row(index: u32) -> Document {
         4 => { row.insert("mixed", Value::array([Value::from("x")])); }
         _ => { row.insert("mixed", Value::from(format!("m{}", index % 5))); }
     }
-    if index.is_multiple_of(5) {
-        row.insert("note", Value::from(format!("promo{}", index % 3)));
-    }
+    if index.is_multiple_of(5) { row.insert("note", Value::from(format!("promo{}", index % 3))); }
     row
 }
 
-fn id(prefix: u32, index: u32) -> DocumentId {
-    DocumentId::parse(format!("01900000-0000-7000-{prefix:04x}-{:012x}", index + 1)).unwrap()
-}
+fn id(prefix: u32, index: u32) -> DocumentId { DocumentId::parse(format!("01900000-0000-7000-{prefix:04x}-{:012x}", index + 1)).unwrap() }
 
 /// Two commits (Glacier: a checkpoint between them), deletions and
 /// replacements after it, so rows come from segments and from the delta.
@@ -49,16 +45,12 @@ fn load(storage: Arc<dyn StorageEngine>, between: &dyn Fn()) -> Engine {
     let collection = CollectionId::parse("sales").unwrap();
     for range in [0..ROWS / 2, ROWS / 2..ROWS] {
         let mut transaction = storage.begin().unwrap();
-        for index in range {
-            transaction.insert(&collection, id(0x8000, index), Arc::new(row(index))).unwrap();
-        }
+        for index in range { transaction.insert(&collection, id(0x8000, index), Arc::new(row(index))).unwrap(); }
         transaction.commit().unwrap();
         between();
     }
     let mut transaction = storage.begin().unwrap();
-    for index in (0..ROWS).filter(|index| index % 97 == 0) {
-        transaction.delete(&collection, &id(0x8000, index), VersionPrecondition::Any).unwrap();
-    }
+    for index in (0..ROWS).filter(|index| index % 97 == 0) { transaction.delete(&collection, &id(0x8000, index), VersionPrecondition::Any).unwrap(); }
     for index in (1..ROWS).filter(|index| index % 89 == 0) {
         let mut replaced = row(index);
         replaced.insert("qty", Value::from(6));
@@ -79,16 +71,11 @@ fn load(storage: Arc<dyn StorageEngine>, between: &dyn Fn()) -> Engine {
     Engine::new(storage)
 }
 
-struct Engines {
-    memory: Engine,
-    stores: Vec<(&'static str, Engine)>,
-    glacier: Arc<GlacierStorage>,
-    directory: std::path::PathBuf,
-}
+struct Engines { memory: Engine, stores: Vec<(&'static str, Engine)>, glacier: Arc<GlacierStorage>, directory: std::path::PathBuf }
 
 impl Engines {
     fn new() -> Self {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = og_core::helpers::unix_time_nanos();
         let directory = std::env::temp_dir().join(format!("og-row-outputs-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let memory = load(Arc::new(MemoryStorage::new()), &|| {});
@@ -123,9 +110,7 @@ impl Engines {
 }
 
 impl Drop for Engines {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
-    }
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.directory); }
 }
 
 /// Rows as the daemon streams them (identifier and document), or the error
@@ -136,16 +121,12 @@ fn outcome(engine: &Engine, text: &str, ordered: bool) -> Result<Vec<String>, St
     let pipeline = PlannerPipeline::from_ast(text, &ast).map_err(|error| error.to_string())?;
     let planned = engine.plan(&pipeline).map_err(|error| error.to_string())?;
     let mut rows = Vec::new();
-    let statistics = engine
-        .stream_read_pipeline(planned.physical(), &mut |stored| {
+    let statistics = engine.stream_read_pipeline(planned.physical(), &mut |stored| {
             rows.push(format!("{} {}", stored.id(), og_core::helpers::value_to_json(&Value::object(stored.document().clone()))));
             Ok(())
-        })
-        .map_err(|error| error.to_string().split(", found").next().unwrap_or_default().replace("storage execution error: storage backend error: ", ""))?;
+        }).map_err(|error| error.to_string().split(", found").next().unwrap_or_default().replace("storage execution error: storage backend error: ", ""))?;
     assert!(statistics.is_some(), "{text}: not streamed");
-    if !ordered {
-        rows.sort();
-    }
+    if !ordered { rows.sort(); }
     Ok(rows)
 }
 

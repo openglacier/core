@@ -32,9 +32,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use og_core::{
     engine::{Engine, EngineErrorKind},
-    query::{
-        PlannerPipeline, PlannerStage, Span, StageName,
-    },
+    query::{ PlannerPipeline, PlannerStage, Span, StageName },
     storage::{CollectionId, DocumentId, MemoryStorage, StorageEngine},
     Document, Value,
 };
@@ -43,71 +41,39 @@ use proptest::prelude::*;
 const MAX_DOCUMENTS: usize = 64;
 
 fn stage(name: &str, arguments: &str) -> PlannerStage {
-    PlannerStage::new(
-        StageName::parse(name).expect("valid test stage name"),
-        arguments,
-        Span::new(0, arguments.len()),
-    )
+    PlannerStage::new(StageName::parse(name).expect("valid test stage name"), arguments, Span::new(0, arguments.len()))
 }
 
-fn collection(name: &str) -> CollectionId {
-    CollectionId::parse(name).expect("valid test collection")
-}
+fn collection(name: &str) -> CollectionId { CollectionId::parse(name).expect("valid test collection") }
 
 fn document_id(label: &str) -> DocumentId {
-    if let Ok(id) = DocumentId::parse(label) {
-        return id;
-    }
+    if let Ok(id) = DocumentId::parse(label) { return id; }
 
     // Deterministic UUID v7 fixture. The base-257 payload preserves lexical
     // ordering for the short ASCII labels used by these integration tests.
     assert!(label.len() <= 9, "test document labels must fit in 9 bytes");
 
     let mut ordinal = 0_u128;
-    for index in 0..9 {
-        ordinal *= 257;
-        if let Some(byte) = label.as_bytes().get(index) {
-            ordinal += u128::from(*byte) + 1;
-        }
-    }
+    for index in 0..9 { ordinal *= 257; if let Some(byte) = label.as_bytes().get(index) { ordinal += u128::from(*byte) + 1; } }
 
     let rand_a = ((ordinal >> 62) & 0x0fff) as u16;
     let rand_b = (ordinal & ((1_u128 << 62) - 1)) as u64;
     let timestamp_ms = 1_700_000_000_000_u64;
 
-    let value = ((timestamp_ms as u128) << 80)
-        | (0x7_u128 << 76)
-        | ((rand_a as u128) << 64)
-        | (0b10_u128 << 62)
-        | u128::from(rand_b);
+    let value = ((timestamp_ms as u128) << 80) | (0x7_u128 << 76) | ((rand_a as u128) << 64) | (0b10_u128 << 62) | u128::from(rand_b);
     let hex = format!("{value:032x}");
-    let text = format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32],
-    );
+    let text = format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]);
 
     DocumentId::parse(&text).expect("valid deterministic UUID v7 test document id")
 }
 
-fn canonical_ids(count: usize) -> Vec<String> {
-    (0..count)
-        .map(|index| document_id(&format!("doc-{index:03}")).to_string())
-        .collect()
-}
+fn canonical_ids(count: usize) -> Vec<String> { (0..count).map(|index| document_id(&format!("doc-{index:03}")).to_string()).collect() }
 
 fn seed_ids(storage: &MemoryStorage, collection_name: &str, ids: impl IntoIterator<Item = String>) {
     let collection = collection(collection_name);
     let mut transaction = storage.begin().expect("begin seed transaction");
 
-    for id in ids {
-        transaction
-            .insert(&collection, document_id(&id), Arc::new(Document::default()))
-            .expect("insert seed document");
-    }
+    for id in ids { transaction.insert(&collection, document_id(&id), Arc::new(Document::default())).expect("insert seed document"); }
 
     transaction.commit().expect("commit seed transaction");
 }
@@ -119,21 +85,14 @@ fn seed_selection(storage: &MemoryStorage, collection_name: &str, selection: &[b
     let mut transaction = storage.begin().expect("begin seed transaction");
 
     for (index, id) in canonical_ids(selection.len()).iter().enumerate() {
-        let document = Document::from_fields([
-            ("n", Value::from(index as u64)),
-            ("selected", Value::from(selection[index])),
-        ]);
-        transaction
-            .insert(&collection, document_id(id), Arc::new(document))
-            .expect("insert seed document");
+        let document = Document::from_fields([("n", Value::from(index as u64)), ("selected", Value::from(selection[index]))]);
+        transaction.insert(&collection, document_id(id), Arc::new(document)).expect("insert seed document");
     }
 
     transaction.commit().expect("commit seed transaction");
 }
 
-fn engine(storage: Arc<MemoryStorage>) -> Engine {
-    Engine::new(storage)
-}
+fn engine(storage: Arc<MemoryStorage>) -> Engine { Engine::new(storage) }
 
 macro_rules! result_ids {
     ($result:expr) => {{
@@ -150,16 +109,7 @@ fn versions(storage: &MemoryStorage, collection_name: &str, ids: &[String]) -> V
     let snapshot = storage.read().expect("read storage");
     let collection = collection(collection_name);
 
-    ids.iter()
-        .map(|id| {
-            snapshot
-                .get(&collection, &document_id(id))
-                .expect("read document")
-                .expect("document exists")
-                .version()
-                .get()
-        })
-        .collect()
+    ids.iter().map(|id| { snapshot.get(&collection, &document_id(id)).expect("read document").expect("document exists").version().get() }).collect()
 }
 
 fn insertion_order_strategy() -> impl Strategy<Value = (usize, Vec<usize>)> {
@@ -173,16 +123,10 @@ fn insertion_order_strategy() -> impl Strategy<Value = (usize, Vec<usize>)> {
     })
 }
 
-fn selection_strategy() -> impl Strategy<Value = Vec<bool>> {
-    proptest::collection::vec(any::<bool>(), 0..=MAX_DOCUMENTS)
-}
+fn selection_strategy() -> impl Strategy<Value = Vec<bool>> { proptest::collection::vec(any::<bool>(), 0..=MAX_DOCUMENTS) }
 
 proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 128,
-        max_shrink_iters: 4_096,
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(ProptestConfig { cases: 128, max_shrink_iters: 4_096, ..ProptestConfig::default() })]
 
     #[test] fn scan_order_is_independent_of_insertion_order((count, insertion_order) in insertion_order_strategy(),) { let storage = Arc::new(MemoryStorage::new()); let expected = canonical_ids(count); let inserted = insertion_order.into_iter().map(|index| expected[index].clone()).collect::<Vec<_>>(); seed_ids(&storage, "items", inserted); let engine = engine(Arc::clone(&storage)); let result = engine.execute(&PlannerPipeline::new("items", [])).expect("scan succeeds"); prop_assert_eq!(result_ids!(result), expected); prop_assert_eq!(result.output().statistics().scanned(), u64::try_from(count).expect("count fits in u64")); prop_assert_eq!(result.output().statistics().returned(), u64::try_from(count).expect("count fits in u64")); prop_assert_eq!(result.output().statistics().filtered(), 0); prop_assert_eq!(result.output().statistics().replaced(), 0); prop_assert!(!result.output().committed()); }
 

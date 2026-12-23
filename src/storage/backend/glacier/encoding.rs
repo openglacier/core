@@ -37,10 +37,7 @@ pub(super) fn pack(values: impl Iterator<Item = u64>, count: usize, width: u32, 
     let start = out.len();
     let bytes = (count * width as usize).div_ceil(8);
     out.resize(start + bytes + PACK_PADDING, 0);
-    if width == 0 {
-        out.truncate(start);
-        return;
-    }
+    if width == 0 { out.truncate(start); return; }
     let packed = &mut out[start..];
     let mut bit = 0usize;
     for value in values {
@@ -55,18 +52,14 @@ pub(super) fn pack(values: impl Iterator<Item = u64>, count: usize, width: u32, 
 }
 
 #[inline]
-fn packed_len(count: usize, width: u32) -> usize {
-    if width == 0 { 0 } else { (count * width as usize).div_ceil(8) + PACK_PADDING }
-}
+fn packed_len(count: usize, width: u32) -> usize { if width == 0 { 0 } else { (count * width as usize).div_ceil(8) + PACK_PADDING } }
 
 fn min_max(values: &[u64]) -> (u64, u64) { values.iter().fold((u64::MAX, 0), |(min, max), value| (min.min(*value), max.max(*value))) }
 
 /// Bytes [`write_packed`] writes for `values` (its width byte with them), and whether in frames (when `frames`).
 fn packed_cost(values: &[u64], frames: bool) -> (usize, bool) {
     let single = 1 + packed_len(values.len(), bit_width(min_max(values).1));
-    if !frames {
-        return (single, false);
-    }
+    if !frames { return (single, false); }
     let framed = 5 + PACK_PADDING + values.chunks(FRAME).map(|frame| { let (min, max) = min_max(frame); FRAME_ENTRY + (frame.len() * bit_width(max - min) as usize).div_ceil(8) }).sum::<usize>();
     if framed < single { (framed, true) } else { (single, false) }
 }
@@ -107,11 +100,7 @@ const FRAME_ENTRY: usize = 13;
 /// its base added to values of its own width (`frames` not empty), read by
 /// position.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Packed<'a> {
-    bytes: &'a [u8],
-    width: u32,
-    frames: &'a [u8],
-}
+pub(super) struct Packed<'a> { bytes: &'a [u8], width: u32, frames: &'a [u8] }
 
 impl<'a> Packed<'a> {
     fn read(reader: &mut Reader<'a>, count: usize, width: u32) -> StorageResult<Self> { Self::read_checked(reader, count, width, true) }
@@ -126,9 +115,7 @@ impl<'a> Packed<'a> {
             let fits = !check || (0..count.div_ceil(FRAME)).all(|frame| { let (_, width, at) = packed.frame(frame); width <= 64 && at + (FRAME.min(count - frame * FRAME) * width as usize).div_ceil(8) <= len });
             return if fits { Ok(packed) } else { Err(corrupt("frames")) };
         }
-        if width > 64 {
-            return Err(corrupt("bit width"));
-        }
+        if width > 64 { return Err(corrupt("bit width")); }
         Ok(Self { bytes: reader.take(packed_len(count, width))?, width, frames: &[] })
     }
 
@@ -143,9 +130,7 @@ impl<'a> Packed<'a> {
     /// whole, of width 0).
     #[inline]
     fn constant(&self, start: usize, len: usize) -> Option<u64> {
-        if self.frames.is_empty() {
-            return (self.width == 0).then_some(0);
-        }
+        if self.frames.is_empty() { return (self.width == 0).then_some(0); }
         let frame = start / FRAME;
         let (base, width, _) = self.frame(frame);
         (width == 0 && (start + len.max(1) - 1) / FRAME == frame).then_some(base)
@@ -153,9 +138,7 @@ impl<'a> Packed<'a> {
 
     /// The largest value the packing can hold.
     fn max(&self) -> u64 {
-        if self.frames.is_empty() {
-            return mask(self.width);
-        }
+        if self.frames.is_empty() { return mask(self.width); }
         (0..self.frames.len() / FRAME_ENTRY).map(|frame| { let (base, width, _) = self.frame(frame); base.saturating_add(mask(width)) }).max().unwrap_or(0)
     }
 
@@ -165,9 +148,7 @@ impl<'a> Packed<'a> {
             let (base, width, at) = self.frame(index / FRAME);
             return base.wrapping_add(Self { bytes: &self.bytes[at..], width, frames: &[] }.get(index % FRAME));
         }
-        if self.width == 0 {
-            return 0;
-        }
+        if self.width == 0 { return 0; }
         let bit = index * self.width as usize;
         let byte = bit >> 3;
         let shift = bit & 7;
@@ -190,25 +171,15 @@ impl<'a> Packed<'a> {
                 let end = (done + FRAME - index % FRAME).min(out.len());
                 let values = &mut out[done..end];
                 Self { bytes: &self.bytes[at..], width, frames: &[] }.unpack(index % FRAME, values);
-                if base != 0 {
-                    values.iter_mut().for_each(|value| *value = value.wrapping_add(base));
-                }
+                if base != 0 { values.iter_mut().for_each(|value| *value = value.wrapping_add(base)); }
                 done += values.len();
             }
             return;
         }
-        if self.width == 0 {
-            out.fill(0);
-            return;
-        }
+        if self.width == 0 { out.fill(0); return; }
         let bit = start * self.width as usize;
-        let done = match self.bytes.get(bit >> 3..) {
-            Some(bytes) => unpack_fixed(bytes, bit & 7, self.width, out),
-            None => 0,
-        };
-        for (offset, slot) in out.iter_mut().enumerate().skip(done) {
-            *slot = self.get(start + offset);
-        }
+        let done = match self.bytes.get(bit >> 3..) { Some(bytes) => unpack_fixed(bytes, bit & 7, self.width, out), None => 0 };
+        for (offset, slot) in out.iter_mut().enumerate().skip(done) { *slot = self.get(start + offset); }
     }
 }
 
@@ -244,9 +215,7 @@ fn unpack_shifted<const WIDTH: usize>(bytes: &[u8], shift: usize, out: &mut [u64
         let Some(window) = bytes.get(run * WIDTH..run * WIDTH + WIDTH + load) else { break };
         for (index, value) in values.iter_mut().enumerate() {
             let bit = shift + index * WIDTH;
-            *value = if WIDTH <= 56 {
-                (u64::from_le_bytes(window[bit >> 3..(bit >> 3) + 8].try_into().unwrap_or([0; 8])) >> (bit & 7)) & mask
-            } else {
+            *value = if WIDTH <= 56 { (u64::from_le_bytes(window[bit >> 3..(bit >> 3) + 8].try_into().unwrap_or([0; 8])) >> (bit & 7)) & mask } else {
                 ((u128::from_le_bytes(window[bit >> 3..(bit >> 3) + 16].try_into().unwrap_or([0; 16])) >> (bit & 7)) as u64) & mask
             };
         }
@@ -268,21 +237,10 @@ pub(super) fn write_ints(values: &[u64], out: &mut Vec<u8>) { write_int_stream(v
 /// [`write_ints`], its values or codes in frames only when `frames`: a stream read value by value (the ends of a
 /// stream's strings) reads one width faster.
 fn write_int_stream(values: &[u64], frames: bool, out: &mut Vec<u8>) {
-    let Some(&first) = values.first() else {
-        put_u8(out, INT_CONST);
-        put_u64(out, 0);
-        return;
-    };
+    let Some(&first) = values.first() else { put_u8(out, INT_CONST); put_u64(out, 0); return; };
     let (mut min, mut max) = (first, first);
-    for &value in values {
-        min = min.min(value);
-        max = max.max(value);
-    }
-    if min == max {
-        put_u8(out, INT_CONST);
-        put_u64(out, min);
-        return;
-    }
+    for &value in values { min = min.min(value); max = max.max(value); }
+    if min == max { put_u8(out, INT_CONST); put_u64(out, min); return; }
     // Frame of reference or dictionary, by their bytes.
     let offsets = values.iter().map(|value| value - min).collect::<Vec<_>>();
     let for_bytes = 9 + packed_cost(&offsets, frames).0;
@@ -292,9 +250,7 @@ fn write_int_stream(values: &[u64], frames: bool, out: &mut Vec<u8>) {
         if 5 + dictionary.len() * 8 + packed_cost(&codes, frames).0 < for_bytes {
             put_u8(out, INT_DICT);
             put_u32(out, dictionary.len() as u32);
-            for value in &dictionary {
-                put_u64(out, *value);
-            }
+            for value in &dictionary { put_u64(out, *value); }
             return write_packed(&codes, frames, out);
         }
     }
@@ -306,9 +262,7 @@ fn write_int_stream(values: &[u64], frames: bool, out: &mut Vec<u8>) {
 /// `stream`, an integer stream, compressed whole when that saves an eighth of it ([`INT_ZSTD`]): its values are
 /// mostly of few, frequent values, which bit packing alone leaves at their width.
 pub(super) fn compress_ints(stream: Vec<u8>) -> Vec<u8> {
-    if stream.len() < MIN_COMPRESSED_BYTES {
-        return stream;
-    }
+    if stream.len() < MIN_COMPRESSED_BYTES { return stream; }
     match zstd::bulk::compress(&stream, ZSTD_LEVEL) {
         Ok(compressed) if compressed.len() * 8 < stream.len() * 7 => {
             let mut out = Vec::with_capacity(9 + compressed.len());
@@ -324,9 +278,7 @@ pub(super) fn compress_ints(stream: Vec<u8>) -> Vec<u8> {
 /// The integer stream [`compress_ints`] compressed in `bytes`, and its length there decompressed.
 pub(super) fn decompress_ints(bytes: &[u8]) -> StorageResult<Vec<u8>> {
     let mut reader = Reader::new(bytes);
-    if reader.u8()? != INT_ZSTD {
-        return Err(corrupt("compressed integer stream"));
-    }
+    if reader.u8()? != INT_ZSTD { return Err(corrupt("compressed integer stream")); }
     let raw = usize::try_from(reader.u64()?).map_err(|_| corrupt("compressed integer stream length"))?;
     let stream = zstd::bulk::decompress(reader.take(reader.remaining())?, raw).map_err(|_| corrupt("compressed integer stream"))?;
     if stream.len() == raw { Ok(stream) } else { Err(corrupt("compressed integer stream length")) }
@@ -339,12 +291,7 @@ pub(super) fn compressed_ints_len(bytes: &[u8]) -> u64 { bytes.get(1..9).map_or(
 /// reference) or [`MAX_INT_DICT`].
 fn small_dictionary(values: &[u64], most: usize) -> Option<Vec<u64>> {
     let mut seen = FastMap::<u64, ()>::default();
-    for &value in values {
-        seen.insert(value, ());
-        if seen.len() > MAX_INT_DICT.min(most) {
-            return None;
-        }
-    }
+    for &value in values { seen.insert(value, ()); if seen.len() > MAX_INT_DICT.min(most) { return None; } }
     let mut dictionary = seen.into_keys().collect::<Vec<_>>();
     dictionary.sort_unstable();
     Some(dictionary)
@@ -376,9 +323,7 @@ impl<'a> Ints<'a> {
                 let len = reader.u32()? as usize;
                 let values = reader.take(len.checked_mul(8).ok_or_else(|| corrupt("dictionary length"))?)?;
                 let width = u32::from(reader.u8()?);
-                if len == 0 {
-                    return Err(corrupt("empty dictionary"));
-                }
+                if len == 0 { return Err(corrupt("empty dictionary")); }
                 Self::Dict { values, codes: Packed::read_checked(reader, count, width, check)?, coded: len * 4 <= count }
             }
             _ => return Err(corrupt("integer stream kind")),
@@ -409,9 +354,7 @@ impl<'a> Ints<'a> {
             Self::Dict { values, codes, coded } => codes.constant(start, out.len()).map(|code| (dict_value(values, code), coded.then_some(code as u32))),
         };
         if let Some((value, code)) = one {
-            if let (Some(codes), Some(code)) = (codes, code) {
-                codes.resize(codes.len() + out.len(), code);
-            }
+            if let (Some(codes), Some(code)) = (codes, code) { codes.resize(codes.len() + out.len(), code); }
             return out.iter_mut().for_each(|slot| *slot = map(value));
         }
         match self {
@@ -422,9 +365,7 @@ impl<'a> Ints<'a> {
             }
             Self::Dict { values, codes: packed, coded } => {
                 packed.unpack(start, scratch);
-                if let Some(codes) = codes.filter(|_| *coded) {
-                    codes.extend(scratch.iter().map(|code| *code as u32));
-                }
+                if let Some(codes) = codes.filter(|_| *coded) { codes.extend(scratch.iter().map(|code| *code as u32)); }
                 Self::lookup(values, scratch);
                 out.iter_mut().zip(scratch.iter()).for_each(|(slot, value)| *slot = map(*value));
             }
@@ -434,18 +375,8 @@ impl<'a> Ints<'a> {
     pub(super) fn decode(&self, start: usize, out: &mut [u64]) {
         match self {
             Self::Const(value) => out.fill(*value),
-            Self::For { base, packed } => {
-                packed.unpack(start, out);
-                if *base != 0 {
-                    for slot in out.iter_mut() {
-                        *slot = base.wrapping_add(*slot);
-                    }
-                }
-            }
-            Self::Dict { values, codes, .. } => {
-                codes.unpack(start, out);
-                Self::lookup(values, out);
-            }
+            Self::For { base, packed } => { packed.unpack(start, out); if *base != 0 { for slot in out.iter_mut() { *slot = base.wrapping_add(*slot); } } }
+            Self::Dict { values, codes, .. } => { codes.unpack(start, out); Self::lookup(values, out); }
         }
     }
 
@@ -467,9 +398,7 @@ impl<'a> Ints<'a> {
         // A small dictionary is decoded once into a table.
         let mut table = [0u64; 256];
         if values.len() <= table.len() * 8 {
-            for (entry, bytes) in table.iter_mut().zip(values.chunks_exact(8)) {
-                *entry = u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
-            }
+            for (entry, bytes) in table.iter_mut().zip(values.chunks_exact(8)) { *entry = u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8])); }
             out.iter_mut().for_each(|slot| *slot = table.get(*slot as usize).copied().unwrap_or(0));
         } else {
             // Entries as arrays: one bounds check a code.
@@ -480,9 +409,7 @@ impl<'a> Ints<'a> {
 }
 
 #[inline]
-fn dict_value(values: &[u8], code: u64) -> u64 {
-    values.as_chunks::<8>().0.get(code as usize).map_or(0, |entry| u64::from_le_bytes(*entry))
-}
+fn dict_value(values: &[u8], code: u64) -> u64 { values.as_chunks::<8>().0.get(code as usize).map_or(0, |entry| u64::from_le_bytes(*entry)) }
 
 /// Order-preserving map of `i64` to `u64`.
 #[inline]
@@ -510,9 +437,7 @@ const FLOAT_BITS: u8 = 1;
 #[inline]
 fn decimal_mantissa(value: f64, exponent: usize) -> Option<i64> {
     let scaled = (value * POW10[exponent]).round();
-    if scaled.abs() >= MAX_EXACT_MANTISSA {
-        return None;
-    }
+    if scaled.abs() >= MAX_EXACT_MANTISSA { return None; }
     let mantissa = scaled as i64;
     ((mantissa as f64 / POW10[exponent]).to_bits() == value.to_bits()).then_some(mantissa)
 }
@@ -524,12 +449,8 @@ pub(super) fn write_floats(values: &[f64], out: &mut Vec<u8>) {
     let mut exceptions_at = [0usize; POW10.len()];
     for (exponent, slot) in exceptions_at.iter_mut().enumerate() {
         *slot = values.iter().filter(|value| decimal_mantissa(**value, exponent).is_none()).count();
-        if *slot * 16 <= values.len() && best.is_none_or(|(_, exceptions)| *slot < exceptions) {
-            best = Some((exponent, *slot));
-        }
-        if *slot == 0 {
-            break;
-        }
+        if *slot * 16 <= values.len() && best.is_none_or(|(_, exceptions)| *slot < exceptions) { best = Some((exponent, *slot)); }
+        if *slot == 0 { break; }
     }
     if let Some((exponent, _)) = best {
         let mut mantissas = Vec::with_capacity(values.len());
@@ -537,24 +458,15 @@ pub(super) fn write_floats(values: &[f64], out: &mut Vec<u8>) {
         let mut fill = signed_key(0);
         for (index, value) in values.iter().enumerate() {
             match decimal_mantissa(*value, exponent) {
-                Some(mantissa) => {
-                    fill = signed_key(mantissa);
-                    mantissas.push(fill);
-                }
-                None => {
-                    exceptions.push((index as u32, value.to_bits()));
-                    mantissas.push(fill);
-                }
+                Some(mantissa) => { fill = signed_key(mantissa); mantissas.push(fill); }
+                None => { exceptions.push((index as u32, value.to_bits())); mantissas.push(fill); }
             }
         }
         let mut decimal = Vec::new();
         put_u8(&mut decimal, FLOAT_DECIMAL);
         put_u8(&mut decimal, exponent as u8);
         put_u32(&mut decimal, exceptions.len() as u32);
-        for (index, bits) in &exceptions {
-            put_u32(&mut decimal, *index);
-            put_u64(&mut decimal, *bits);
-        }
+        for (index, bits) in &exceptions { put_u32(&mut decimal, *index); put_u64(&mut decimal, *bits); }
         write_ints(&mantissas, &mut decimal);
         let mut raw = Vec::new();
         put_u8(&mut raw, FLOAT_BITS);
@@ -568,10 +480,7 @@ pub(super) fn write_floats(values: &[f64], out: &mut Vec<u8>) {
 
 /// Random-access reader of a float stream.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Floats<'a> {
-    Decimal { divisor: f64, exceptions: &'a [u8], mantissas: Ints<'a> },
-    Bits(Ints<'a>),
-}
+pub(super) enum Floats<'a> { Decimal { divisor: f64, exceptions: &'a [u8], mantissas: Ints<'a> }, Bits(Ints<'a>) }
 
 impl<'a> Floats<'a> {
     pub(super) fn read(reader: &mut Reader<'a>, count: usize) -> StorageResult<Self> {
@@ -592,11 +501,7 @@ impl<'a> Floats<'a> {
     pub(super) fn get(&self, index: usize) -> f64 {
         match self {
             Self::Decimal { divisor, exceptions, mantissas } => {
-                if !exceptions.is_empty() {
-                    if let Some(bits) = find_exception(exceptions, index as u32) {
-                        return f64::from_bits(bits);
-                    }
-                }
+                if !exceptions.is_empty() { if let Some(bits) = find_exception(exceptions, index as u32) { return f64::from_bits(bits); } }
                 signed_from_key(mantissas.get(index)) as f64 / divisor
             }
             Self::Bits(bits) => f64::from_bits(bits.get(index)),
@@ -624,9 +529,7 @@ impl<'a> Floats<'a> {
                     let mut at = lower_exception(exceptions, start as u32);
                     while at * 12 < exceptions.len() {
                         let (index, bits) = exception_at(exceptions, at);
-                        if index >= end {
-                            break;
-                        }
+                        if index >= end { break; }
                         out[(index as usize) - start] = f64::from_bits(bits);
                         at += 1;
                     }
@@ -657,7 +560,7 @@ const BYTES_PLAIN_ZSTD: u8 = 2;
 const BYTES_DICT_ZSTD: u8 = 3;
 /// Text compressed: at least this many bytes, and saving an eighth of them.
 const MIN_COMPRESSED_BYTES: usize = 4096;
-const ZSTD_LEVEL: i32 = 3;
+pub(super) const ZSTD_LEVEL: i32 = 3;
 
 /// Writes a byte-string stream (UTF-8 strings or value-codec blobs).
 /// Writes a byte-string stream; `text`: the values are strings, whose bytes
@@ -671,11 +574,7 @@ pub(super) fn write_byte_strings(values: &[&[u8]], text: bool, out: &mut Vec<u8>
         let mut assigned = Vec::with_capacity(values.len());
         let mut dictionary_bytes = 0usize;
         for value in values {
-            let code = *codes.entry(value).or_insert_with(|| {
-                dictionary.push(value);
-                dictionary_bytes += value.len();
-                dictionary.len() as u64 - 1
-            });
+            let code = *codes.entry(value).or_insert_with(|| { dictionary.push(value); dictionary_bytes += value.len(); dictionary.len() as u64 - 1 });
             assigned.push(code);
         }
         let code_width = bit_width(dictionary.len().saturating_sub(1) as u64);
@@ -698,9 +597,7 @@ pub(super) fn write_byte_strings(values: &[&[u8]], text: bool, out: &mut Vec<u8>
 
 /// The concatenated `values` (`bytes` in all) compressed, when that saves enough.
 fn compress(values: &[&[u8]], bytes: usize) -> Option<Vec<u8>> {
-    if bytes < MIN_COMPRESSED_BYTES {
-        return None;
-    }
+    if bytes < MIN_COMPRESSED_BYTES { return None; }
     let raw = values.concat();
     zstd::bulk::compress(&raw, ZSTD_LEVEL).ok().filter(|compressed| compressed.len() * 8 < bytes * 7)
 }
@@ -713,10 +610,7 @@ fn write_plain(values: &[&[u8]], compressed: Option<&[u8]>, out: &mut Vec<u8>) {
     write_int_stream(&ends, false, out);
     put_u64(out, end);
     match compressed {
-        Some(compressed) => {
-            put_u64(out, compressed.len() as u64);
-            out.extend_from_slice(compressed);
-        }
+        Some(compressed) => { put_u64(out, compressed.len() as u64); out.extend_from_slice(compressed); }
         None => values.iter().for_each(|value| out.extend_from_slice(value)),
     }
 }
@@ -724,17 +618,12 @@ fn write_plain(values: &[&[u8]], compressed: Option<&[u8]>, out: &mut Vec<u8>) {
 /// The bytes of a byte-string stream: in place, or compressed (`raw`: their
 /// decompressed length).
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Region<'a> {
-    Raw(&'a [u8]),
-    Compressed { bytes: &'a [u8], raw: usize },
-}
+pub(super) enum Region<'a> { Raw(&'a [u8]), Compressed { bytes: &'a [u8], raw: usize } }
 
 impl<'a> Region<'a> {
     /// The bytes in place; `None` when compressed.
     #[must_use]
-    pub(super) const fn raw(self) -> Option<&'a [u8]> {
-        match self { Self::Raw(bytes) => Some(bytes), Self::Compressed { .. } => None }
-    }
+    pub(super) const fn raw(self) -> Option<&'a [u8]> { match self { Self::Raw(bytes) => Some(bytes), Self::Compressed { .. } => None } }
 
     /// The bytes, decompressed when they are compressed.
     pub(super) fn decompress(self) -> StorageResult<Vec<u8>> {
@@ -750,11 +639,7 @@ impl<'a> Region<'a> {
 
 /// Plain offsets + bytes, read by position.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Plain<'a> {
-    ends: Ints<'a>,
-    bytes: Region<'a>,
-    len: usize,
-}
+pub(super) struct Plain<'a> { ends: Ints<'a>, bytes: Region<'a>, len: usize }
 
 impl<'a> Plain<'a> {
     fn read(reader: &mut Reader<'a>, count: usize, compressed: bool) -> StorageResult<Self> {
@@ -763,9 +648,7 @@ impl<'a> Plain<'a> {
         let bytes = if compressed {
             let stored = usize::try_from(reader.u64()?).map_err(|_| corrupt("compressed length"))?;
             Region::Compressed { bytes: reader.take(stored)?, raw: len }
-        } else {
-            Region::Raw(reader.take(len)?)
-        };
+        } else { Region::Raw(reader.take(len)?) };
         Ok(Self { ends, bytes, len: count })
     }
 
@@ -778,10 +661,7 @@ impl<'a> Plain<'a> {
 
 /// Random-access reader of a byte-string stream.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum ByteStrings<'a> {
-    Plain(Plain<'a>),
-    Dict { entries: Plain<'a>, codes: Packed<'a> },
-}
+pub(super) enum ByteStrings<'a> { Plain(Plain<'a>), Dict { entries: Plain<'a>, codes: Packed<'a> } }
 
 impl<'a> ByteStrings<'a> {
     pub(super) fn read(reader: &mut Reader<'a>, count: usize) -> StorageResult<Self> {
@@ -798,55 +678,34 @@ impl<'a> ByteStrings<'a> {
     }
 
     /// The bytes holding every value, validated once by string readers.
-    pub(super) const fn region(&self) -> Region<'a> {
-        match self {
-            Self::Plain(plain) => plain.bytes,
-            Self::Dict { entries, .. } => entries.bytes,
-        }
-    }
+    pub(super) const fn region(&self) -> Region<'a> { match self { Self::Plain(plain) => plain.bytes, Self::Dict { entries, .. } => entries.bytes } }
 
     /// Dictionary code of a position, when the stream is a dictionary.
     #[inline]
     pub(super) fn code(&self, index: usize) -> Option<usize> {
-        match self {
-            Self::Plain(_) => None,
-            Self::Dict { codes, .. } => Some(codes.get(index) as usize),
-        }
+        match self { Self::Plain(_) => None, Self::Dict { codes, .. } => Some(codes.get(index) as usize) }
     }
 
     /// Number of dictionary entries (0 for a plain stream).
     #[must_use]
-    pub(super) fn dictionary_len(&self) -> usize {
-        match self {
-            Self::Plain(_) => 0,
-            Self::Dict { entries, .. } => entries.len,
-        }
-    }
+    pub(super) fn dictionary_len(&self) -> usize { match self { Self::Plain(_) => 0, Self::Dict { entries, .. } => entries.len } }
 
     /// Byte range of dictionary entry `code`.
     #[inline]
     pub(super) fn entry_range(&self, code: usize) -> (usize, usize) {
-        match self {
-            Self::Plain(plain) | Self::Dict { entries: plain, .. } => plain.range(code),
-        }
+        match self { Self::Plain(plain) | Self::Dict { entries: plain, .. } => plain.range(code) }
     }
 
     /// Dictionary codes of `out.len()` positions from `start`; `false` for a
     /// plain stream.
     pub(super) fn codes(&self, start: usize, out: &mut [u64]) -> bool {
-        match self {
-            Self::Plain(_) => false,
-            Self::Dict { codes, .. } => { codes.unpack(start, out); true }
-        }
+        match self { Self::Plain(_) => false, Self::Dict { codes, .. } => { codes.unpack(start, out); true } }
     }
 
     /// Byte range of a position inside [`Self::region`].
     #[inline]
     pub(super) fn range(&self, index: usize) -> (usize, usize) {
-        match self {
-            Self::Plain(plain) => plain.range(index),
-            Self::Dict { entries, codes } => entries.range(codes.get(index) as usize),
-        }
+        match self { Self::Plain(plain) => plain.range(index), Self::Dict { entries, codes } => entries.range(codes.get(index) as usize) }
     }
 
     /// The bytes of a position, in place (a nested value's stream is never
@@ -866,14 +725,8 @@ mod tests {
         let mut out = Vec::new();
         write_ints(values, &mut out);
         let stream = Ints::read(&mut Reader::new(&out), values.len()).unwrap();
-        for (index, value) in values.iter().enumerate() {
-            assert_eq!(stream.get(index), *value);
-        }
-        if values.len() > 3 {
-            let mut decoded = vec![0; values.len() - 3];
-            stream.decode(3, &mut decoded);
-            assert_eq!(decoded, values[3..]);
-        }
+        for (index, value) in values.iter().enumerate() { assert_eq!(stream.get(index), *value); }
+        if values.len() > 3 { let mut decoded = vec![0; values.len() - 3]; stream.decode(3, &mut decoded); assert_eq!(decoded, values[3..]); }
         out.len()
     }
 

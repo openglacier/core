@@ -7,10 +7,7 @@ pub mod glacier;
 pub mod history;
 pub mod memory;
 pub use history::{AsOf, Temporal, TemporalCache};
-pub use backend::{
-    glacier::{GlacierBackend, GlacierStats, GlacierVerification, GlacierWriteMetrics, GLACIER_FORMAT_VERSION},
-    memory::MemoryBackend,
-};
+pub use backend::{ glacier::{GlacierBackend, GlacierStats, GlacierVerification, GlacierWriteMetrics, GLACIER_FORMAT_VERSION}, memory::MemoryBackend };
 pub use glacier::GlacierStorage;
 pub use memory::MemoryStorage;
 
@@ -28,15 +25,7 @@ pub type StorageResult<T> = std::result::Result<T, StorageError>;
 /// without forcing an owned [`Value`] allocation for every source row. Complex
 /// values retain an owned fallback to preserve the full storage contract.
 #[derive(Clone, Debug)]
-pub enum ProjectedValueRef<'a> {
-    Null,
-    Bool(bool),
-    Signed(i64),
-    Unsigned(u64),
-    Float(f64),
-    String(&'a str),
-    Owned(Value),
-}
+pub enum ProjectedValueRef<'a> { Null, Bool(bool), Signed(i64), Unsigned(u64), Float(f64), String(&'a str), Owned(Value) }
 
 impl<'a> ProjectedValueRef<'a> {
     /// A value borrowed or held, as [`Self::borrowed`] borrows it: an owned string is kept whole.
@@ -85,12 +74,7 @@ impl ProjectedValueRef<'_> {
 
     #[must_use]
     pub const fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Signed(value) => Some(*value as f64),
-            Self::Unsigned(value) => Some(*value as f64),
-            Self::Float(value) => Some(*value),
-            _ => None,
-        }
+        match self { Self::Signed(value) => Some(*value as f64), Self::Unsigned(value) => Some(*value as f64), Self::Float(value) => Some(*value), _ => None }
     }
 }
 
@@ -110,51 +94,32 @@ impl CollectionId {
     ///
     /// Returns [`StorageErrorKind::InvalidCollectionId`] when the identifier is
     /// empty or contains an invalid segment.
-    pub fn parse(value: impl AsRef<str>) -> StorageResult<Self> {
-        let value = value.as_ref();
-
-        validate_collection_id(value)?;
-
-        Ok(Self(Arc::from(value)))
-    }
+    pub fn parse(value: impl AsRef<str>) -> StorageResult<Self> { let value = value.as_ref(); validate_collection_id(value)?; Ok(Self(Arc::from(value))) }
 
     /// Returns the collection identifier as a string slice.
     #[must_use]
     #[inline]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+    pub fn as_str(&self) -> &str { &self.0 }
 }
 
 impl fmt::Debug for CollectionId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("CollectionId")
-            .field(&self.as_str())
-            .finish()
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.debug_tuple("CollectionId").field(&self.as_str()).finish() }
 }
 
 impl fmt::Display for CollectionId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_str(self.as_str()) }
 }
 
 impl std::str::FromStr for CollectionId {
     type Err = StorageError;
 
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::parse(value)
-    }
+    fn from_str(value: &str) -> Result<Self, Self::Err> { Self::parse(value) }
 }
 
 impl TryFrom<String> for CollectionId {
     type Error = StorageError;
 
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(value)
-    }
+    fn try_from(value: String) -> Result<Self, Self::Error> { Self::parse(value) }
 }
 
 pub mod document_id;
@@ -177,48 +142,31 @@ impl DocumentVersion {
     /// Creates a version from its raw value.
     #[must_use]
     #[inline]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
+    pub const fn new(value: u64) -> Self { Self(value) }
 
     /// Returns the raw version value.
     #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
+    pub const fn get(self) -> u64 { self.0 }
 
     /// Returns whether this is the reserved zero version.
     #[must_use]
-    pub const fn is_none(self) -> bool {
-        self.0 == 0
-    }
+    pub const fn is_none(self) -> bool { self.0 == 0 }
 
     /// Computes the next version.
     ///
     /// # Errors
     ///
     /// Returns [`StorageErrorKind::VersionOverflow`] at `u64::MAX`.
-    pub fn next(self) -> StorageResult<Self> {
-        self.0
-            .checked_add(1)
-            .map(Self)
-            .ok_or_else(StorageError::version_overflow)
-    }
+    pub fn next(self) -> StorageResult<Self> { self.0.checked_add(1).map(Self).ok_or_else(StorageError::version_overflow) }
 }
 
 impl fmt::Display for DocumentVersion {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { write!(formatter, "{}", self.0) }
 }
 
 /// Immutable committed document snapshot.
 #[derive(Clone, Debug)]
-pub struct StoredDocument {
-    id: DocumentId,
-    version: DocumentVersion,
-    document: Arc<Document>,
-}
+pub struct StoredDocument { id: DocumentId, version: DocumentVersion, document: Arc<Document> }
 
 impl StoredDocument {
     /// Creates a committed document snapshot.
@@ -227,47 +175,31 @@ impl StoredDocument {
     ///
     /// Returns an error when `version` is zero.
     #[inline]
-    pub fn new( id: DocumentId, version: DocumentVersion, document: Arc<Document>, ) -> StorageResult<Self> {
-        if version.is_none() {
-            return Err(StorageError::invalid_committed_version());
-        }
+    pub fn new(id: DocumentId, version: DocumentVersion, document: Arc<Document>) -> StorageResult<Self> {
+        if version.is_none() { return Err(StorageError::invalid_committed_version()); }
 
-        Ok(Self {
-            id,
-            version,
-            document,
-        })
+        Ok(Self { id, version, document })
     }
 
     /// Returns the immutable document identifier.
     #[must_use]
-    pub const fn id(&self) -> &DocumentId {
-        &self.id
-    }
+    pub const fn id(&self) -> &DocumentId { &self.id }
 
     /// Returns the committed version.
     #[must_use]
-    pub const fn version(&self) -> DocumentVersion {
-        self.version
-    }
+    pub const fn version(&self) -> DocumentVersion { self.version }
 
     /// Returns the immutable document payload.
     #[must_use]
-    pub fn document(&self) -> &Document {
-        &self.document
-    }
+    pub fn document(&self) -> &Document { &self.document }
 
     /// Returns a shared document payload.
     #[must_use]
-    pub fn shared_document(&self) -> Arc<Document> {
-        Arc::clone(&self.document)
-    }
+    pub fn shared_document(&self) -> Arc<Document> { Arc::clone(&self.document) }
 
     /// Consumes the snapshot.
     #[must_use]
-    pub fn into_parts(self) -> (DocumentId, DocumentVersion, Arc<Document>) {
-        (self.id, self.version, self.document)
-    }
+    pub fn into_parts(self) -> (DocumentId, DocumentVersion, Arc<Document>) { (self.id, self.version, self.document) }
 }
 
 /// Version precondition for replace and delete operations.
@@ -284,24 +216,16 @@ pub enum VersionPrecondition {
 /// Exact per-field facts of one collection at one storage snapshot
 /// ([`StorageRead::field_facts`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FieldFacts {
-    documents: u64,
-    fields: std::collections::BTreeMap<String, FieldFact>,
-}
+pub struct FieldFacts { documents: u64, fields: std::collections::BTreeMap<String, FieldFact> }
 
 /// How many documents hold one top-level field, and the physical kinds of
 /// its values (`null` included).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldFact {
-    pub present: u64,
-    pub kinds: Vec<crate::model::PhysicalKind>,
-}
+pub struct FieldFact { pub present: u64, pub kinds: Vec<crate::model::PhysicalKind> }
 
 impl FieldFacts {
     #[must_use]
-    pub const fn new(documents: u64, fields: std::collections::BTreeMap<String, FieldFact>) -> Self {
-        Self { documents, fields }
-    }
+    pub const fn new(documents: u64, fields: std::collections::BTreeMap<String, FieldFact>) -> Self { Self { documents, fields } }
 
     /// The top-level fields every value of which (null aside) is a number.
     #[must_use]
@@ -314,13 +238,8 @@ impl FieldFacts {
     /// holds it; `None` when some document lacks it or its kinds are unknown.
     #[must_use]
     pub fn kinds_when_always_present(&self, field: &str) -> Option<&[crate::model::PhysicalKind]> {
-        if self.documents == 0 {
-            return None;
-        }
-        self.fields
-            .get(field)
-            .filter(|fact| fact.present == self.documents)
-            .map(|fact| fact.kinds.as_slice())
+        if self.documents == 0 { return None; }
+        self.fields.get(field).filter(|fact| fact.present == self.documents).map(|fact| fact.kinds.as_slice())
     }
 }
 
@@ -379,11 +298,7 @@ impl std::fmt::Debug for BlockGate<'_> {
 
 /// Visits `block` unless `gate` refuses it.
 pub fn visit_gated<'a>(gate: &mut Option<BlockGate<'_>>, block: &ProjectedBlock<'_, 'a>, visitor: &mut dyn for<'x> FnMut(&ProjectedBlock<'_, 'x>) -> StorageResult<bool>) -> StorageResult<bool> {
-    if let Some(gate) = gate {
-        if !(gate.admit)(block)? {
-            return Ok(true);
-        }
-    }
+    if let Some(gate) = gate { if !(gate.admit)(block)? { return Ok(true); } }
     visitor(block)
 }
 
@@ -454,10 +369,7 @@ impl BlockCodes<'_> {
 
 /// Byte range of a string in a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextSpan {
-    pub start: u32,
-    pub end: u32,
-}
+pub struct TextSpan { pub start: u32, pub end: u32 }
 
 impl TextSpan {
     #[must_use]
@@ -486,17 +398,12 @@ impl SharedStrings<'_> {
 /// The entries of a dictionary: entry `code` is `text[spans[code]]`, each span checked against the text when
 /// the dictionary was read.
 #[derive(Clone, Copy, Debug)]
-pub struct DictionaryTexts<'b> {
-    pub text: &'b str,
-    pub spans: &'b [TextSpan],
-}
+pub struct DictionaryTexts<'b> { pub text: &'b str, pub spans: &'b [TextSpan] }
 
 impl<'b> DictionaryTexts<'b> {
     /// The text of `code` (`None`: no such entry).
     #[must_use]
-    pub fn get(&self, code: u32) -> Option<&'b str> {
-        self.spans.get(code as usize).and_then(|span| self.text.get(span.range()))
-    }
+    pub fn get(&self, code: u32) -> Option<&'b str> { self.spans.get(code as usize).and_then(|span| self.text.get(span.range())) }
 }
 
 /// What one row group of a stored collection holds for one top-level field
@@ -563,10 +470,7 @@ fn widen_text(bounds: &mut Option<(Arc<str>, Arc<str>)>, value: &str, bound: imp
 impl FieldBounds {
     /// Widens the bounds to hold `value`.
     pub fn add(&mut self, value: &Value) {
-        match value {
-            Value::String(text) => widen_text(&mut self.string, text, || text.clone()),
-            value => self.add_cell(LoadCell::from(Some(value))),
-        }
+        match value { Value::String(text) => widen_text(&mut self.string, text, || text.clone()), value => self.add_cell(LoadCell::from(Some(value))) }
     }
 
     /// [`Self::add`] for a borrowed cell: a string bound is copied only when it moves.
@@ -585,18 +489,14 @@ impl FieldBounds {
     /// Widens the bounds to hold `other`'s.
     pub fn merge(&mut self, other: &Self) {
         fn join<T: PartialOrd + Copy>(bounds: &mut Option<(T, T)>, other: Option<(T, T)>) {
-            for value in other.into_iter().flat_map(|(low, high)| [low, high]) {
-                widen(bounds, value);
-            }
+            for value in other.into_iter().flat_map(|(low, high)| [low, high]) { widen(bounds, value); }
         }
         join(&mut self.signed, other.signed);
         join(&mut self.unsigned, other.unsigned);
         join(&mut self.float, other.float);
         join(&mut self.date, other.date);
         join(&mut self.timestamp, other.timestamp);
-        for bound in other.string.iter().flat_map(|(low, high)| [low, high]) {
-            widen_text(&mut self.string, bound, || bound.clone());
-        }
+        for bound in other.string.iter().flat_map(|(low, high)| [low, high]) { widen_text(&mut self.string, bound, || bound.clone()); }
     }
 }
 
@@ -630,107 +530,72 @@ impl ScanOptions {
 
     /// Limits the number of returned documents.
     #[must_use]
-    pub const fn with_limit(mut self, limit: usize) -> Self {
-        self.limit = Some(limit);
-        self
-    }
+    pub const fn with_limit(mut self, limit: usize) -> Self { self.limit = Some(limit); self }
 
     /// Sets scan direction.
     #[must_use]
-    pub const fn with_direction(mut self, direction: ScanDirection) -> Self {
-        self.direction = direction;
-        self
-    }
+    pub const fn with_direction(mut self, direction: ScanDirection) -> Self { self.direction = direction; self }
 
     /// Returns the optional result limit.
     #[must_use]
-    pub const fn limit(self) -> Option<usize> {
-        self.limit
-    }
+    pub const fn limit(self) -> Option<usize> { self.limit }
 
     /// Returns scan direction.
     #[must_use]
     #[inline]
-    pub const fn direction(self) -> ScanDirection {
-        self.direction
-    }
+    pub const fn direction(self) -> ScanDirection { self.direction }
 
     /// Marks an immutable projected source representation as reusable across
     /// executions. Storage backends may use this as an admission hint for
     /// governed caches, but must preserve identical semantics when ignored.
     #[must_use]
-    pub const fn with_reusable_projection(mut self) -> Self {
-        self.reusable_projection = true;
-        self
-    }
+    pub const fn with_reusable_projection(mut self) -> Self { self.reusable_projection = true; self }
 
     /// Tells a block scan the caller never reads identifiers or versions:
     /// [`ProjectedBlock::ids`] may then be empty.
     #[must_use]
-    pub const fn without_locators(mut self) -> Self {
-        self.without_locators = true;
-        self
-    }
+    pub const fn without_locators(mut self) -> Self { self.without_locators = true; self }
 
     /// Returns whether the caller declined identifiers and versions.
     #[must_use]
     #[inline]
-    pub const fn locators(self) -> bool {
-        !self.without_locators
-    }
+    pub const fn locators(self) -> bool { !self.without_locators }
 
     /// Asks a projected block scan for the dictionary codes of number cells
     /// of the fields at the set bits (bit `i`: `fields[i]`); string cells
     /// carry theirs anyway.
     #[must_use]
     #[inline]
-    pub const fn with_number_codes(mut self, fields: u64) -> Self {
-        self.number_codes = fields;
-        self
-    }
+    pub const fn with_number_codes(mut self, fields: u64) -> Self { self.number_codes = fields; self }
 
     /// Fields whose number cells should carry dictionary codes.
     #[must_use]
     #[inline]
-    pub const fn number_codes(self) -> u64 {
-        self.number_codes
-    }
+    pub const fn number_codes(self) -> u64 { self.number_codes }
 
     /// A projected block scan whose visitor reads a column of strings through their spans alone, when they have
     /// some ([`ProjectedBlock::shared`]): the storage may hand that column empty.
     #[must_use]
     #[inline]
-    pub const fn with_shared_strings(mut self) -> Self {
-        self.shared_strings = true;
-        self
-    }
+    pub const fn with_shared_strings(mut self) -> Self { self.shared_strings = true; self }
 
     #[must_use]
     #[inline]
-    pub const fn shared_strings(self) -> bool {
-        self.shared_strings
-    }
+    pub const fn shared_strings(self) -> bool { self.shared_strings }
 
     /// Limits a projected block scan to part `part` of its collection, out of
     /// [`StorageRead::scan_parts`]: the scan's workers each read the parts they claim.
     #[must_use]
-    pub const fn with_part(mut self, part: u32) -> Self {
-        self.part = Some(part);
-        self
-    }
+    pub const fn with_part(mut self, part: u32) -> Self { self.part = Some(part); self }
 
     /// The one part a projected block scan reads (`None`: all of them).
     #[must_use]
     #[inline]
-    pub const fn part(self) -> Option<u32> {
-        self.part
-    }
+    pub const fn part(self) -> Option<u32> { self.part }
 }
 
 impl Default for ScanOptions {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 /// Deterministic collection scan direction.
@@ -746,84 +611,55 @@ pub enum ScanDirection {
 
 /// Result of an insert operation.
 #[derive(Clone, Debug)]
-pub struct InsertResult {
-    stored: StoredDocument,
-}
+pub struct InsertResult { stored: StoredDocument }
 
 impl InsertResult {
     /// Creates an insert result.
     #[must_use]
     #[inline]
-    pub const fn new(stored: StoredDocument) -> Self {
-        Self { stored }
-    }
+    pub const fn new(stored: StoredDocument) -> Self { Self { stored } }
 
     /// Consumes the result.
     #[must_use]
-    pub fn into_stored(self) -> StoredDocument {
-        self.stored
-    }
+    pub fn into_stored(self) -> StoredDocument { self.stored }
 }
 
 /// Result of a replace operation.
 #[derive(Clone, Debug)]
-pub struct ReplaceResult {
-    stored: StoredDocument,
-}
+pub struct ReplaceResult { stored: StoredDocument }
 
 impl ReplaceResult {
     /// Creates a replace result.
     #[must_use]
     #[inline]
-    pub const fn new(stored: StoredDocument) -> Self {
-        Self { stored }
-    }
+    pub const fn new(stored: StoredDocument) -> Self { Self { stored } }
 
     /// Consumes the result.
     #[must_use]
-    pub fn into_stored(self) -> StoredDocument {
-        self.stored
-    }
+    pub fn into_stored(self) -> StoredDocument { self.stored }
 }
 
 /// Result of a delete operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeleteResult {
-    id: DocumentId,
-    deleted_version: DocumentVersion,
-}
+pub struct DeleteResult { id: DocumentId, deleted_version: DocumentVersion }
 
 impl DeleteResult {
     /// Creates a delete result.
     #[must_use]
     #[inline]
-    pub const fn new(id: DocumentId, deleted_version: DocumentVersion) -> Self {
-        Self {
-            id,
-            deleted_version,
-        }
-    }
+    pub const fn new(id: DocumentId, deleted_version: DocumentVersion) -> Self { Self { id, deleted_version } }
 }
 
 /// Degree to which a storage read capability is available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StorageSupport {
-    Supported,
-    Native,
-}
+pub enum StorageSupport { Supported, Native }
 
 /// Optional physical read paths understood by the query/storage boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StorageReadCapability {
-    ProjectedValuesGatedUnordered,
-}
+pub enum StorageReadCapability { ProjectedValuesGatedUnordered }
 
 /// The read a relaying read sends the reads of a collection to ([`StorageRead::route`]).
-pub enum Routed<'r> {
-    Borrowed(&'r dyn StorageRead),
-    Owned(Box<dyn StorageRead + 'r>),
-    Shared(Arc<dyn StorageRead + Send + Sync>),
-}
+pub enum Routed<'r> { Borrowed(&'r dyn StorageRead), Owned(Box<dyn StorageRead + 'r>), Shared(Arc<dyn StorageRead + Send + Sync>) }
 
 impl fmt::Debug for Routed<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_str("Routed") }
@@ -831,9 +667,7 @@ impl fmt::Debug for Routed<'_> {
 
 impl<'r> std::ops::Deref for Routed<'r> {
     type Target = dyn StorageRead + 'r;
-    fn deref(&self) -> &Self::Target {
-        match self { Self::Borrowed(read) => *read, Self::Owned(read) => read.as_ref(), Self::Shared(read) => read.as_ref() }
-    }
+    fn deref(&self) -> &Self::Target { match self { Self::Borrowed(read) => *read, Self::Owned(read) => read.as_ref(), Self::Shared(read) => read.as_ref() } }
 }
 
 /// `$read`'s call `$call` relayed to the read [`StorageRead::route`] gives for `$collection`, if any.
@@ -853,15 +687,11 @@ pub trait StorageRead {
     ///
     /// Default methods make every declared path `Supported`; backends override
     /// this only when they provide a native implementation.
-    fn support(&self, _capability: StorageReadCapability) -> StorageSupport {
-        StorageSupport::Supported
-    }
+    fn support(&self, _capability: StorageReadCapability) -> StorageSupport { StorageSupport::Supported }
 
     /// The read holding `collection` when this one relays it to another (`None`: it reads it itself): every
     /// method on a collection goes there by default, but those this read overrides.
-    fn route(&self, _collection: &CollectionId) -> StorageResult<Option<Routed<'_>>> {
-        Ok(None)
-    }
+    fn route(&self, _collection: &CollectionId) -> StorageResult<Option<Routed<'_>>> { Ok(None) }
 
     /// Every top-level field present in at least one document of the
     /// collection visible to this view, in name order; `None` when the view
@@ -875,18 +705,12 @@ pub trait StorageRead {
     /// Exact facts about the top-level fields of the collection visible to
     /// this view: how many documents hold each field and which physical
     /// kinds its values take; `None` when the view cannot tell exactly.
-    fn field_facts(&self, collection: &CollectionId) -> StorageResult<Option<FieldFacts>> {
-        routed!(self, collection, field_facts(collection));
-        Ok(None)
-    }
+    fn field_facts(&self, collection: &CollectionId) -> StorageResult<Option<FieldFacts>> { routed!(self, collection, field_facts(collection)); Ok(None) }
 
     /// A generation no later than the last commit that changed `collection`
     /// and that changes whenever it does (`None`: the view cannot tell): what
     /// was computed from the collection holds while it stays the same.
-    fn changed(&self, collection: &CollectionId) -> StorageResult<Option<u64>> {
-        routed!(self, collection, changed(collection));
-        Ok(None)
-    }
+    fn changed(&self, collection: &CollectionId) -> StorageResult<Option<u64>> { routed!(self, collection, changed(collection)); Ok(None) }
 
     /// Value bounds of the top-level fields of the collection visible to this
     /// view (see [`FieldBounds`]); `None` when the view cannot tell. A field
@@ -899,25 +723,15 @@ pub trait StorageRead {
     /// Visits the identifier and version of every visible document, without
     /// reading documents when the backend indexes them; stops when `visitor`
     /// returns `false`. The order is unspecified.
-    fn visit_row_ids(
-        &self,
-        collection: &CollectionId,
-        visitor: &mut dyn FnMut(DocumentId, DocumentVersion) -> StorageResult<bool>,
-    ) -> StorageResult<()> {
+    fn visit_row_ids(&self, collection: &CollectionId, visitor: &mut dyn FnMut(DocumentId, DocumentVersion) -> StorageResult<bool>) -> StorageResult<()> {
         routed!(self, collection, visit_row_ids(collection, visitor));
-        self.scan_projected_row_refs_unordered_each(collection, ScanOptions::default(), &[], &mut |id, version, _| {
-            visitor(id, version)
-        })
+        self.scan_projected_row_refs_unordered_each(collection, ScanOptions::default(), &[], &mut |id, version, _| { visitor(id, version) })
     }
 
     /// Returns a document by collection and identifier.
     ///
     /// Missing collections and missing documents both return `Ok(None)`.
-    fn get(
-        &self,
-        collection: &CollectionId,
-        id: &DocumentId,
-    ) -> StorageResult<Option<StoredDocument>>;
+    fn get(&self, collection: &CollectionId, id: &DocumentId) -> StorageResult<Option<StoredDocument>>;
 
     /// Rows by identifier, visited in the order given with their position
     /// (`None` for an identifier without a row); the visitor stops the
@@ -925,11 +739,7 @@ pub trait StorageRead {
     /// read them like a sparse scan.
     fn get_each(&self, collection: &CollectionId, ids: &[DocumentId], visitor: &mut dyn FnMut(usize, Option<StoredDocument>) -> StorageResult<bool>) -> StorageResult<()> {
         routed!(self, collection, get_each(collection, ids, visitor));
-        for (index, id) in ids.iter().enumerate() {
-            if !visitor(index, self.get(collection, id)?)? {
-                break;
-            }
-        }
+        for (index, id) in ids.iter().enumerate() { if !visitor(index, self.get(collection, id)?)? { break; } }
         Ok(())
     }
 
@@ -947,18 +757,9 @@ pub trait StorageRead {
     ///
     /// The visitor returns `true` to continue and `false` to stop early.
     /// Backends should override this method with a native cursor.
-    fn scan_each(
-        &self,
-        collection: &CollectionId,
-        options: ScanOptions,
-        visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>,
-    ) -> StorageResult<()> {
+    fn scan_each(&self, collection: &CollectionId, options: ScanOptions, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
         routed!(self, collection, scan_each(collection, options, visitor));
-        for document in self.scan(collection, options)? {
-            if !visitor(document)? {
-                break;
-            }
-        }
+        for document in self.scan(collection, options)? { if !visitor(document)? { break; } }
         Ok(())
     }
 
@@ -978,27 +779,18 @@ pub trait StorageRead {
         collection: &CollectionId,
         options: ScanOptions,
         fields: &[FieldPath],
-        visitor: &mut dyn for<'a> FnMut(
-            DocumentId,
-            DocumentVersion,
-            &[Option<ProjectedValueRef<'a>>],
-        ) -> StorageResult<bool>,
+        visitor: &mut dyn for<'a> FnMut(DocumentId, DocumentVersion, &[Option<ProjectedValueRef<'a>>]) -> StorageResult<bool>,
     ) -> StorageResult<()> {
         routed!(self, collection, scan_projected_row_refs_unordered_each(collection, options, fields, visitor));
         self.scan_each(collection, options, &mut |stored| {
-            let values = fields
-                .iter()
-                .map(|path| value_at_field_path(stored.document(), path).map(ProjectedValueRef::borrowed))
-                .collect::<Vec<_>>();
+            let values = fields.iter().map(|path| value_at_field_path(stored.document(), path).map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
             visitor(*stored.id(), stored.version(), &values)
         })
     }
 
     /// Whether [`Self::scan_projected_blocks_each`] is native
     /// (several rows per block). Consumers fall back to row cursors otherwise.
-    fn supports_projected_blocks(&self) -> bool {
-        false
-    }
+    fn supports_projected_blocks(&self) -> bool { false }
 
     /// Whether [`Self::scan_projected_blocks_each`] gives the rows of
     /// `collection` in identifier order, as an ordered scan does: a `limit`
@@ -1009,15 +801,11 @@ pub trait StorageRead {
 
     /// This same snapshot, for the workers of a scan on other threads; `None` when the backend reads on its
     /// caller's thread only. Its [`Self::scan_projected_blocks_each`] honours [`ScanOptions::with_part`].
-    fn shared(&self) -> Option<Box<dyn StorageRead + Send + Sync + '_>> {
-        None
-    }
+    fn shared(&self) -> Option<Box<dyn StorageRead + Send + Sync + '_>> { None }
 
     /// Parts a projected block scan of `collection` divides into ([`ScanOptions::with_part`]), each read whole
     /// by one worker: together they read every row once.
-    fn scan_parts(&self, collection: &CollectionId) -> usize {
-        self.route(collection).ok().flatten().map_or(1, |read| read.scan_parts(collection))
-    }
+    fn scan_parts(&self, collection: &CollectionId) -> usize { self.route(collection).ok().flatten().map_or(1, |read| read.scan_parts(collection)) }
 
     /// Draws `count` distinct visible documents uniformly at random (from
     /// `seed`), in no particular order, reading only those: the number of
@@ -1068,11 +856,7 @@ pub trait StorageRead {
         fields: &[FieldPath],
         gate_field_count: usize,
         gate: &mut dyn FnMut(&[Option<Value>]) -> StorageResult<bool>,
-        visitor: &mut dyn FnMut(
-            DocumentId,
-            DocumentVersion,
-            &[Option<Value>],
-        ) -> StorageResult<bool>,
+        visitor: &mut dyn FnMut(DocumentId, DocumentVersion, &[Option<Value>]) -> StorageResult<bool>,
     ) -> StorageResult<()> {
         routed!(self, collection, scan_projected_row_values_gated_unordered_each(collection, options, fields, gate_field_count, gate, visitor));
         let projected = std::cell::RefCell::new(Vec::with_capacity(fields.len()));
@@ -1096,16 +880,8 @@ pub trait StorageRead {
         let mut projected = Vec::with_capacity(fields.len());
         self.scan_each(collection, options, &mut |stored| {
             projected.clear();
-            projected.extend(
-                fields
-                    .iter()
-                    .map(|path| value_at_field_path(stored.document(), path).cloned()),
-            );
-            if gate(&projected)? {
-                visitor(stored)
-            } else {
-                Ok(true)
-            }
+            projected.extend(fields.iter().map(|path| value_at_field_path(stored.document(), path).cloned()));
+            if gate(&projected)? { visitor(stored) } else { Ok(true) }
         })
     }
 
@@ -1116,8 +892,7 @@ pub trait StorageRead {
     fn count(&self, collection: &CollectionId) -> StorageResult<u64> {
         routed!(self, collection, count(collection));
         let documents = self.scan(collection, ScanOptions::default())?;
-        u64::try_from(documents.len())
-            .map_err(|_| StorageError::backend("collection count overflow"))
+        u64::try_from(documents.len()).map_err(|_| StorageError::backend("collection count overflow"))
     }
 
     /// Returns whether a collection currently exists.
@@ -1130,34 +905,20 @@ pub trait StorageRead {
 fn project_document(document: &Document, fields: &[FieldPath]) -> Document {
     let mut projected = Document::new();
 
-    for path in fields {
-        if let Some(value) = path.resolve_value(document) {
-            insert_projected_path(&mut projected, &path.segments, value.clone());
-        }
-    }
+    for path in fields { if let Some(value) = path.resolve_value(document) { insert_projected_path(&mut projected, &path.segments, value.clone()); } }
 
     projected
 }
 
 #[inline]
-fn value_at_field_path<'a>(document: &'a Document, path: &FieldPath) -> Option<&'a Value> {
-    path.resolve_value(document)
-}
+fn value_at_field_path<'a>(document: &'a Document, path: &FieldPath) -> Option<&'a Value> { path.resolve_value(document) }
 
 fn insert_projected_path(document: &mut Document, segments: &[FieldPathSegment], value: Value) {
-    let Some((first, rest)) = segments.split_first() else {
-        return;
-    };
+    let Some((first, rest)) = segments.split_first() else { return; };
 
-    if rest.is_empty() {
-        document.insert(first.as_str(), value);
-        return;
-    }
+    if rest.is_empty() { document.insert(first.as_str(), value); return; }
 
-    let mut object = match document.remove(first.as_str()) {
-        Some(Value::Object(object)) => (*object).clone(),
-        _ => Document::new(),
-    };
+    let mut object = match document.remove(first.as_str()) { Some(Value::Object(object)) => (*object).clone(), _ => Document::new() };
     insert_projected_path(&mut object, rest, value);
     document.insert(first.as_str(), Value::Object(Arc::new(object)));
 }
@@ -1167,39 +928,20 @@ fn insert_projected_path(document: &mut Document, segments: &[FieldPathSegment],
 #[non_exhaustive]
 pub enum StorageMutation {
     /// Inserts a new document.
-    Insert {
-        id: DocumentId,
-        document: Arc<Document>,
-    },
+    Insert { id: DocumentId, document: Arc<Document> },
 
     /// Replaces an existing document.
-    Replace {
-        id: DocumentId,
-        document: Arc<Document>,
-        precondition: VersionPrecondition,
-    },
+    Replace { id: DocumentId, document: Arc<Document>, precondition: VersionPrecondition },
 }
 
 impl StorageMutation {
     #[must_use]
     #[inline]
-    pub const fn insert(id: DocumentId, document: Arc<Document>) -> Self {
-        Self::Insert { id, document }
-    }
+    pub const fn insert(id: DocumentId, document: Arc<Document>) -> Self { Self::Insert { id, document } }
 
     #[must_use]
     #[inline]
-    pub const fn replace(
-        id: DocumentId,
-        document: Arc<Document>,
-        precondition: VersionPrecondition,
-    ) -> Self {
-        Self::Replace {
-            id,
-            document,
-            precondition,
-        }
-    }
+    pub const fn replace(id: DocumentId, document: Arc<Document>, precondition: VersionPrecondition) -> Self { Self::Replace { id, document, precondition } }
 }
 
 /// Mutable transaction interface.
@@ -1211,12 +953,7 @@ pub trait StorageTransaction: StorageRead {
     /// Inserts a new document.
     ///
     /// Collections are created automatically when necessary.
-    fn insert(
-        &mut self,
-        collection: &CollectionId,
-        id: DocumentId,
-        document: Arc<Document>,
-    ) -> StorageResult<InsertResult>;
+    fn insert(&mut self, collection: &CollectionId, id: DocumentId, document: Arc<Document>) -> StorageResult<InsertResult>;
 
     /// Replaces an existing document.
     fn replace(
@@ -1228,36 +965,19 @@ pub trait StorageTransaction: StorageRead {
     ) -> StorageResult<ReplaceResult>;
 
     /// Deletes an existing document.
-    fn delete(
-        &mut self,
-        collection: &CollectionId,
-        id: &DocumentId,
-        precondition: VersionPrecondition,
-    ) -> StorageResult<DeleteResult>;
+    fn delete(&mut self, collection: &CollectionId, id: &DocumentId, precondition: VersionPrecondition) -> StorageResult<DeleteResult>;
 
     /// Applies an ordered mutation batch.
     ///
     /// Backends may override this method to avoid repeated dynamic dispatch,
     /// collection lookup, validation setup, and allocation.
-    fn apply_batch(
-        &mut self,
-        collection: &CollectionId,
-        mutations: Vec<StorageMutation>,
-    ) -> StorageResult<Vec<StoredDocument>> {
+    fn apply_batch(&mut self, collection: &CollectionId, mutations: Vec<StorageMutation>) -> StorageResult<Vec<StoredDocument>> {
         let mut stored = Vec::with_capacity(mutations.len());
 
         for mutation in mutations {
             let document = match mutation {
-                StorageMutation::Insert { id, document } => {
-                    self.insert(collection, id, document)?.into_stored()
-                }
-                StorageMutation::Replace {
-                    id,
-                    document,
-                    precondition,
-                } => self
-                    .replace(collection, &id, document, precondition)?
-                    .into_stored(),
+                StorageMutation::Insert { id, document } => { self.insert(collection, id, document)?.into_stored() }
+                StorageMutation::Replace { id, document, precondition } => self.replace(collection, &id, document, precondition)?.into_stored(),
             };
             stored.push(document);
         }
@@ -1297,10 +1017,7 @@ pub trait StorageEngine: Send + Sync {
         let mut usage = KeyUsage::new();
         for collection in read.collections()? {
             read.scan_each(&collection, ScanOptions::default(), &mut |stored| {
-                let name = match stored.document().get(key) {
-                    Some(crate::model::Value::String(text)) => text.to_string(),
-                    _ => String::new(),
-                };
+                let name = match stored.document().get(key) { Some(crate::model::Value::String(text)) => text.to_string(), _ => String::new() };
                 let bytes = serde_json::to_vec(&crate::helpers::document_to_json(stored.document())).map_or(0, |json| json.len() as u64);
                 *usage.entry(name).or_default() += bytes;
                 Ok(true)
@@ -1308,6 +1025,10 @@ pub trait StorageEngine: Send + Sync {
         }
         Ok(usage)
     }
+
+    /// Bytes the history kept adds to [`Self::usage_by`], shared the same way: every version it holds, but those
+    /// in a file the live documents still share. `None`: this storage keeps no history.
+    fn history_usage_by(&self, _key: &str) -> StorageResult<Option<KeyUsage>> { Ok(None) }
 
     /// Opens a consistent read snapshot.
     fn read(&self) -> StorageResult<Box<dyn StorageRead + '_>>;
@@ -1324,9 +1045,7 @@ pub trait StorageEngine: Send + Sync {
     /// A read snapshot with the history kept since [`history::HistorySource::floor`],
     /// for backups: a diff holds the events after its parent's generation.
     /// The default keeps no history.
-    fn history(&self) -> StorageResult<(Box<dyn StorageRead + '_>, Box<dyn history::HistorySource + '_>)> {
-        Err(StorageError::history_unavailable())
-    }
+    fn history(&self) -> StorageResult<(Box<dyn StorageRead + '_>, Box<dyn history::HistorySource + '_>)> { Err(StorageError::history_unavailable()) }
 
     /// No backup will ask again for the events up to `generation`: a store
     /// keeping a backup journal drops them. The default keeps everything.
@@ -1334,9 +1053,7 @@ pub trait StorageEngine: Send + Sync {
 
     /// Writes recorded history into this store, which must have none and no
     /// commit yet. The default cannot.
-    fn history_writer(&self) -> StorageResult<Box<dyn history::HistoryWriter + '_>> {
-        Err(StorageError::backend("history: this store cannot restore history"))
-    }
+    fn history_writer(&self) -> StorageResult<Box<dyn history::HistoryWriter + '_>> { Err(StorageError::backend("history: this store cannot restore history")) }
 
     /// Begins a multi-collection transaction.
     fn begin(&self) -> StorageResult<Box<dyn StorageTransaction + '_>>;
@@ -1346,7 +1063,7 @@ pub trait StorageEngine: Send + Sync {
     /// Backends should override this method when they can validate and commit a
     /// batch without cloning a full transactional snapshot. The default keeps
     /// existing backends compatible.
-    fn apply_batch_atomic( &self, collection: &CollectionId, mutations: Vec<StorageMutation>, ) -> StorageResult<(Vec<StoredDocument>, CommitResult)> {
+    fn apply_batch_atomic(&self, collection: &CollectionId, mutations: Vec<StorageMutation>) -> StorageResult<(Vec<StoredDocument>, CommitResult)> {
         let mut transaction = self.begin()?;
         let stored = transaction.apply_batch(collection, mutations)?;
         let commit = transaction.commit()?;
@@ -1357,26 +1074,20 @@ pub trait StorageEngine: Send + Sync {
     ///
     /// Import paths should prefer this method when only commit counters are
     /// required. The default preserves backend compatibility.
-    fn apply_batch_atomic_summary( &self, collection: &CollectionId, mutations: Vec<StorageMutation>, ) -> StorageResult<CommitResult> {
-        self.apply_batch_atomic(collection, mutations)
-            .map(|(_, commit)| commit)
+    fn apply_batch_atomic_summary(&self, collection: &CollectionId, mutations: Vec<StorageMutation>) -> StorageResult<CommitResult> {
+        self.apply_batch_atomic(collection, mutations).map(|(_, commit)| commit)
     }
 
     /// A load into `collection` written straight to the backend's column
     /// storage as it comes ([`load`]); `None` when the backend has none.
-    fn column_load(&self, _collection: &CollectionId) -> StorageResult<Option<Box<dyn StorageLoad>>> {
-        Ok(None)
-    }
+    fn column_load(&self, _collection: &CollectionId) -> StorageResult<Option<Box<dyn StorageLoad>>> { Ok(None) }
 }
 
 /// New documents given column by column, as `collection.load` receives
 /// them: each column holds `rows` cells (`None`: the row lacks the field).
 /// The rows get fresh identifiers.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ColumnBatch {
-    pub rows: usize,
-    pub columns: Vec<(crate::model::FieldName, LoadCells)>,
-}
+pub struct ColumnBatch { pub rows: usize, pub columns: Vec<(crate::model::FieldName, LoadCells)> }
 
 /// The cells of one loaded column: values, or the cells of one type side by
 /// side (`None`: null), as `collection.load` decodes a column of one type.
@@ -1449,10 +1160,7 @@ impl LoadCells {
     /// The cells as values (`None`: missing).
     #[must_use]
     pub fn into_values(self) -> Vec<Option<Value>> {
-        match self {
-            Self::Values(cells) => cells,
-            typed => (0..typed.len()).map(|row| typed.cell(row).to_value()).collect(),
-        }
+        match self { Self::Values(cells) => cells, typed => (0..typed.len()).map(|row| typed.cell(row).to_value()).collect() }
     }
 
     /// The bytes the cells hold, as a load reserves them: 32 a cell and the bytes of its text.
@@ -1469,18 +1177,7 @@ impl LoadCells {
 /// One cell of a loaded column or of a document field, borrowed: a scalar as
 /// itself, an array or an object as its value.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LoadCell<'a> {
-    Missing,
-    Null,
-    Bool(bool),
-    Signed(i64),
-    Unsigned(u64),
-    Float(f64),
-    Str(&'a str),
-    Nested(&'a Value),
-    Date(i64),
-    Timestamp(i64),
-}
+pub enum LoadCell<'a> { Missing, Null, Bool(bool), Signed(i64), Unsigned(u64), Float(f64), Str(&'a str), Nested(&'a Value), Date(i64), Timestamp(i64) }
 
 impl<'a> From<Option<&'a Value>> for LoadCell<'a> {
     fn from(value: Option<&'a Value>) -> Self {
@@ -1534,9 +1231,7 @@ impl ColumnBatch {
         let mut columns: Vec<_> = self.columns.into_iter().map(|(name, cells)| (name, cells.into_values().into_iter())).collect();
         (0..self.rows).map(move |_| {
             let mut document = Document::new();
-            for (name, cells) in &mut columns {
-                if let Some(value) = cells.next().flatten() { document.insert(name.clone(), value); }
-            }
+            for (name, cells) in &mut columns { if let Some(value) = cells.next().flatten() { document.insert(name.clone(), value); } }
             document
         })
     }
@@ -1571,93 +1266,57 @@ pub fn load(storage: Arc<dyn StorageEngine>, collection: &CollectionId) -> Stora
 
 /// Summary returned after a successful transaction commit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CommitResult {
-    inserted: u64,
-    replaced: u64,
-    deleted: u64,
-}
+pub struct CommitResult { inserted: u64, replaced: u64, deleted: u64 }
 
 impl CommitResult {
     /// Creates a commit summary.
     #[must_use]
     #[inline]
-    pub const fn new(inserted: u64, replaced: u64, deleted: u64) -> Self {
-        Self {
-            inserted,
-            replaced,
-            deleted,
-        }
-    }
+    pub const fn new(inserted: u64, replaced: u64, deleted: u64) -> Self { Self { inserted, replaced, deleted } }
 
     /// Returns the number of inserted documents.
     #[must_use]
-    pub const fn inserted(self) -> u64 {
-        self.inserted
-    }
+    pub const fn inserted(self) -> u64 { self.inserted }
 
     /// Returns the number of replaced documents.
     #[must_use]
-    pub const fn replaced(self) -> u64 {
-        self.replaced
-    }
+    pub const fn replaced(self) -> u64 { self.replaced }
 
     /// Returns the number of deleted documents.
     #[must_use]
-    pub const fn deleted(self) -> u64 {
-        self.deleted
-    }
+    pub const fn deleted(self) -> u64 { self.deleted }
 }
 
 /// Storage-layer error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StorageError {
-    kind: StorageErrorKind,
-}
+pub struct StorageError { kind: StorageErrorKind }
 
 impl StorageError {
     /// Creates an error from its detailed kind.
     #[must_use]
     #[inline]
-    pub const fn new(kind: StorageErrorKind) -> Self {
-        Self { kind }
-    }
+    pub const fn new(kind: StorageErrorKind) -> Self { Self { kind } }
 
     /// Returns the detailed error kind.
     #[must_use]
     #[inline]
-    pub const fn kind(&self) -> &StorageErrorKind {
-        &self.kind
-    }
+    pub const fn kind(&self) -> &StorageErrorKind { &self.kind }
 
     /// Creates a backend-specific error without leaking implementation types.
     #[must_use]
-    pub fn backend(message: impl Into<Arc<str>>) -> Self {
-        Self::new(StorageErrorKind::Backend {
-            message: message.into(),
-        })
-    }
+    pub fn backend(message: impl Into<Arc<str>>) -> Self { Self::new(StorageErrorKind::Backend { message: message.into() }) }
 
     fn invalid_collection_id(value: impl Into<Arc<str>>, reason: impl Into<Arc<str>>) -> Self {
-        Self::new(StorageErrorKind::InvalidCollectionId {
-            value: value.into(),
-            reason: reason.into(),
-        })
+        Self::new(StorageErrorKind::InvalidCollectionId { value: value.into(), reason: reason.into() })
     }
 
     fn invalid_document_id(value: impl Into<Arc<str>>, reason: impl Into<Arc<str>>) -> Self {
-        Self::new(StorageErrorKind::InvalidDocumentId {
-            value: value.into(),
-            reason: reason.into(),
-        })
+        Self::new(StorageErrorKind::InvalidDocumentId { value: value.into(), reason: reason.into() })
     }
 
-    const fn invalid_committed_version() -> Self {
-        Self::new(StorageErrorKind::InvalidCommittedVersion)
-    }
+    const fn invalid_committed_version() -> Self { Self::new(StorageErrorKind::InvalidCommittedVersion) }
 
-    const fn version_overflow() -> Self {
-        Self::new(StorageErrorKind::VersionOverflow)
-    }
+    const fn version_overflow() -> Self { Self::new(StorageErrorKind::VersionOverflow) }
 
     /// Creates a duplicate-document error.
     #[must_use]
@@ -1667,24 +1326,12 @@ impl StorageError {
 
     /// Creates a missing-document error.
     #[must_use]
-    pub const fn document_not_found(collection: CollectionId, id: DocumentId) -> Self {
-        Self::new(StorageErrorKind::DocumentNotFound { collection, id })
-    }
+    pub const fn document_not_found(collection: CollectionId, id: DocumentId) -> Self { Self::new(StorageErrorKind::DocumentNotFound { collection, id }) }
 
     /// Creates an optimistic version conflict.
     #[must_use]
-    pub const fn version_conflict(
-        collection: CollectionId,
-        id: DocumentId,
-        expected: DocumentVersion,
-        actual: DocumentVersion,
-    ) -> Self {
-        Self::new(StorageErrorKind::VersionConflict {
-            collection,
-            id,
-            expected,
-            actual,
-        })
+    pub const fn version_conflict(collection: CollectionId, id: DocumentId, expected: DocumentVersion, actual: DocumentVersion) -> Self {
+        Self::new(StorageErrorKind::VersionConflict { collection, id, expected, actual })
     }
 
     /// Creates the error of a temporal read on a store that keeps no history.
@@ -1695,29 +1342,19 @@ impl StorageError {
 
     /// The query reading was cancelled ([`crate::cancel`]).
     #[must_use]
-    pub const fn cancelled() -> Self {
-        Self::new(StorageErrorKind::Cancelled)
-    }
+    pub const fn cancelled() -> Self { Self::new(StorageErrorKind::Cancelled) }
 
     /// Creates a transaction-closed error.
     #[must_use]
-    pub const fn transaction_closed() -> Self {
-        Self::new(StorageErrorKind::TransactionClosed)
-    }
+    pub const fn transaction_closed() -> Self { Self::new(StorageErrorKind::TransactionClosed) }
 
     /// Creates a transaction-conflict error.
     #[must_use]
-    pub fn transaction_conflict(message: impl Into<Arc<str>>) -> Self {
-        Self::new(StorageErrorKind::TransactionConflict {
-            message: message.into(),
-        })
-    }
+    pub fn transaction_conflict(message: impl Into<Arc<str>>) -> Self { Self::new(StorageErrorKind::TransactionConflict { message: message.into() }) }
 }
 
 impl fmt::Display for StorageError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(formatter)
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { self.kind.fmt(formatter) }
 }
 
 impl StdError for StorageError {}
@@ -1756,24 +1393,24 @@ pub enum StorageErrorKind {
 mod tests {
     impl super::CollectionId { pub(crate) fn segment_count(&self) -> usize { self.as_str().split('.').count() } pub(crate) fn segments(&self) -> impl Iterator<Item = &str> { self.as_str().split('.') } }
     impl super::CommitResult { pub(crate) const fn is_empty(self) -> bool { self.total() == 0 } pub(crate) const fn total(self) -> u64 { self.inserted + self.replaced + self.deleted } }
-    impl super::VersionPrecondition { pub(crate) const fn matches(self, current: DocumentVersion) -> bool { match self { Self::Any => true, Self::Exact(expected) => expected.0 == current.0, } } }
+    impl super::VersionPrecondition { pub(crate) const fn matches(self, current: DocumentVersion) -> bool { match self { Self::Any => true, Self::Exact(expected) => expected.0 == current.0 } } }
     use super::*;
 
     #[test] fn parses_collection_identifier() { let id = CollectionId::parse("users").unwrap(); assert_eq!(id.as_str(), "users"); assert_eq!(id.segment_count(), 1); }
     #[test] fn parses_system_collection_identifier() { let id = CollectionId::parse("_og.events").unwrap(); assert_eq!(id.segments().collect::<Vec<_>>(), vec!["_og", "events"]); }
-    #[test] fn rejects_empty_collection_identifier() { let error = CollectionId::parse("").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidCollectionId { .. } )); }
-    #[test] fn rejects_empty_collection_segment() { let error = CollectionId::parse("_og..events").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidCollectionId { .. } )); }
-    #[test] fn rejects_invalid_collection_start() { let error = CollectionId::parse("2users").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidCollectionId { .. } )); }
-    #[test] fn rejects_invalid_collection_character() { let error = CollectionId::parse("user-data").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidCollectionId { .. } )); }
+    #[test] fn rejects_empty_collection_identifier() { let error = CollectionId::parse("").unwrap_err(); assert!(matches!(error.kind(), StorageErrorKind::InvalidCollectionId { .. })); }
+    #[test] fn rejects_empty_collection_segment() { let error = CollectionId::parse("_og..events").unwrap_err(); assert!(matches!(error.kind(), StorageErrorKind::InvalidCollectionId { .. })); }
+    #[test] fn rejects_invalid_collection_start() { let error = CollectionId::parse("2users").unwrap_err(); assert!(matches!(error.kind(), StorageErrorKind::InvalidCollectionId { .. })); }
+    #[test] fn rejects_invalid_collection_character() { let error = CollectionId::parse("user-data").unwrap_err(); assert!(matches!(error.kind(), StorageErrorKind::InvalidCollectionId { .. })); }
     #[test] fn parses_document_identifier() { let text = "01890f4c-0000-7000-8000-000000000001"; let id = DocumentId::parse(text).unwrap(); assert_eq!(id.to_string(), text); }
-    #[test] fn rejects_empty_document_identifier() { let error = DocumentId::parse("").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidDocumentId { .. } )); }
-    #[test] fn rejects_control_character_in_document_identifier() { let error = DocumentId::parse("user\n42").unwrap_err(); assert!(matches!( error.kind(), StorageErrorKind::InvalidDocumentId { .. } )); }
-    #[test] fn increments_document_version() { assert_eq!( DocumentVersion::INITIAL.next().unwrap(), DocumentVersion::new(2) ); }
+    #[test] fn rejects_empty_document_identifier() { let error = DocumentId::parse("").unwrap_err(); assert!(matches!(error.kind(), StorageErrorKind::InvalidDocumentId { .. })); }
+    #[test] fn rejects_control_character_in_document_identifier() { let error = DocumentId::parse("user\n42").unwrap_err(); assert!(matches!(error.kind(), StorageErrorKind::InvalidDocumentId { .. })); }
+    #[test] fn increments_document_version() { assert_eq!(DocumentVersion::INITIAL.next().unwrap(), DocumentVersion::new(2)); }
     #[test] fn detects_document_version_overflow() { let error = DocumentVersion::new(u64::MAX).next().unwrap_err(); assert_eq!(error.kind(), &StorageErrorKind::VersionOverflow); }
     #[test] fn exact_version_precondition_matches_only_expected_version() { let precondition = VersionPrecondition::Exact(DocumentVersion::new(7)); assert!(precondition.matches(DocumentVersion::new(7))); assert!(!precondition.matches(DocumentVersion::new(8))); }
     #[test] fn any_version_precondition_matches_every_version() { assert!(VersionPrecondition::Any.matches(DocumentVersion::INITIAL)); assert!(VersionPrecondition::Any.matches(DocumentVersion::new(99))); }
     #[test] fn scan_options_default_to_forward_without_limit() { let options = ScanOptions::default(); assert_eq!(options.limit(), None); assert_eq!(options.direction(), ScanDirection::Forward); }
-    #[test] fn configures_scan_options() { let options = ScanOptions::new() .with_limit(25) .with_direction(ScanDirection::Reverse); assert_eq!(options.limit(), Some(25)); assert_eq!(options.direction(), ScanDirection::Reverse); }
+    #[test] fn configures_scan_options() { let options = ScanOptions::new().with_limit(25).with_direction(ScanDirection::Reverse); assert_eq!(options.limit(), Some(25)); assert_eq!(options.direction(), ScanDirection::Reverse); }
     #[test] fn commit_result_reports_totals() { let result = CommitResult::new(2, 3, 4); assert_eq!(result.inserted(), 2); assert_eq!(result.replaced(), 3); assert_eq!(result.deleted(), 4); assert_eq!(result.total(), 9); assert!(!result.is_empty()); }
     #[test] fn empty_commit_result_is_empty() { assert!(CommitResult::default().is_empty()); }
     #[test] fn storage_traits_are_object_safe() { fn accept_engine(_: &dyn StorageEngine) {} fn accept_read(_: &dyn StorageRead) {} fn accept_transaction(_: &mut dyn StorageTransaction) {} let _ = accept_engine; let _ = accept_read; let _ = accept_transaction; }

@@ -1,11 +1,5 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
-use std::{
-    collections::HashMap,
-    error::Error,
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{ collections::HashMap, error::Error, path::Path, sync::{Arc, Mutex}, time::Instant };
 
 use encoding_rs::UTF_8;
 use llama_cpp_2::{
@@ -19,21 +13,12 @@ use llama_cpp_2::{
     speculative::{MtpSpeculative, MtpSpeculativeParams},
     token::{data::LlamaTokenData, data_array::LlamaTokenDataArray, LlamaToken},
 };
-use og_llama_common_chat::{
-    self as common_chat, CommonChatPlan, CommonChatThinkingMode, CommonChatToolChoice,
-};
+use og_llama_common_chat::{ self as common_chat, CommonChatPlan, CommonChatThinkingMode, CommonChatToolChoice };
 use serde_json::{json, Value as JsonValue};
 
-use crate::{
-    debug::{self, DebugTopic},
-    helpers::elapsed_millis,
-    operation::{LlmGenerateInput, LlmMessageInput, LlmToolChoice, LlmToolDefinition},
-};
+use crate::{ debug::{self, DebugTopic}, helpers::elapsed_millis, operation::{LlmGenerateInput, LlmMessageInput, LlmToolChoice, LlmToolDefinition} };
 
-use super::{
-    config::{LlmConfig, LlmDevice, LlmGpuLayers, LlmKvCache, LlmPooling, LlmSplit, LlmThinking},
-    scheduler::{LlmScheduler, ScheduledRun},
-};
+use super::{ config::{LlmConfig, LlmDevice, LlmGpuLayers, LlmKvCache, LlmPooling, LlmSplit, LlmThinking}, scheduler::{LlmScheduler, ScheduledRun} };
 
 const MIN_PREFIX_CACHE_TOKENS: usize = 128;
 /// The tokens a prompt is decoded by (llama.cpp's micro-batch), between which a background run lets a waiting
@@ -64,72 +49,37 @@ pub struct LlmRuntime {
 
 /// Vectors of `llm.embed`, one per input, in the order of the inputs.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LlmEmbeddings {
-    pub vectors: Vec<Vec<f32>>,
-    pub prompt_tokens: usize,
-    pub elapsed_ms: u64,
-}
+pub struct LlmEmbeddings { pub vectors: Vec<Vec<f32>>, pub prompt_tokens: usize, pub elapsed_ms: u64 }
 
 impl LlmRuntime {
     pub fn load(config: &LlmConfig) -> Result<Self, LlmError> {
         let path = config.model_path.as_ref().ok_or(LlmError::Unconfigured)?;
-        if !path.is_file() {
-            return Err(LlmError::Model(format!(
-                "GGUF model does not exist or is not a file: {}",
-                path.display()
-            )));
-        }
+        if !path.is_file() { return Err(LlmError::Model(format!("GGUF model does not exist or is not a file: {}", path.display()))); }
         let backend = LlamaBackend::init().map_err(|error| LlmError::Backend(error.to_string()))?;
         let (model_params, device) = model_params_for_config(&backend, config)?;
         log_device_selection(&backend, config, &device);
-        let model = LlamaModel::load_from_file(&backend, path, &model_params)
-            .map_err(|error| LlmError::Model(error.to_string()))?;
+        let model = LlamaModel::load_from_file(&backend, path, &model_params).map_err(|error| LlmError::Model(error.to_string()))?;
         let draft = config.draft_model_path.as_ref().map(|path| LlamaModel::load_from_file(&backend, path, &model_params).map_err(|error| LlmError::Model(format!("draft model {}: {error}", path.display())))).transpose()?;
         if let (Some(draft), Some(path)) = (&draft, &config.draft_model_path) {
             eprintln!("[llm] draft model={} architecture={} tokens={}", model_name(path), draft.meta_val_str("general.architecture").unwrap_or_default(), config.draft_tokens);
         }
-        eprintln!(
-            "[llm] model.layers={} gpuLayers.requested={}",
-            model.n_layer(),
-            config.gpu_layers.label()
-        );
+        eprintln!("[llm] model.layers={} gpuLayers.requested={}", model.n_layer(), config.gpu_layers.label());
         let (template, tool_template) = match config.chat_template.as_deref() {
-            Some(template) => (
-                LlamaChatTemplate::new(template)
-                    .map_err(|error| LlmError::Template(error.to_string()))?,
-                None,
-            ),
+            Some(template) => (LlamaChatTemplate::new(template).map_err(|error| LlmError::Template(error.to_string()))?, None),
             None => (
                 model.chat_template(None).map_err(|error| {
-                    LlmError::Template(format!(
-                        "model has no usable default chat template ({error}); set OGD_LLM_CHAT_TEMPLATE"
-                    ))
+                    LlmError::Template(format!("model has no usable default chat template ({error}); set OGD_LLM_CHAT_TEMPLATE"))
                 })?,
                 model.chat_template(Some("tool_use")).ok(),
             ),
         };
-        let add_bos = model
-            .meta_val_str("tokenizer.ggml.add_bos_token")
-            .ok()
-            .and_then(|value| value.parse::<bool>().ok())
-            .map_or(AddBos::Always, |enabled| {
-                if enabled {
-                    AddBos::Always
-                } else {
-                    AddBos::Never
-                }
+        let add_bos = model.meta_val_str("tokenizer.ggml.add_bos_token").ok().and_then(|value| value.parse::<bool>().ok()).map_or(AddBos::Always, |enabled| {
+                if enabled { AddBos::Always } else { AddBos::Never }
             });
-        let prefix_cache_max_bytes = usize::try_from(config.prefix_cache_max_bytes)
-            .unwrap_or(usize::MAX);
-        eprintln!(
-            "[llm] prefixCache.max={} MiB",
-            bytes_to_mib(prefix_cache_max_bytes)
-        );
+        let prefix_cache_max_bytes = crate::helpers::u64_to_usize_saturating(config.prefix_cache_max_bytes);
+        eprintln!("[llm] prefixCache.max={} MiB", bytes_to_mib(prefix_cache_max_bytes));
         eprintln!("[llm] kvCache={} swaFull={}", config.kv_cache.as_str(), if config.swa_full { "on" } else { "off" });
-        eprintln!(
-            "[llm] thinking.requested={} autoPolicy=template-native-without-tools,off-with-tools",
-            config.thinking.as_str()
-        );
+        eprintln!("[llm] thinking.requested={} autoPolicy=template-native-without-tools,off-with-tools", config.thinking.as_str());
         Ok(Self {
             backend,
             model,
@@ -152,49 +102,31 @@ impl LlmRuntime {
         })
     }
 
-    pub const fn context_size(&self) -> u32 {
-        self.context_size.get()
-    }
+    pub const fn context_size(&self) -> u32 { self.context_size.get() }
 
     #[must_use]
-    pub fn active_requests(&self) -> usize {
-        self.scheduler.active_requests()
-    }
+    pub fn active_requests(&self) -> usize { self.scheduler.active_requests() }
 
     #[must_use]
-    pub fn queued_requests(&self) -> usize {
-        self.scheduler.queued_requests()
-    }
+    pub fn queued_requests(&self) -> usize { self.scheduler.queued_requests() }
 
     #[must_use]
-    pub fn max_parallel(&self) -> u32 {
-        self.scheduler.max_parallel()
-    }
+    pub fn max_parallel(&self) -> u32 { self.scheduler.max_parallel() }
 
     #[must_use]
-    pub fn queue_size(&self) -> u32 {
-        self.scheduler.queue_size()
-    }
+    pub fn queue_size(&self) -> u32 { self.scheduler.queue_size() }
 
-    pub fn schedule(&self, owner: String, background: bool) -> Result<ScheduledRun, LlmError> {
-        self.scheduler.schedule(owner, background)
-    }
+    pub fn schedule(&self, owner: String, background: bool) -> Result<ScheduledRun, LlmError> { self.scheduler.schedule(owner, background) }
 
     #[must_use]
-    pub fn cancel(&self, run_id: u64, owner: &str) -> bool {
-        self.scheduler.cancel(run_id, owner)
-    }
+    pub fn cancel(&self, run_id: u64, owner: &str) -> bool { self.scheduler.cancel(run_id, owner) }
 
     /// Context parameters shared by generation and embeddings: the configured context, batch, cache, devices and threads.
     fn context_params(&self, batch: u32) -> LlamaContextParams {
         let kv = match self.kv_cache { LlmKvCache::F16 => KvCacheType::F16, LlmKvCache::Q8_0 => KvCacheType::Q8_0, LlmKvCache::Q4_0 => KvCacheType::Q4_0 };
         let mut params = LlamaContextParams::default().with_n_ctx(Some(self.context_size)).with_n_batch(batch).with_swa_full(self.swa_full).with_type_k(kv).with_type_v(kv);
-        if !self.gpu_offload {
-            params = params.with_offload_kqv(false).with_op_offload(false);
-        }
-        if let Some(threads) = self.threads {
-            params = params.with_n_threads(threads).with_n_threads_batch(threads);
-        }
+        if !self.gpu_offload { params = params.with_offload_kqv(false).with_op_offload(false); }
+        if let Some(threads) = self.threads { params = params.with_n_threads(threads).with_n_threads_batch(threads); }
         params
     }
 
@@ -202,9 +134,7 @@ impl LlmRuntime {
     /// Normalised to unit length when asked (cosine distance then reads as a dot product, `near` compares them).
     pub fn embed(&self, run: &mut ScheduledRun, texts: &[String], normalize: bool) -> Result<LlmEmbeddings, LlmError> {
         let started = Instant::now();
-        if !run.wait_until_active()? || run.is_cancelled() {
-            return Err(LlmError::Request("embedding cancelled".to_owned()));
-        }
+        if !run.wait_until_active()? || run.is_cancelled() { return Err(LlmError::Request("embedding cancelled".to_owned())); }
         // A model pooled on its last token reads it on the end-of-text marker (Qwen3-Embedding), as llama.cpp's server does.
         let pooled_last = self.pooling.map_or_else(|| self.model.meta_val_str(&format!("{}.pooling_type", self.model.meta_val_str("general.architecture").unwrap_or_default())).ok().as_deref() == Some("3"), |pooling| pooling == LlmPooling::Last);
         let eos = self.model.token_eos();
@@ -214,9 +144,7 @@ impl LlmRuntime {
             Ok(tokens)
         }).collect::<Result<Vec<_>, LlmError>>()?;
         let total: usize = tokens.iter().map(Vec::len).sum();
-        if tokens.iter().any(Vec::is_empty) {
-            return Err(LlmError::Request("an input gives no token".to_owned()));
-        }
+        if tokens.iter().any(Vec::is_empty) { return Err(LlmError::Request("an input gives no token".to_owned())); }
         if total > usize::try_from(self.context_size.get()).unwrap_or(usize::MAX) {
             return Err(LlmError::Request(format!("the inputs hold {total} tokens but the context size is {}", self.context_size.get())));
         }
@@ -227,9 +155,7 @@ impl LlmRuntime {
         }
         let mut context = self.model.new_context(&self.backend, params).map_err(|error| LlmError::Runtime(error.to_string()))?;
         let mut batch = LlamaBatch::new(total, i32::try_from(sequences).unwrap_or(i32::MAX));
-        for (sequence, text) in (0..).zip(&tokens) {
-            batch.add_sequence(text, sequence, true).map_err(|error| LlmError::Runtime(error.to_string()))?;
-        }
+        for (sequence, text) in (0..).zip(&tokens) { batch.add_sequence(text, sequence, true).map_err(|error| LlmError::Runtime(error.to_string()))?; }
         context.decode(&mut batch).map_err(|error| LlmError::Runtime(error.to_string()))?;
         let mut vectors = Vec::with_capacity(texts.len());
         for sequence in (0..).take(texts.len()) {
@@ -255,11 +181,9 @@ impl LlmRuntime {
         Ok(stats(0, "warmed"))
     }
 
-    pub fn generate<F>( &self, run: &mut ScheduledRun, request: &LlmGenerateInput, mut emit: F, ) -> Result<LlmGenerationStats, LlmError> where F: FnMut(LlmGenerationEvent) -> bool, {
+    pub fn generate<F>(&self, run: &mut ScheduledRun, request: &LlmGenerateInput, mut emit: F) -> Result<LlmGenerationStats, LlmError> where F: FnMut(LlmGenerationEvent) -> bool {
         let started = Instant::now();
-        if !run.wait_until_active()? || run.is_cancelled() {
-            return Ok(cancelled(started));
-        }
+        if !run.wait_until_active()? || run.is_cancelled() { return Ok(cancelled(started)); }
 
         // A caller's grammar is checked before any decoding: an invalid one is the request's error, not the daemon's.
         let grammar = request.grammar.as_deref().map(|grammar| LlamaSampler::grammar(&self.model, grammar, "root").map_err(|error| LlmError::Request(format!("invalid grammar: {error}")))).transpose()?;
@@ -269,40 +193,20 @@ impl LlmRuntime {
 
         let prompt_add_bos = if native_plan.is_some() && matches!(self.add_bos, AddBos::Always) {
             let bos = self.special_token_piece(self.model.token_bos());
-            if !bos.is_empty() && prompt.starts_with(&bos) {
-                AddBos::Never
-            } else {
-                self.add_bos
-            }
-        } else {
-            self.add_bos
-        };
-        let prompt_tokens = self
-            .model
-            .str_to_token(&prompt, prompt_add_bos)
-            .map_err(|error| LlmError::Request(error.to_string()))?;
-        if prompt_tokens.is_empty() {
-            return Err(LlmError::Request(
-                "chat template produced an empty prompt".to_owned(),
-            ));
-        }
+            if !bos.is_empty() && prompt.starts_with(&bos) { AddBos::Never } else { self.add_bos }
+        } else { self.add_bos };
+        let prompt_tokens = self.model.str_to_token(&prompt, prompt_add_bos).map_err(|error| LlmError::Request(error.to_string()))?;
+        if prompt_tokens.is_empty() { return Err(LlmError::Request("chat template produced an empty prompt".to_owned())); }
 
         // A request asking for more than this node gives gets what it gives: its answer ends on `length`.
         let max_tokens = request.max_tokens.map_or(self.max_tokens, |asked| asked.min(self.max_tokens));
-        let context_size =
-            usize::try_from(self.context_size.get()).expect("u32 context size fits usize");
-        let required = prompt_tokens
-            .len()
-            .saturating_add(usize::try_from(max_tokens).expect("u32 max tokens fits usize"));
+        let context_size = usize::try_from(self.context_size.get()).expect("u32 context size fits usize");
+        let required = prompt_tokens.len().saturating_add(usize::try_from(max_tokens).expect("u32 max tokens fits usize"));
         if required > context_size {
-            return Err(LlmError::Request(format!(
-                "prompt plus generation budget requires {required} tokens but context size is {context_size}"
-            )));
+            return Err(LlmError::Request(format!("prompt plus generation budget requires {required} tokens but context size is {context_size}")));
         }
 
-        let cache_capture_allowed = request.cache_key.is_some()
-            && request.tool_choice != LlmToolChoice::None
-            && prompt_tokens.len() >= MIN_PREFIX_CACHE_TOKENS;
+        let cache_capture_allowed = request.cache_key.is_some() && request.tool_choice != LlmToolChoice::None && prompt_tokens.len() >= MIN_PREFIX_CACHE_TOKENS;
         // A kept cache, or a seed, is captured at the end of the system message, the part of the prompt its next requests share.
         let stable_tokens = if (request.keep_cache || request.cache_seed.is_some()) && request.messages.len() > 1 && request.messages[0].role.eq_ignore_ascii_case("system") {
             // The system message and an empty request (templates such as Qwen3.5's refuse a conversation without one): the
@@ -336,8 +240,7 @@ impl LlmRuntime {
             None => PrefixCachePlan::Disabled,
         };
 
-        let prompt_batch_size = u32::try_from(prompt_tokens.len())
-            .map_err(|_| LlmError::Request("prompt token count exceeds u32::MAX".to_owned()))?;
+        let prompt_batch_size = u32::try_from(prompt_tokens.len()).map_err(|_| LlmError::Request("prompt token count exceeds u32::MAX".to_owned()))?;
         // The model's context, and with an assistant its own, bound to it: it reads the model's cache and hidden states.
         let make_context = || -> Result<Target<'_>, LlmError> {
             let runtime = |error: &dyn std::fmt::Display| LlmError::Runtime(error.to_string());
@@ -349,8 +252,7 @@ impl LlmRuntime {
             MtpSpeculative::new(context, assistant, params).map(|drafted| Target::Drafted(Box::new(drafted))).map_err(|error| runtime(&error))
         };
         let mut target = make_context()?;
-        let mut next_position = i32::try_from(prompt_tokens.len())
-            .map_err(|_| LlmError::Request("prompt token count exceeds i32::MAX".to_owned()))?;
+        let mut next_position = i32::try_from(prompt_tokens.len()).map_err(|_| LlmError::Request("prompt token count exceeds i32::MAX".to_owned()))?;
 
         let mut batch = LlamaBatch::new(prompt_tokens.len().max(self.draft.as_ref().map_or(1, |(_, tokens)| *tokens as usize + 1)), 1);
         let mut cached_prompt_tokens = 0usize;
@@ -358,13 +260,8 @@ impl LlmRuntime {
         let mut pending_cache_state: Option<(usize, Arc<SeqState>)> = None;
 
         match cache_plan {
-            PrefixCachePlan::Disabled => {
-                if !decode_yielding(&mut target, &mut batch, &prompt_tokens, 0, run)? { return Ok(cancelled(started)); }
-            }
-            PrefixCachePlan::Miss {
-                capture_tokens,
-                common_prefix_tokens,
-            } => {
+            PrefixCachePlan::Disabled => { if !decode_yielding(&mut target, &mut batch, &prompt_tokens, 0, run)? { return Ok(cancelled(started)); } }
+            PrefixCachePlan::Miss { capture_tokens, common_prefix_tokens } => {
                 if debug::enabled(DebugTopic::Llm) && request.cache_key.is_some() {
                     debug::log(
                         DebugTopic::Llm,
@@ -381,11 +278,7 @@ impl LlmRuntime {
                     match capture_sequence_state(target.context()) {
                         Ok(state) => pending_cache_state = Some((capture_tokens, state)),
                         Err(error) if debug::enabled(DebugTopic::Llm) => {
-                            debug::log(
-                                DebugTopic::Llm,
-                                None,
-                                format!("prefix cache snapshot failed: {error}"),
-                            );
+                            debug::log(DebugTopic::Llm, None, format!("prefix cache snapshot failed: {error}"));
                         }
                         Err(_) => {}
                     }
@@ -397,22 +290,14 @@ impl LlmRuntime {
                         match capture_sequence_state(target.context()) {
                             Ok(state) => pending_cache_state = Some((capture_tokens, state)),
                             Err(error) if debug::enabled(DebugTopic::Llm) => {
-                                debug::log(
-                                    DebugTopic::Llm,
-                                    None,
-                                    format!("prefix cache snapshot failed: {error}"),
-                                );
+                                debug::log(DebugTopic::Llm, None, format!("prefix cache snapshot failed: {error}"));
                             }
                             Err(_) => {}
                         }
                     }
                 }
             }
-            PrefixCachePlan::Hit {
-                prefix_tokens,
-                state,
-                state_bytes,
-            } => {
+            PrefixCachePlan::Hit { prefix_tokens, state, state_bytes } => {
                 match target.context_mut().state_seq_set(state.as_ref(), 0) {
                     Ok(()) => {
                         cached_prompt_tokens = prefix_tokens;
@@ -436,36 +321,18 @@ impl LlmRuntime {
                     }
                     Err(error) => {
                         if debug::enabled(DebugTopic::Llm) {
-                            debug::log(
-                                DebugTopic::Llm,
-                                None,
-                                format!(
-                                    "prefix cache restore failed; rebuilding prompt: {error}"
-                                ),
-                            );
+                            debug::log(DebugTopic::Llm, None, format!("prefix cache restore failed; rebuilding prompt: {error}"));
                         }
-                        if let Some(cache_key) = planned_key.as_deref() {
-                            if let Ok(mut cache) = self.prefix_cache.lock() {
-                                cache.remove(cache_key);
-                            }
-                        }
+                        if let Some(cache_key) = planned_key.as_deref() { if let Ok(mut cache) = self.prefix_cache.lock() { cache.remove(cache_key); } }
                         // Rebuilt whole, the prompt is kept under `cacheKey`.
                         store_key = request.cache_key.clone();
                         target = make_context()?;
                         if !decode_yielding(&mut target, &mut batch, &prompt_tokens, 0, run)? { return Ok(cancelled(started)); }
                         if cache_capture_allowed {
                             match capture_sequence_state(target.context()) {
-                                Ok(state) => {
-                                    pending_cache_state = Some((prompt_tokens.len(), state));
-                                }
+                                Ok(state) => { pending_cache_state = Some((prompt_tokens.len(), state)); }
                                 Err(snapshot_error) if debug::enabled(DebugTopic::Llm) => {
-                                    debug::log(
-                                        DebugTopic::Llm,
-                                        None,
-                                        format!(
-                                            "prefix cache fallback snapshot failed: {snapshot_error}"
-                                        ),
-                                    );
+                                    debug::log(DebugTopic::Llm, None, format!("prefix cache fallback snapshot failed: {snapshot_error}"));
                                 }
                                 Err(_) => {}
                             }
@@ -513,36 +380,20 @@ impl LlmRuntime {
 
         for _ in 0..max_tokens {
             // A background run lets a waiting interactive one go first, between two of its tokens.
-            if run.is_cancelled() || !run.yield_to_interactive()? {
-                finish_reason = "cancelled";
-                break;
-            }
+            if run.is_cancelled() || !run.yield_to_interactive()? { finish_reason = "cancelled"; break; }
             let token = match checked.pop_front() { Some(token) => token, None => sampler.sample(target.context(), batch.n_tokens() - 1) };
-            if self.model.is_eog_token(token) {
-                finish_reason = "stop";
-                break;
-            }
-            let piece = self
-                .model
-                .token_to_piece(token, &mut decoder, true, None)
-                .map_err(|error| LlmError::Runtime(error.to_string()))?;
+            if self.model.is_eog_token(token) { finish_reason = "stop"; break; }
+            let piece = self.model.token_to_piece(token, &mut decoder, true, None).map_err(|error| LlmError::Runtime(error.to_string()))?;
             completion_tokens = completion_tokens.saturating_add(1);
 
             if let (Some(plan), false) = (native_plan.as_ref(), stream) {
                 generated.push_str(&piece);
-                if let Some(stop_at) = first_stop(&generated, &plan.additional_stops) {
-                    generated.truncate(stop_at);
-                    finish_reason = "stop";
-                    break;
-                }
+                if let Some(stop_at) = first_stop(&generated, &plan.additional_stops) { generated.truncate(stop_at); finish_reason = "stop"; break; }
                 if let Some((done, start)) = drafted.zip(answer_start(&generated)) {
                     let (answer, done) = (&generated[start..], done.min(generated.len() - start));
                     let (end, more) = drafted_until(answer);
                     drafted = more.then_some(end.max(done));
-                    if end > done && !emit(LlmGenerationEvent::Draft(answer[done..end].to_owned())) {
-                        finish_reason = "consumer_disconnected";
-                        break;
-                    }
+                    if end > done && !emit(LlmGenerationEvent::Draft(answer[done..end].to_owned())) { finish_reason = "consumer_disconnected"; break; }
                 }
             } else {
                 // A streamed answer is held until it is past a leading reasoning block.
@@ -551,10 +402,7 @@ impl LlmRuntime {
                     answer_start(&held).map(|start| { answered = true; held.split_off(start) })
                 };
                 let mut sent = |text: String| (drafted.is_none() || emit(LlmGenerationEvent::Draft(text.clone()))) && emit(LlmGenerationEvent::Text(text));
-                if text.is_some_and(|text| !text.is_empty() && !sent(text)) {
-                    finish_reason = "consumer_disconnected";
-                    break;
-                }
+                if text.is_some_and(|text| !text.is_empty() && !sent(text)) { finish_reason = "consumer_disconnected"; break; }
             }
 
             // A draft the model kept was decoded with the step that checked it.
@@ -585,56 +433,26 @@ impl LlmRuntime {
 
         if let (Some(plan), false) = (native_plan.as_ref(), stream) {
             if finish_reason != "cancelled" && finish_reason != "consumer_disconnected" {
-                if debug::enabled(DebugTopic::Llm) {
-                    debug::log(
-                        DebugTopic::Llm,
-                        None,
-                        format!("common/chat raw generation={generated:?}"),
-                    );
-                }
+                if debug::enabled(DebugTopic::Llm) { debug::log(DebugTopic::Llm, None, format!("common/chat raw generation={generated:?}")); }
                 // Past a leading reasoning block: before a tool call, it made the parser lose the call (Gemma 4).
                 let turn = common_chat::parse(plan, &generated[answer_start(&generated).unwrap_or(generated.len())..])
                     .map_err(|error| LlmError::Runtime(error.to_string()))?;
                 generated_tool_calls = !turn.tool_calls.is_empty();
-                if debug::enabled(DebugTopic::Llm) {
-                    debug::log(
-                        DebugTopic::Llm,
-                        None,
-                        format!("common/chat parsed turn={turn:?}"),
-                    );
-                }
+                if debug::enabled(DebugTopic::Llm) { debug::log(DebugTopic::Llm, None, format!("common/chat parsed turn={turn:?}")); }
                 // The parser gives back the prefilled empty reasoning block ahead of the answer.
                 let content = turn.content.get(answer_start(&turn.content).unwrap_or(turn.content.len())..).unwrap_or_default();
-                if !content.is_empty()
-                    && !emit(LlmGenerationEvent::Text(content.to_owned()))
-                {
-                    finish_reason = "consumer_disconnected";
-                }
+                if !content.is_empty() && !emit(LlmGenerationEvent::Text(content.to_owned()))
+                { finish_reason = "consumer_disconnected"; }
                 if finish_reason != "consumer_disconnected" {
                     for (index, call) in turn.tool_calls.into_iter().enumerate() {
-                        if call.name.trim().is_empty() {
-                            return Err(LlmError::Runtime(
-                                "llama.cpp parsed a tool call without a name".to_owned(),
-                            ));
-                        }
-                        if !call.arguments.is_object() {
-                            return Err(LlmError::Runtime(
-                                "llama.cpp parsed non-object tool arguments".to_owned(),
-                            ));
-                        }
-                        let id = if call.id.trim().is_empty() {
-                            format!("call-{}", index + 1)
-                        } else {
-                            call.id
-                        };
+                        if call.name.trim().is_empty() { return Err(LlmError::Runtime("llama.cpp parsed a tool call without a name".to_owned())); }
+                        if !call.arguments.is_object() { return Err(LlmError::Runtime("llama.cpp parsed non-object tool arguments".to_owned())); }
+                        let id = if call.id.trim().is_empty() { format!("call-{}", index + 1) } else { call.id };
                         if !emit(LlmGenerationEvent::ToolCall {
                             id,
                             name: call.name,
                             arguments: call.arguments,
-                        }) {
-                            finish_reason = "consumer_disconnected";
-                            break;
-                        }
+                        }) { finish_reason = "consumer_disconnected"; break; }
                     }
                 }
             }
@@ -643,18 +461,12 @@ impl LlmRuntime {
         let seeding = store_key.is_some() && store_key != request.cache_key;
         if let Some(cache_key) = store_key.as_deref() {
             // A seed is kept for the next requests; the request's own key as before.
-            let keep_cache = (generated_tool_calls || request.keep_cache || seeding)
-                && finish_reason != "cancelled"
+            let keep_cache = (generated_tool_calls || request.keep_cache || seeding) && finish_reason != "cancelled"
                 && finish_reason != "consumer_disconnected";
             if let Ok(mut cache) = self.prefix_cache.lock() {
                 if keep_cache {
                     if let Some((prefix_tokens, state)) = pending_cache_state {
-                        let result = cache.store(
-                            cache_key.to_owned(),
-                            prompt_tokens.clone(),
-                            prefix_tokens,
-                            state,
-                        );
+                        let result = cache.store(cache_key.to_owned(), prompt_tokens.clone(), prefix_tokens, state);
                         if debug::enabled(DebugTopic::Llm) {
                             debug::log(
                                 DebugTopic::Llm,
@@ -675,18 +487,10 @@ impl LlmRuntime {
                                 },
                             );
                         }
-                    } else if cache_hit {
-                        cache.update_reference(cache_key, prompt_tokens.clone());
-                    }
+                    } else if cache_hit { cache.update_reference(cache_key, prompt_tokens.clone()); }
                 } else {
                     let removed = cache.remove(cache_key);
-                    if removed && debug::enabled(DebugTopic::Llm) {
-                        debug::log(
-                            DebugTopic::Llm,
-                            None,
-                            "prefix cache released at end of tool run",
-                        );
-                    }
+                    if removed && debug::enabled(DebugTopic::Llm) { debug::log(DebugTopic::Llm, None, "prefix cache released at end of tool run"); }
                 }
             }
         }
@@ -705,14 +509,8 @@ impl LlmRuntime {
     fn common_chat_plan(&self, request: &LlmGenerateInput) -> Result<CommonChatPlan, LlmError> {
         let messages_json = oaicompat_messages_json(&request.messages)?;
         let tools_json = oaicompat_tools_json(&request.tools)?;
-        let template = if request.tools.is_empty() {
-            &self.template
-        } else {
-            self.tool_template.as_ref().unwrap_or(&self.template)
-        };
-        let template = template
-            .to_str()
-            .map_err(|error| LlmError::Template(error.to_string()))?;
+        let template = if request.tools.is_empty() { &self.template } else { self.tool_template.as_ref().unwrap_or(&self.template) };
+        let template = template.to_str().map_err(|error| LlmError::Template(error.to_string()))?;
         let bos = self.special_token_piece(self.model.token_bos());
         let eos = self.special_token_piece(self.model.token_eos());
         let thinking_mode = self.common_chat_thinking_mode(request);
@@ -724,14 +522,9 @@ impl LlmRuntime {
             &tools_json,
             common_chat_tool_choice(request.tool_choice),
             thinking_mode,
-        )
-        .map_err(|error| LlmError::Template(error.to_string()))?;
+        ).map_err(|error| LlmError::Template(error.to_string()))?;
         if debug::enabled(DebugTopic::Llm) {
-            let tool_names = request
-                .tools
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect::<Vec<_>>();
+            let tool_names = request.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>();
             debug::log(
                 DebugTopic::Llm,
                 None,
@@ -767,27 +560,17 @@ impl LlmRuntime {
     }
 
     fn common_chat_thinking_mode(&self, request: &LlmGenerateInput) -> CommonChatThinkingMode {
-        if let Some(thinking) = request.thinking {
-            return if thinking { CommonChatThinkingMode::On } else { CommonChatThinkingMode::Off };
-        }
+        if let Some(thinking) = request.thinking { return if thinking { CommonChatThinkingMode::On } else { CommonChatThinkingMode::Off }; }
         match self.thinking {
             LlmThinking::On => CommonChatThinkingMode::On,
             LlmThinking::Off => CommonChatThinkingMode::Off,
-            LlmThinking::Auto => {
-                if request_uses_tools(request) {
-                    CommonChatThinkingMode::Off
-                } else {
-                    CommonChatThinkingMode::Auto
-                }
-            }
+            LlmThinking::Auto => { if request_uses_tools(request) { CommonChatThinkingMode::Off } else { CommonChatThinkingMode::Auto } }
         }
     }
 
     fn special_token_piece(&self, token: LlamaToken) -> String {
         let mut decoder = UTF_8.new_decoder();
-        self.model
-            .token_to_piece(token, &mut decoder, true, None)
-            .unwrap_or_default()
+        self.model.token_to_piece(token, &mut decoder, true, None).unwrap_or_default()
     }
 }
 
@@ -800,64 +583,38 @@ fn common_chat_tool_choice(choice: LlmToolChoice) -> CommonChatToolChoice {
 }
 
 fn request_uses_tools(request: &LlmGenerateInput) -> bool {
-    !request.tools.is_empty()
-        || request.messages.iter().any(|message| {
-            !message.tool_calls.is_empty()
-                || message.tool_call_id.is_some()
-                || message.role.eq_ignore_ascii_case("tool")
+    !request.tools.is_empty() || request.messages.iter().any(|message| {
+            !message.tool_calls.is_empty() || message.tool_call_id.is_some() || message.role.eq_ignore_ascii_case("tool")
         })
 }
 
 fn oaicompat_messages_json(messages: &[LlmMessageInput]) -> Result<String, LlmError> {
-    let messages = messages
-        .iter()
-        .map(|message| {
-            let mut value = json!({
-                "role": message.role,
-                "content": message.content,
-            });
-            if let Some(tool_call_id) = message.tool_call_id.as_ref() {
-                value["tool_call_id"] = JsonValue::String(tool_call_id.clone());
-            }
+    let messages = messages.iter().map(|message| {
+            let mut value = json!({ "role": message.role, "content": message.content });
+            if let Some(tool_call_id) = message.tool_call_id.as_ref() { value["tool_call_id"] = JsonValue::String(tool_call_id.clone()); }
             if !message.tool_calls.is_empty() {
                 value["tool_calls"] = JsonValue::Array(
-                    message
-                        .tool_calls
-                        .iter()
-                        .map(|tool_call| {
+                    message.tool_calls.iter().map(|tool_call| {
                             Ok(json!({
                                 "id": tool_call.id,
                                 "type": "function",
                                 "function": {
                                     "name": tool_call.name,
-                                    "arguments": serde_json::to_string(&tool_call.arguments)
-                                        .map_err(|error| LlmError::Request(error.to_string()))?,
+                                    "arguments": serde_json::to_string(&tool_call.arguments).map_err(|error| LlmError::Request(error.to_string()))?,
                                 }
                             }))
-                        })
-                        .collect::<Result<Vec<_>, LlmError>>()?,
+                        }).collect::<Result<Vec<_>, LlmError>>()?,
                 );
             }
             Ok(value)
-        })
-        .collect::<Result<Vec<_>, LlmError>>()?;
+        }).collect::<Result<Vec<_>, LlmError>>()?;
     serde_json::to_string(&messages).map_err(|error| LlmError::Request(error.to_string()))
 }
 
 fn oaicompat_tools_json(tools: &[LlmToolDefinition]) -> Result<String, LlmError> {
-    let tools = tools
-        .iter()
-        .map(|tool| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.parameters,
-                }
-            })
-        })
-        .collect::<Vec<_>>();
+    let tools = tools.iter().map(|tool| {
+            json!({ "type": "function", "function": { "name": tool.name, "description": tool.description, "parameters": tool.parameters } })
+        }).collect::<Vec<_>>();
     serde_json::to_string(&tools).map_err(|error| LlmError::Request(error.to_string()))
 }
 
@@ -881,22 +638,11 @@ fn drafted_until(answer: &str) -> (usize, bool) {
     answer.find("<|").map_or((answer.len() - usize::from(answer.ends_with('<')), true), |markup| (markup, false))
 }
 
-fn first_stop(generated: &str, stops: &[String]) -> Option<usize> {
-    stops
-        .iter()
-        .filter(|stop| !stop.is_empty())
-        .filter_map(|stop| generated.find(stop))
-        .min()
-}
+fn first_stop(generated: &str, stops: &[String]) -> Option<usize> { stops.iter().filter(|stop| !stop.is_empty()).filter_map(|stop| generated.find(stop)).min() }
 
 
 #[derive(Debug)]
-struct PromptPrefixCache {
-    entries: HashMap<String, PromptPrefixCacheEntry>,
-    bytes: usize,
-    max_bytes: usize,
-    clock: u64,
-}
+struct PromptPrefixCache { entries: HashMap<String, PromptPrefixCacheEntry>, bytes: usize, max_bytes: usize, clock: u64 }
 
 #[derive(Debug)]
 struct PromptPrefixCacheEntry {
@@ -916,91 +662,46 @@ struct PromptPrefixCacheEntry {
 #[derive(Debug)]
 enum PrefixCachePlan {
     Disabled,
-    Miss {
-        capture_tokens: usize,
-        common_prefix_tokens: usize,
-    },
-    Hit {
-        prefix_tokens: usize,
-        state: Arc<SeqState>,
-        state_bytes: usize,
-    },
+    Miss { capture_tokens: usize, common_prefix_tokens: usize },
+    Hit { prefix_tokens: usize, state: Arc<SeqState>, state_bytes: usize },
 }
 
 #[derive(Debug, Clone, Copy)]
-struct PrefixCacheStoreResult {
-    stored: bool,
-    state_bytes: usize,
-    evicted: usize,
-}
+struct PrefixCacheStoreResult { stored: bool, state_bytes: usize, evicted: usize }
 
 impl PromptPrefixCache {
-    fn new(max_bytes: usize) -> Self {
-        Self {
-            entries: HashMap::new(),
-            bytes: 0,
-            max_bytes,
-            clock: 0,
-        }
-    }
+    fn new(max_bytes: usize) -> Self { Self { entries: HashMap::new(), bytes: 0, max_bytes, clock: 0 } }
 
     /// `stable`: where the prompt part its next requests share ends (0 when unknown), captured on a first miss.
-    fn plan( &mut self, key: &str, prompt_tokens: &[LlamaToken], allow_capture: bool, stable: usize, ) -> PrefixCachePlan {
-        if self.max_bytes == 0 {
-            return PrefixCachePlan::Disabled;
-        }
+    fn plan(&mut self, key: &str, prompt_tokens: &[LlamaToken], allow_capture: bool, stable: usize) -> PrefixCachePlan {
+        if self.max_bytes == 0 { return PrefixCachePlan::Disabled; }
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
 
         let Some(entry) = self.entries.get(key) else {
-            return PrefixCachePlan::Miss {
-                capture_tokens: cache_capture_length(prompt_tokens.len(), stable, allow_capture),
-                common_prefix_tokens: 0,
-            };
+            return PrefixCachePlan::Miss { capture_tokens: cache_capture_length(prompt_tokens.len(), stable, allow_capture), common_prefix_tokens: 0 };
         };
         let common_prefix_tokens = crate::helpers::common_prefix_len(&entry.reference_tokens, prompt_tokens);
-        let can_restore = entry.prefix_tokens >= MIN_PREFIX_CACHE_TOKENS
-            && entry.prefix_tokens < prompt_tokens.len()
+        let can_restore = entry.prefix_tokens >= MIN_PREFIX_CACHE_TOKENS && entry.prefix_tokens < prompt_tokens.len()
             && entry.prefix_tokens <= common_prefix_tokens;
         if can_restore {
             let entry = self.entries.get_mut(key).expect("prefix cache entry still exists");
             entry.last_used = now;
-            return PrefixCachePlan::Hit {
-                prefix_tokens: entry.prefix_tokens,
-                state: Arc::clone(&entry.state),
-                state_bytes: entry.state_bytes,
-            };
+            return PrefixCachePlan::Hit { prefix_tokens: entry.prefix_tokens, state: Arc::clone(&entry.state), state_bytes: entry.state_bytes };
         }
 
         self.remove(key);
-        PrefixCachePlan::Miss {
-            capture_tokens: cache_capture_length(
-                prompt_tokens.len(),
-                common_prefix_tokens,
-                allow_capture,
-            ),
-            common_prefix_tokens,
-        }
+        PrefixCachePlan::Miss { capture_tokens: cache_capture_length(prompt_tokens.len(), common_prefix_tokens, allow_capture), common_prefix_tokens }
     }
 
-    fn store( &mut self, key: String, reference_tokens: Vec<LlamaToken>, prefix_tokens: usize, state: Arc<SeqState>, ) -> PrefixCacheStoreResult {
+    fn store(&mut self, key: String, reference_tokens: Vec<LlamaToken>, prefix_tokens: usize, state: Arc<SeqState>) -> PrefixCacheStoreResult {
         let state_bytes = state.byte_len();
         self.remove(&key);
-        if self.max_bytes == 0 || state_bytes > self.max_bytes {
-            return PrefixCacheStoreResult {
-                stored: false,
-                state_bytes,
-                evicted: 0,
-            };
-        }
+        if self.max_bytes == 0 || state_bytes > self.max_bytes { return PrefixCacheStoreResult { stored: false, state_bytes, evicted: 0 }; }
 
         let mut evicted = 0usize;
         while self.bytes.saturating_add(state_bytes) > self.max_bytes {
-            let oldest = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| key.clone());
+            let oldest = self.entries.iter().min_by_key(|(_, entry)| entry.last_used).map(|(key, _)| key.clone());
             let Some(oldest) = oldest else { break; };
             self.remove(&oldest);
             evicted = evicted.saturating_add(1);
@@ -1008,58 +709,30 @@ impl PromptPrefixCache {
 
         self.clock = self.clock.wrapping_add(1);
         self.bytes = self.bytes.saturating_add(state_bytes);
-        self.entries.insert(
-            key,
-            PromptPrefixCacheEntry {
-                reference_tokens,
-                prefix_tokens,
-                state,
-                state_bytes,
-                last_used: self.clock,
-            },
-        );
-        PrefixCacheStoreResult {
-            stored: true,
-            state_bytes,
-            evicted,
-        }
+        self.entries.insert(key, PromptPrefixCacheEntry { reference_tokens, prefix_tokens, state, state_bytes, last_used: self.clock });
+        PrefixCacheStoreResult { stored: true, state_bytes, evicted }
     }
 
     fn update_reference(&mut self, key: &str, reference_tokens: Vec<LlamaToken>) {
         self.clock = self.clock.wrapping_add(1);
-        if let Some(entry) = self.entries.get_mut(key) {
-            entry.reference_tokens = reference_tokens;
-            entry.last_used = self.clock;
-        }
+        if let Some(entry) = self.entries.get_mut(key) { entry.reference_tokens = reference_tokens; entry.last_used = self.clock; }
     }
 
     fn remove(&mut self, key: &str) -> bool {
-        let Some(entry) = self.entries.remove(key) else {
-            return false;
-        };
+        let Some(entry) = self.entries.remove(key) else { return false; };
         self.bytes = self.bytes.saturating_sub(entry.state_bytes);
         true
     }
 }
 
-fn cache_capture_length( prompt_tokens: usize, common_prefix_tokens: usize, allow_capture: bool, ) -> usize {
-    if !allow_capture || prompt_tokens < MIN_PREFIX_CACHE_TOKENS {
-        return 0;
-    }
-    if common_prefix_tokens >= MIN_PREFIX_CACHE_TOKENS
-        && common_prefix_tokens < prompt_tokens
-    {
-        common_prefix_tokens
-    } else {
-        prompt_tokens
-    }
+fn cache_capture_length(prompt_tokens: usize, common_prefix_tokens: usize, allow_capture: bool) -> usize {
+    if !allow_capture || prompt_tokens < MIN_PREFIX_CACHE_TOKENS { return 0; }
+    if common_prefix_tokens >= MIN_PREFIX_CACHE_TOKENS && common_prefix_tokens < prompt_tokens
+    { common_prefix_tokens } else { prompt_tokens }
 }
 
-fn capture_sequence_state( context: &llama_cpp_2::context::LlamaContext<'_>, ) -> Result<Arc<SeqState>, String> {
-    context
-        .state_seq_get(0, LlamaStateSeqFlags::empty())
-        .map(Arc::new)
-        .map_err(|error| error.to_string())
+fn capture_sequence_state(context: &llama_cpp_2::context::LlamaContext<'_>) -> Result<Arc<SeqState>, String> {
+    context.state_seq_get(0, LlamaStateSeqFlags::empty()).map(Arc::new).map_err(|error| error.to_string())
 }
 
 /// The grammars checked on the token the other samplers chose, and applied to the whole vocabulary only when they refuse
@@ -1137,34 +810,22 @@ fn cancelled(started: Instant) -> LlmGenerationStats {
     LlmGenerationStats { prompt_tokens: 0, cached_prompt_tokens: 0, completion_tokens: 0, elapsed_ms: elapsed_millis(started), finish_reason: "cancelled", draft_tokens: 0, accepted_tokens: 0 }
 }
 
-fn add_tokens_at( batch: &mut LlamaBatch<'_>, tokens: &[LlamaToken], start_position: usize, ) -> Result<(), LlmError> {
+fn add_tokens_at(batch: &mut LlamaBatch<'_>, tokens: &[LlamaToken], start_position: usize) -> Result<(), LlmError> {
     for (offset, token) in tokens.iter().enumerate() {
-        let absolute = start_position
-            .checked_add(offset)
-            .ok_or_else(|| LlmError::Request("prompt position overflow".to_owned()))?;
-        let position = i32::try_from(absolute)
-            .map_err(|_| LlmError::Request("prompt position exceeds i32::MAX".to_owned()))?;
+        let absolute = start_position.checked_add(offset).ok_or_else(|| LlmError::Request("prompt position overflow".to_owned()))?;
+        let position = i32::try_from(absolute).map_err(|_| LlmError::Request("prompt position exceeds i32::MAX".to_owned()))?;
         let logits = offset.saturating_add(1) == tokens.len();
-        batch
-            .add(*token, position, &[0], logits)
-            .map_err(|error| LlmError::Runtime(error.to_string()))?;
+        batch.add(*token, position, &[0], logits).map_err(|error| LlmError::Runtime(error.to_string()))?;
     }
     Ok(())
 }
 
 #[derive(Debug, Clone)]
-struct SelectedGpu {
-    index: usize,
-    name: String,
-    description: String,
-    backend: String,
-    memory_total: usize,
-    memory_free: usize,
-}
+struct SelectedGpu { index: usize, name: String, description: String, backend: String, memory_total: usize, memory_free: usize }
 
 /// Model parameters for the configured device: on CUDA, every visible device (`CUDA_VISIBLE_DEVICES` restricts them),
 /// the model spread over them by `OGD_LLM_SPLIT` (whole layers by default, in proportion to each card's free memory).
-fn model_params_for_config( backend: &LlamaBackend, config: &LlmConfig, ) -> Result<(LlamaModelParams, Vec<SelectedGpu>), LlmError> {
+fn model_params_for_config(backend: &LlamaBackend, config: &LlmConfig) -> Result<(LlamaModelParams, Vec<SelectedGpu>), LlmError> {
     let cpu = || (LlamaModelParams::default().with_n_gpu_layers(0), Vec::new());
     let gpus: Vec<SelectedGpu> = list_llama_ggml_backend_devices().iter().filter(|device| device.backend.eq_ignore_ascii_case("cuda")).map(selected_gpu).collect();
     let offload = backend.supports_gpu_offload();
@@ -1210,7 +871,7 @@ fn selected_gpu(device: &llama_cpp_2::LlamaBackendDevice) -> SelectedGpu {
     SelectedGpu { index: device.index, name: device.name.clone(), description: device.description.clone(), backend: device.backend.clone(), memory_total: device.memory_total, memory_free: device.memory_free }
 }
 
-fn log_device_selection( backend: &LlamaBackend, config: &LlmConfig, selected: &[SelectedGpu], ) {
+fn log_device_selection(backend: &LlamaBackend, config: &LlmConfig, selected: &[SelectedGpu]) {
     eprintln!("[llm] backend.cuda.compiled={} backend.gpuOffload={}", cfg!(feature = "cuda"), backend.supports_gpu_offload());
     eprintln!("[llm] device.requested={}", config.device.as_str());
     if selected.is_empty() {
@@ -1225,26 +886,16 @@ fn log_device_selection( backend: &LlamaBackend, config: &LlmConfig, selected: &
     eprintln!("[llm] gpus={} split={split} gpuLayers.requested={} cpuMoe={}", selected.len(), config.gpu_layers.label(), match config.cpu_moe { u32::MAX => "all".to_owned(), layers => layers.to_string() });
 }
 
-fn bytes_to_mib(bytes: usize) -> usize {
-    bytes / (1024 * 1024)
-}
+fn bytes_to_mib(bytes: usize) -> usize { bytes / (1024 * 1024) }
 
-fn model_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(|value| value.to_str())
-        .map_or_else(|| path.display().to_string(), |value| value.to_owned())
-}
+fn model_name(path: &Path) -> String { path.file_name().and_then(|value| value.to_str()).map_or_else(|| path.display().to_string(), |value| value.to_owned()) }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LlmGenerationEvent {
     /// The answer as it is written, asked by `drafts`: shown meanwhile, replaced by the answer or the call.
     Draft(String),
     Text(String),
-    ToolCall {
-        id: String,
-        name: String,
-        arguments: JsonValue,
-    },
+    ToolCall { id: String, name: String, arguments: JsonValue },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1295,6 +946,6 @@ mod tests {
     #[test] fn cpu_moe_keeps_the_experts_of_the_first_layers_in_host_memory() { assert_eq!(cpu_moe_pattern(0), None); assert_eq!(cpu_moe_pattern(3).as_deref(), Some(r"^blk\.(0|1|2)\.ffn_(up|down|gate|gate_up)_(ch|)exps")); assert_eq!(cpu_moe_pattern(u32::MAX).as_deref(), Some(r"\.ffn_(up|down|gate|gate_up)_(ch|)exps")); }
     #[test] fn a_leading_reasoning_block_is_not_the_answer() { assert_eq!(answer_start("<|channel>thought\n<channel|>Salut !"), Some(28)); assert_eq!(answer_start("  <|chan"), None); assert_eq!(answer_start("<|channel>thought\nhmm"), None); assert_eq!(answer_start("Salut"), Some(0)); assert_eq!(answer_start(""), None); }
     #[test] fn drafts_stop_where_a_call_begins() { assert_eq!(["Bonjour", "Bonjour <", "a < b", "Je regarde.<|tool_call>call:x"].map(drafted_until), [(7, true), (8, true), (5, true), (11, false)]); }
-    #[test] fn common_prefix_stops_at_first_difference() { let left = [ LlamaToken::new(1), LlamaToken::new(2), LlamaToken::new(3), LlamaToken::new(4), ]; let right = [ LlamaToken::new(1), LlamaToken::new(2), LlamaToken::new(9), LlamaToken::new(4), ]; assert_eq!(crate::helpers::common_prefix_len(&left, &right), 2); }
+    #[test] fn common_prefix_stops_at_first_difference() { let left = [LlamaToken::new(1), LlamaToken::new(2), LlamaToken::new(3), LlamaToken::new(4)]; let right = [LlamaToken::new(1), LlamaToken::new(2), LlamaToken::new(9), LlamaToken::new(4)]; assert_eq!(crate::helpers::common_prefix_len(&left, &right), 2); }
     #[test] fn cache_capture_prefers_stable_common_prefix() { assert_eq!(cache_capture_length(1000, 0, true), 1000); assert_eq!(cache_capture_length(1000, 650, true), 650); assert_eq!(cache_capture_length(1000, 64, true), 1000); assert_eq!(cache_capture_length(1000, 650, false), 0); }
 }

@@ -1,13 +1,6 @@
 //! Query engine orchestration.
 #![cfg_attr(rustfmt, rustfmt_skip)]
-use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, HashMap, VecDeque},
-    error::Error as StdError,
-    fmt, io,
-    sync::Arc,
-    time::Instant,
-};
+use std::{ cmp::Ordering, collections::{BTreeMap, HashMap, VecDeque}, error::Error as StdError, fmt, io, sync::Arc, time::Instant };
 
 const DEFAULT_PLANNER_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -48,21 +41,17 @@ use crate::{
 /// `skip`, `first`, `single`): a set-scoped reducer.
 fn keeps_rows_by_order(operator: &PhysicalOperator) -> bool {
     let properties = operator.execution_properties();
-    matches!(properties.cardinality, crate::query::CardinalityEffect::Reduce)
-        && matches!(properties.scope, crate::query::Scope::Set)
+    matches!(properties.cardinality, crate::query::CardinalityEffect::Reduce) && matches!(properties.scope, crate::query::Scope::Set)
 }
 
 /// Whether a stage can be replayed on one hydrated row: read-only, streaming,
 /// row-local and turning a row into at most one row.
 fn replays_one_row(operator: &PhysicalOperator) -> bool {
     let properties = operator.execution_properties();
-    matches!(properties.flow, crate::query::Flow::Streaming)
-        && matches!(properties.scope, crate::query::Scope::Row)
-        && matches!(
+    matches!(properties.flow, crate::query::Flow::Streaming) && matches!(properties.scope, crate::query::Scope::Row) && matches!(
             properties.cardinality,
             crate::query::CardinalityEffect::Preserve | crate::query::CardinalityEffect::Reduce
-        )
-        && !properties.writes()
+        ) && !properties.writes()
 }
 
 /// Prefix for a blocking core that retains only a few rows (Top-N, sample).
@@ -74,9 +63,7 @@ fn replays_one_row(operator: &PhysicalOperator) -> bool {
 fn retaining_prefix(prefix: &PhysicalPlan, core_reads: Vec<crate::query::ExpressionFieldPath>) -> (PhysicalPlan, bool) {
     if prefix.field_demand().is_none() && prefix.operators().iter().all(replays_one_row) {
         (prefix.clone().with_order_free_consumer(Some(core_reads)), true)
-    } else {
-        (prefix.clone(), false)
-    }
+    } else { (prefix.clone(), false) }
 }
 
 /// Equality correlation of a lookup: the sub-pipeline starts with a `where`
@@ -86,18 +73,10 @@ fn retaining_prefix(prefix: &PhysicalPlan, core_reads: Vec<crate::query::Express
 /// of the outer value) cannot pass that `where`, so an index on the joined
 /// fields finds every row that can. Several equalities make a composite key:
 /// the array of their values.
-struct LookupEquality {
-    keys: Vec<LookupKey>,
-    prefix: bool,
-}
+struct LookupEquality { keys: Vec<LookupKey>, prefix: bool }
 
 /// One equality of a lookup key; a side read optionally (`a?`) reads a missing field as `null`.
-struct LookupKey {
-    joined: crate::query::ExpressionFieldPath,
-    outer: crate::query::ExpressionFieldPath,
-    joined_optional: bool,
-    outer_optional: bool,
-}
+struct LookupKey { joined: crate::query::ExpressionFieldPath, outer: crate::query::ExpressionFieldPath, joined_optional: bool, outer_optional: bool }
 
 impl LookupEquality {
     fn detect(pipeline: &PhysicalSubPipeline, outer_alias: Option<&str>) -> Option<Self> {
@@ -105,9 +84,7 @@ impl LookupEquality {
         // hide an error, and probes replay it on every candidate.
         let operators = pipeline.operators();
         let first = operators.iter().position(|operator| !matches!(operator, PhysicalOperator::Filter { predicate } if crate::query::is_scope_restriction(predicate)))?;
-        let PhysicalOperator::Filter { predicate } = &operators[first] else {
-            return None;
-        };
+        let PhysicalOperator::Filter { predicate } = &operators[first] else { return None; };
         let outer_alias = outer_alias?;
         let is_outer = |field: &crate::query::ExpressionFieldPath| field.first() == outer_alias;
         let mut conjuncts = Vec::new();
@@ -136,13 +113,9 @@ impl LookupEquality {
         (!keys.is_empty()).then_some(Self { keys, prefix: false })
     }
 
-    fn outer(&self) -> &crate::query::ExpressionFieldPath {
-        &self.keys[0].outer
-    }
+    fn outer(&self) -> &crate::query::ExpressionFieldPath { &self.keys[0].outer }
 
-    fn composite(&self) -> bool {
-        self.keys.len() > 1
-    }
+    fn composite(&self) -> bool { self.keys.len() > 1 }
 
     /// The key of the joined row (`outer`: of the outer row) `fields` read: its value, or the array of the values of a
     /// composite key; `None` when one is missing.
@@ -165,15 +138,12 @@ fn first_rows_bound(pipeline: &PhysicalSubPipeline, equality: &LookupEquality) -
     let [PhysicalOperator::Filter { predicate }, rest @ ..] = pipeline.operators() else { return None };
     let mut conjuncts = Vec::new();
     crate::helpers::collect_conjuncts(predicate, &mut conjuncts);
-    if equality.prefix || equality.composite() || conjuncts.len() != equality.keys.len() || crate::query::is_scope_restriction(predicate) {
-        return None;
-    }
+    if equality.prefix || equality.composite() || conjuncts.len() != equality.keys.len() || crate::query::is_scope_restriction(predicate) { return None; }
     match rest {
         [PhysicalOperator::Limit { count }] => Some(*count),
         [PhysicalOperator::Skip { count: skip }, PhysicalOperator::Limit { count }] => Some(skip.saturating_add(*count)),
         _ => None,
-    }
-    .map(|bound| bound.max(1))
+    }.map(|bound| bound.max(1))
 }
 
 /// The rows of a lookup index keyed by a text, the first [`first_rows_bound`] of each key by `_id`: a probe
@@ -185,15 +155,11 @@ struct FirstRows {
 }
 
 impl FirstRows {
-    fn new(bound: usize) -> Self {
-        Self { bound, keys: HashMap::default(), rows: Vec::new() }
-    }
+    fn new(bound: usize) -> Self { Self { bound, keys: HashMap::default(), rows: Vec::new() } }
 
     /// The rows of the text key `key` ([`equality_key`]'s bytes).
     fn of(&mut self, key: &[u8]) -> usize {
-        if let Some(at) = self.keys.get(key) {
-            return *at;
-        }
+        if let Some(at) = self.keys.get(key) { return *at; }
         self.keys.insert(key.to_vec(), self.rows.len());
         self.rows.push(Vec::new());
         self.rows.len() - 1
@@ -202,9 +168,7 @@ impl FirstRows {
     /// Keeps the row `id` of key `at` if it is among its first; whether the key holds one more row.
     fn offer(&mut self, at: usize, id: DocumentId, version: DocumentVersion) -> bool {
         let rows = &mut self.rows[at];
-        if rows.len() == self.bound && rows.last().is_some_and(|last| last.0 <= id) {
-            return false;
-        }
+        if rows.len() == self.bound && rows.last().is_some_and(|last| last.0 <= id) { return false; }
         let grows = rows.len() < self.bound;
         rows.insert(rows.partition_point(|kept| kept.0 < id), (id, version));
         rows.truncate(self.bound);
@@ -231,27 +195,15 @@ impl FirstRows {
 
 /// Kind of an equality key, for the kinds whose comparison raises an error.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyKind {
-    Number,
-    String,
-    Other,
-}
+enum KeyKind { Number, String, Other }
 
 /// Hash key grouping values that `==` may find equal. Numbers of any kind
 /// share their numeric value; a bucket may hold a few extra rows, which the
 /// `where` then rejects.
 fn equality_key(value: &Value) -> (KeyKind, Vec<u8>) {
     match value {
-        Value::Number(number) => {
-            let mut key = vec![b'n'];
-            key.extend_from_slice(&number_key_bits(*number).to_be_bytes());
-            (KeyKind::Number, key)
-        }
-        Value::String(text) => {
-            let mut key = vec![b's'];
-            key.extend_from_slice(text.as_bytes());
-            (KeyKind::String, key)
-        }
+        Value::Number(number) => { let mut key = vec![b'n']; key.extend_from_slice(&number_key_bits(*number).to_be_bytes()); (KeyKind::Number, key) }
+        Value::String(text) => { let mut key = vec![b's']; key.extend_from_slice(text.as_bytes()); (KeyKind::String, key) }
         Value::Null => (KeyKind::Other, vec![b'z']),
         Value::Bool(flag) => (KeyKind::Other, vec![b'b', u8::from(*flag)]),
         // An array (a composite key): the keys of its items, each after its length.
@@ -264,19 +216,12 @@ fn equality_key(value: &Value) -> (KeyKind, Vec<u8>) {
             }
             (KeyKind::Other, key)
         }
-        other => {
-            let mut key = vec![b'j'];
-            key.extend_from_slice(crate::helpers::value_to_json(other).to_string().as_bytes());
-            (KeyKind::Other, key)
-        }
+        other => { let mut key = vec![b'j']; key.extend_from_slice(crate::helpers::value_to_json(other).to_string().as_bytes()); (KeyKind::Other, key) }
     }
 }
 
 /// One indexed row: loaded, or known by locator until a probe needs it.
-enum IndexedRow {
-    Loaded(ExecutionRow),
-    Pending(ProjectedRowLocator),
-}
+enum IndexedRow { Loaded(ExecutionRow), Pending(ProjectedRowLocator) }
 
 /// Joined rows indexed on their equality key, in collection order.
 struct LookupIndex {
@@ -321,15 +266,10 @@ impl LookupIndex {
             Some((kind, key)) => {
                 match kind {
                     KeyKind::Number => self.numbers.push(position),
-                    KeyKind::String => {
-                        self.strings.push(position);
-                        self.lengths.insert(key.len() - 1);
-                    }
+                    KeyKind::String => { self.strings.push(position); self.lengths.insert(key.len() - 1); }
                     KeyKind::Other => self.others.push(position),
                 }
-                if let Some(kinds) = item_kinds(&key) {
-                    self.shapes.entry(kinds).or_default().push(position);
-                }
+                if let Some(kinds) = item_kinds(&key) { self.shapes.entry(kinds).or_default().push(position); }
                 self.buckets.entry(key).or_default().push(position);
             }
         }
@@ -340,13 +280,9 @@ impl LookupIndex {
     /// prefixes of every key length; rows keyed by a number or another
     /// kind stay candidates (the `where` decides, or raises its error).
     fn candidates(&self, outer_key: Option<&Value>, prefix: bool) -> Vec<u32> {
-        let Some(outer_key) = outer_key else {
-            return (0..self.rows.len() as u32).collect();
-        };
+        let Some(outer_key) = outer_key else { return (0..self.rows.len() as u32).collect(); };
         if prefix {
-            let Value::String(text) = outer_key else {
-                return (0..self.rows.len() as u32).collect();
-            };
+            let Value::String(text) = outer_key else { return (0..self.rows.len() as u32).collect(); };
             let mut candidates = [&self.missing, &self.numbers, &self.others].into_iter().flatten().copied().collect::<Vec<_>>();
             let mut key = vec![b's'];
             for length in self.lengths.iter().copied().filter(|length| text.is_char_boundary(*length)) {
@@ -364,11 +300,7 @@ impl LookupIndex {
             let raises = |kinds: &Vec<u8>| kinds.len() == outer.len() && kinds.iter().zip(&outer).any(|pair| matches!(pair, (b'n', b's') | (b's', b'n')));
             candidates.extend(self.shapes.iter().filter(|(kinds, _)| raises(kinds)).flat_map(|(_, rows)| rows));
         }
-        match kind {
-            KeyKind::Number => candidates.extend(&self.strings),
-            KeyKind::String => candidates.extend(&self.numbers),
-            KeyKind::Other => {}
-        }
+        match kind { KeyKind::Number => candidates.extend(&self.strings), KeyKind::String => candidates.extend(&self.numbers), KeyKind::Other => {} }
         candidates.sort_unstable();
         candidates
     }
@@ -384,11 +316,7 @@ const SEMI_JOIN_MAX_OUTER_ROWS: usize = 4096;
 /// its key is missing, equal to an outer key, or a number (string) while an
 /// outer key is a string (number), a pairing whose comparison raises.
 #[derive(Default)]
-struct LookupKeyFilter {
-    numbers: KeySet<u64>,
-    strings: KeySet<Arc<str>>,
-    others: KeySet<Vec<u8>>,
-}
+struct LookupKeyFilter { numbers: KeySet<u64>, strings: KeySet<Arc<str>>, others: KeySet<Vec<u8>> }
 
 type KeySet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<crate::query::keys::KeyHasher>>;
 
@@ -423,21 +351,16 @@ impl LookupKeyFilter {
         }
     }
 
-    fn admits_number(&self, number: crate::Number) -> bool {
-        !self.strings.is_empty() || self.numbers.contains(&number_key_bits(number))
-    }
+    fn admits_number(&self, number: crate::Number) -> bool { !self.strings.is_empty() || self.numbers.contains(&number_key_bits(number)) }
 
     fn admits_string(&self, text: &str) -> bool {
         // A few keys compare faster than they hash.
-        !self.numbers.is_empty()
-            || if self.strings.len() <= 8 { self.strings.iter().any(|key| key.as_ref() == text) } else { self.strings.contains(text) }
+        !self.numbers.is_empty() || if self.strings.len() <= 8 { self.strings.iter().any(|key| key.as_ref() == text) } else { self.strings.contains(text) }
     }
 }
 
 /// Numeric value of a key as [`equality_key`] hashes it.
-fn number_key_bits(number: crate::Number) -> u64 {
-    crate::helpers::normalize_zero(number.to_f64()).to_bits()
-}
+fn number_key_bits(number: crate::Number) -> u64 { crate::helpers::normalize_zero(number.to_f64()).to_bits() }
 
 /// How many rows `prefix` emits at most: the smallest row bound of its
 /// stages, when no later stage can emit more rows than it receives.
@@ -445,12 +368,8 @@ fn prefix_row_bound(prefix: &PhysicalPlan) -> Option<usize> {
     let mut bound = None;
     for operator in prefix.operators() {
         let properties = operator.execution_properties();
-        if matches!(properties.cardinality, crate::query::CardinalityEffect::Expand | crate::query::CardinalityEffect::Unknown) {
-            bound = None;
-        }
-        if let Some(count) = properties.stream_row_bound() {
-            bound = Some(bound.map_or(count, |bound: usize| bound.min(count)));
-        }
+        if matches!(properties.cardinality, crate::query::CardinalityEffect::Expand | crate::query::CardinalityEffect::Unknown) { bound = None; }
+        if let Some(count) = properties.stream_row_bound() { bound = Some(bound.map_or(count, |bound: usize| bound.min(count))); }
     }
     bound
 }
@@ -475,30 +394,22 @@ thread_local! {
 }
 
 /// Stops the batched scan running on this thread, see [`SCAN_ABANDONED`].
-fn abandon_scan() {
-    SCAN_ABANDONED.with(|abandoned| abandoned.set(true));
-}
+fn abandon_scan() { SCAN_ABANDONED.with(|abandoned| abandoned.set(true)); }
 
 /// Returns and clears whether partial documents were built on this thread.
-fn take_partial_documents_used() -> bool {
-    PARTIAL_DOCUMENTS_USED.with(|used| used.replace(false))
-}
+fn take_partial_documents_used() -> bool { PARTIAL_DOCUMENTS_USED.with(|used| used.replace(false)) }
 
 /// Stored fields to decode for a field demand, or `None` when the storage
 /// cannot read chosen fields natively. A nested path is read on its own,
 /// unless its top-level field is demanded too; `_id` comes from the row
 /// identifier.
 fn partial_source_fields(read: &dyn crate::storage::StorageRead, demand: &[crate::query::ExpressionFieldPath]) -> Option<Vec<crate::query::ExpressionFieldPath>> {
-    if read.support(StorageReadCapability::ProjectedValuesGatedUnordered) != crate::storage::StorageSupport::Native {
-        return None;
-    }
+    if read.support(StorageReadCapability::ProjectedValuesGatedUnordered) != crate::storage::StorageSupport::Native { return None; }
     let mut fields = Vec::new();
     for field in demand.iter().filter(|field| field.first() != "_id") {
         let top_demanded = demand.iter().any(|other| other.len() == 1 && other.first() == field.first());
         let field = if top_demanded { crate::query::ExpressionFieldPath::new([field.first()]).ok()? } else { field.clone() };
-        if !fields.contains(&field) {
-            fields.push(field);
-        }
+        if !fields.contains(&field) { fields.push(field); }
     }
     Some(fields)
 }
@@ -578,11 +489,7 @@ struct BatchGroups<'a> {
 /// [`BatchGroups::finish_partitioned`], [`SHUFFLE_PARTITIONS`]): when nearly every row brings a new key, folding
 /// them in the worker, then its groups again in their partition, hashes each key twice, in tables larger than the
 /// caches; each partition folds its rows alone instead. Each partition's rows are batches of the group input fields.
-struct Shuffled {
-    parts: Vec<Vec<Vec<crate::query::Column>>>,
-    rows: usize,
-    bytes: usize,
-}
+struct Shuffled { parts: Vec<Vec<Vec<crate::query::Column>>>, rows: usize, bytes: usize }
 
 impl Shuffled {
     /// The batch the next row of the partition of `hash` goes to, `width` group input fields.
@@ -618,10 +525,7 @@ const SHUFFLE_SHARE: usize = 16;
 /// Every row of a full batch.
 const ALL_ROWS: [u32; crate::query::BATCH_ROWS] = {
     let (mut rows, mut row) = ([0; crate::query::BATCH_ROWS], 0);
-    while row < rows.len() {
-        rows[row] = row as u32;
-        row += 1;
-    }
+    while row < rows.len() { rows[row] = row as u32; row += 1; }
     rows
 };
 
@@ -655,14 +559,10 @@ fn fused_derive(prefix: &PhysicalPlan, fields: &[crate::query::ExpressionFieldPa
     let assignments = crate::query::split_derive_assignments(arguments).ok()?;
     let targets = assignments.iter().map(|(target, _)| crate::query::ExpressionFieldPath::new([target.trim()]).ok()).collect::<Option<Vec<_>>>()?;
     // Every computed field feeds the group (a measure or the key), once: none is left to fail unseen.
-    if (1..targets.len()).any(|at| targets[..at].contains(&targets[at])) || !targets.iter().all(|target| fields.contains(target)) {
-        return None;
-    }
+    if (1..targets.len()).any(|at| targets[..at].contains(&targets[at])) || !targets.iter().all(|target| fields.contains(target)) { return None; }
     let mut sources = Vec::new();
     let mut source = |field: &crate::query::ExpressionFieldPath| -> Option<usize> {
-        if field.len() != 1 || targets.contains(field) {
-            return None;
-        }
+        if field.len() != 1 || targets.contains(field) { return None; }
         Some(sources.iter().position(|known| known == field).unwrap_or_else(|| { sources.push(field.clone()); sources.len() - 1 }))
     };
     let mut inputs = Vec::with_capacity(fields.len());
@@ -776,9 +676,7 @@ impl<'a> BatchGroups<'a> {
     fn decide(&mut self, rows: usize) {
         let Some(seen) = self.undecided.map(|seen| seen + rows) else { return };
         self.undecided = Some(seen);
-        if self.group_keys.len() < SHUFFLE_GROUPS {
-            return;
-        }
+        if self.group_keys.len() < SHUFFLE_GROUPS { return; }
         if self.partitions.is_some() && !self.spilled() && self.handing.as_ref().is_some_and(|decided| *decided.get_or_init(|| !self.table.holds_texts() && self.group_keys.len() * SHUFFLE_SHARE >= seen)) {
             self.shuffled = Some(Shuffled { parts: (0..SHUFFLE_PARTITIONS).map(|_| Vec::new()).collect(), rows: 0, bytes: 0 });
         }
@@ -795,10 +693,7 @@ impl<'a> BatchGroups<'a> {
     /// Folds the rows handed on unfolded ([`Shuffled`]) into these groups, which fold every row from now on.
     fn unshuffle(&mut self) -> Result<(), StorageError> {
         let Some(shuffled) = self.shuffled.take() else { return Ok(()) };
-        for batch in shuffled.parts.into_iter().flatten() {
-            self.fold_columns(&batch, &ALL_ROWS[..batch[0].len()])?;
-            self.spill_if_full()?;
-        }
+        for batch in shuffled.parts.into_iter().flatten() { self.fold_columns(&batch, &ALL_ROWS[..batch[0].len()])?; self.spill_if_full()?; }
         Ok(())
     }
 
@@ -848,11 +743,7 @@ impl<'a> BatchGroups<'a> {
     /// Creates the groups of the new keys among `keys`, under an unbounded
     /// group, whose keys are its groups ([`Self::group_of`]).
     fn create_new(&mut self, keys: &[u32]) -> Result<(), StorageError> {
-        for &key in keys {
-            if key as usize >= self.group_keys.len() {
-                self.group_of(key)?;
-            }
-        }
+        for &key in keys { if key as usize >= self.group_keys.len() { self.group_of(key)?; } }
         Ok(())
     }
 
@@ -865,9 +756,7 @@ impl<'a> BatchGroups<'a> {
             let mut bytes = 0;
             for &row in selection {
                 let batch = shuffled.batch(crate::query::keys::KeyTable::column_hash(&key_columns, row as usize), columns.len());
-                for (column, source) in batch.iter_mut().zip(columns) {
-                    bytes += column.push_cell(*source, row as usize);
-                }
+                for (column, source) in batch.iter_mut().zip(columns) { bytes += column.push_cell(*source, row as usize); }
             }
             return self.shuffle_if_full(bytes);
         }
@@ -882,36 +771,20 @@ impl<'a> BatchGroups<'a> {
             self.table.batch_field(0, key_columns[0], selection, None);
             let mut kept = std::mem::take(&mut self.kept);
             kept.clear();
-            for position in 0..selection.len() {
-                if !self.first_above_frontier(self.table.batch_value(0, position)) {
-                    kept.push(position as u32);
-                }
-            }
-            for (field, column) in key_columns.iter().enumerate().skip(1) {
-                self.table.batch_field(field, *column, selection, Some(&kept));
-            }
+            for position in 0..selection.len() { if !self.first_above_frontier(self.table.batch_value(0, position)) { kept.push(position as u32); } }
+            for (field, column) in key_columns.iter().enumerate().skip(1) { self.table.batch_field(field, *column, selection, Some(&kept)); }
             self.kept = kept;
             for position in 0..selection.len() {
                 // Checked again: a group created by an earlier row of the
                 // batch may have moved the frontier.
-                if self.first_above_frontier(self.table.batch_value(0, position)) {
-                    batch_groups.push(crate::query::DenseGroups::SKIP);
-                    continue;
-                }
+                if self.first_above_frontier(self.table.batch_value(0, position)) { batch_groups.push(crate::query::DenseGroups::SKIP); continue; }
                 let key = self.table.key_at(position);
                 match self.group_of(key) {
                     Ok(group) => batch_groups.push(group),
-                    Err(error) => {
-                        self.batch_groups = batch_groups;
-                        self.batch_keys = batch_keys;
-                        return Err(error);
-                    }
+                    Err(error) => { self.batch_groups = batch_groups; self.batch_keys = batch_keys; return Err(error); }
                 }
             }
-        } else {
-            self.table.batch(&key_columns, selection, &mut batch_keys);
-            self.create_new(&batch_keys)?;
-        }
+        } else { self.table.batch(&key_columns, selection, &mut batch_keys); self.create_new(&batch_keys)?; }
         // An unbounded group's keys are its groups ([`Self::group_of`]).
         let groups = if self.limit.is_some() { &batch_groups } else { &batch_keys };
         let folded = self.dense.push_batch(groups, selection, columns).map_err(execution_storage_error);
@@ -987,9 +860,7 @@ impl<'a> BatchGroups<'a> {
         }
         let key = self.table.row(&key_values);
         let group = self.group_of(key)?;
-        if group == crate::query::DenseGroups::SKIP {
-            return Ok(());
-        }
+        if group == crate::query::DenseGroups::SKIP { return Ok(()); }
         self.dense.push(group, values).map_err(execution_storage_error)?;
         self.trim();
         self.spill_if_full()?;
@@ -1027,28 +898,18 @@ impl<'a> BatchGroups<'a> {
     fn group_of(&mut self, key: u32) -> Result<u32, StorageError> {
         // Unbounded, every key gets its group when first seen, in key order:
         // a key is its group.
-        if self.limit.is_none() {
-            return if (key as usize) < self.group_keys.len() { Ok(key) } else { self.create(key) };
-        }
-        if let Some(&group) = self.key_groups.get(key as usize) {
-            if group != UNSEEN_KEY {
-                return Ok(group);
-            }
-        }
+        if self.limit.is_none() { return if (key as usize) < self.group_keys.len() { Ok(key) } else { self.create(key) }; }
+        if let Some(&group) = self.key_groups.get(key as usize) { if group != UNSEEN_KEY { return Ok(group); } }
         self.table.write_key(key, &mut self.key_buffer);
         let group = match self.ordered.get(self.key_buffer.as_slice()) {
             // A kept group whose key was forgotten by a reset.
             Some(group) => *group,
             None => self.create(key)?,
         };
-        if group != crate::query::DenseGroups::SKIP {
-            self.group_keys[group as usize] = key;
-        }
+        if group != crate::query::DenseGroups::SKIP { self.group_keys[group as usize] = key; }
         // Keys skip numbers when rows left out by the first key field
         // still numbered their value (single-field keys).
-        if key as usize >= self.key_groups.len() {
-            self.key_groups.resize(key as usize + 1, UNSEEN_KEY);
-        }
+        if key as usize >= self.key_groups.len() { self.key_groups.resize(key as usize + 1, UNSEEN_KEY); }
         self.key_groups[key as usize] = group;
         Ok(group)
     }
@@ -1064,9 +925,7 @@ impl<'a> BatchGroups<'a> {
         if let Some(limit) = self.limit {
             if self.ordered.len() >= limit {
                 let (largest, evicted) = self.ordered.last_key_value().expect("bounded group frontier exists");
-                if self.key_buffer.as_slice() >= largest.as_ref() {
-                    return Ok(crate::query::DenseGroups::SKIP);
-                }
+                if self.key_buffer.as_slice() >= largest.as_ref() { return Ok(crate::query::DenseGroups::SKIP); }
                 let (largest_len, evicted) = (largest.len(), *evicted);
                 self.ordered.pop_last();
                 self.forget(evicted);
@@ -1075,9 +934,7 @@ impl<'a> BatchGroups<'a> {
             if !self.memory.holds(self.estimated_bytes.saturating_add(state_estimate)) {
                 return Err(StorageError::backend("bounded group limit exceeds the governed working set"));
             }
-        } else if !self.full && self.memory.spills(self.estimated_bytes.saturating_add(state_estimate).saturating_add(self.table.bytes())) {
-            self.full = true;
-        }
+        } else if !self.full && self.memory.spills(self.estimated_bytes.saturating_add(state_estimate).saturating_add(self.table.bytes())) { self.full = true; }
         self.estimated_bytes = self.estimated_bytes.saturating_add(state_estimate);
         let group = self.dense.add_keys(if self.limit.is_some() { (0..self.key_indexes.len()).map(|field| self.table.value(key, field).map(std::borrow::Cow::into_owned)).collect() } else { Vec::new() });
         // An unbounded group orders its keys at the end, by rank
@@ -1092,9 +949,7 @@ impl<'a> BatchGroups<'a> {
         Ok(group)
     }
 
-    fn spill_if_full(&mut self) -> Result<(), StorageError> {
-        if self.full { self.spill().map_err(backend_storage_error) } else { Ok(()) }
-    }
+    fn spill_if_full(&mut self) -> Result<(), StorageError> { if self.full { self.spill().map_err(backend_storage_error) } else { Ok(()) } }
 
     /// Writes every group of an unbounded group to a run in encoded-key
     /// order, as partials an external group merges, then starts over with
@@ -1108,10 +963,7 @@ impl<'a> BatchGroups<'a> {
                 self.table.write_key(group, &mut key);
                 self.dense.compact(group, &mut payload);
                 let partition = group_partition(&key);
-                let writer = match &mut partitions[partition] {
-                    Some(writer) => writer,
-                    slot => slot.insert(GroupRunWriter::new(spill)?),
-                };
+                let writer = match &mut partitions[partition] { Some(writer) => writer, slot => slot.insert(GroupRunWriter::new(spill)?) };
                 writer.push(&key, 1, &payload)?;
             }
         } else {
@@ -1126,27 +978,16 @@ impl<'a> BatchGroups<'a> {
                 for group in groups {
                     self.table.write_key(group, &mut key);
                     while range < bounds.len() && *key >= *bounds[range] {
-                        if let Some(writer) = writer.take() {
-                            self.ranged[range].push(writer.finish()?);
-                        }
+                        if let Some(writer) = writer.take() { self.ranged[range].push(writer.finish()?); }
                         range += 1;
                     }
                     self.dense.compact(group, &mut payload);
-                    match &mut writer {
-                        Some(writer) => writer,
-                        slot => slot.insert(GroupRunWriter::new(spill)?),
-                    }.push(&key, 1, &payload)?;
+                    match &mut writer { Some(writer) => writer, slot => slot.insert(GroupRunWriter::new(spill)?) }.push(&key, 1, &payload)?;
                 }
-                if let Some(writer) = writer {
-                    self.ranged[range].push(writer.finish()?);
-                }
+                if let Some(writer) = writer { self.ranged[range].push(writer.finish()?); }
             } else {
                 let mut writer = GroupRunWriter::new(spill)?;
-                for group in groups {
-                    self.table.write_key(group, &mut key);
-                    self.dense.compact(group, &mut payload);
-                    writer.push(&key, 1, &payload)?;
-                }
+                for group in groups { self.table.write_key(group, &mut key); self.dense.compact(group, &mut payload); writer.push(&key, 1, &payload)?; }
                 self.runs.push(writer.finish()?);
             }
         }
@@ -1166,19 +1007,12 @@ impl<'a> BatchGroups<'a> {
     fn adopt(&mut self, mut workers: Vec<BatchGroups<'_>>) -> EngineResult<()> {
         if self.limit.is_some() {
             // Bounded, each worker's kept groups, the smallest keys it saw.
-            for worker in workers {
-                for group in worker.ordered.values() {
-                    self.absorb(&worker, *group)?;
-                }
-            }
+            for worker in workers { for group in worker.ordered.values() { self.absorb(&worker, *group)?; } }
             return Ok(());
         }
         if workers.iter().map(|groups| groups.group_keys.len()).sum::<usize>() <= ADOPTED_GROUPS && !workers.iter().any(BatchGroups::spilled) {
             for worker in workers {
-                for group in 0..worker.group_keys.len() as u32 {
-                    self.absorb(&worker, group)?;
-                    self.spill_if_full().map_err(storage_engine_error)?;
-                }
+                for group in 0..worker.group_keys.len() as u32 { self.absorb(&worker, group)?; self.spill_if_full().map_err(storage_engine_error)?; }
                 worker.memory.release();
             }
             return Ok(());
@@ -1200,14 +1034,10 @@ impl<'a> BatchGroups<'a> {
             self.inexact |= worker.inexact;
             self.runs.extend(worker.runs);
             for (partition, writer) in worker.partitions.into_iter().flatten().enumerate() {
-                if let Some(writer) = writer {
-                    self.adopted[partition].push(writer.finish()?);
-                }
+                if let Some(writer) = writer { self.adopted[partition].push(writer.finish()?); }
             }
         }
-        if self.adopted.iter().all(Vec::is_empty) {
-            self.adopted.clear();
-        }
+        if self.adopted.iter().all(Vec::is_empty) { self.adopted.clear(); }
         Ok(())
     }
 
@@ -1223,9 +1053,7 @@ impl<'a> BatchGroups<'a> {
         let key = if other.limit.is_some() {
             let values = (0..self.key_indexes.len()).map(|field| other.dense.key(group, field).map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
             self.table.row(&values)
-        } else {
-            self.table.absorb(&other.table, other.group_keys[group as usize])
-        };
+        } else { self.table.absorb(&other.table, other.group_keys[group as usize]) };
         match self.group_of(key).map_err(storage_engine_error)? {
             crate::query::DenseGroups::SKIP => Ok(()),
             into => self.dense.merge_group(into, &other.dense, group).map_err(EngineError::execution),
@@ -1235,12 +1063,7 @@ impl<'a> BatchGroups<'a> {
     /// Merges the groups of each worker in `shares` of `partition` ([`Self::absorb`]); `false` once full.
     fn absorb_shares(&mut self, workers: &[BatchGroups<'_>], shares: &[Vec<Vec<u32>>], partition: usize) -> EngineResult<bool> {
         for (worker, shares) in workers.iter().zip(shares) {
-            for group in &shares[partition] {
-                self.absorb(worker, *group)?;
-                if self.full {
-                    return Ok(false);
-                }
-            }
+            for group in &shares[partition] { self.absorb(worker, *group)?; if self.full { return Ok(false); } }
         }
         Ok(true)
     }
@@ -1276,18 +1099,12 @@ impl<'a> BatchGroups<'a> {
         let compare = |left: &[Option<Value>], left_key: &[u8], right: &[Option<Value>], right_key: &[u8]| -> Result<Ordering, ExecutionError> { Ok(crate::query::compare_owned_projected_rows(sort, left, right)?.then_with(|| left_key.cmp(right_key))) };
         let merged = on_threads(partitions, &|partition| -> EngineResult<Option<(Vec<u8>, Vec<Kept>)>> {
             let mut groups = BatchGroups::new(workers[0].dense.empty_like(), keys, key_indexes, &stages[partition], None, None);
-            if !groups.absorb_shares(workers, &shared, partition)? {
-                return Ok(None);
-            }
+            if !groups.absorb_shares(workers, &shared, partition)? { return Ok(None); }
             for batch in workers.iter().filter_map(|worker| worker.shuffled.as_ref()).flat_map(|shuffled| shuffled.parts[partition * fine..(partition + 1) * fine].iter().flatten()) {
                 groups.fold_columns(batch, &ALL_ROWS[..batch[0].len()]).map_err(storage_engine_error)?;
-                if groups.full {
-                    return Ok(None);
-                }
+                if groups.full { return Ok(None); }
             }
-            if !groups.dense.exact() {
-                return Ok(None);
-            }
+            if !groups.dense.exact() { return Ok(None); }
             // Its best `limit` groups, ties by encoded key.
             let (table, dense) = (&groups.table, &groups.dense);
             let (sources, mut values, mut key, mut payload, mut all) = (names.iter().map(|name| dense.field(name)).collect::<Vec<_>>(), Vec::with_capacity(names.len()), Vec::new(), Vec::new(), Vec::new());
@@ -1313,10 +1130,7 @@ impl<'a> BatchGroups<'a> {
         let keys = best.iter().map(|(_, key, _)| key.as_slice()).collect::<Vec<_>>();
         let ranks = ranks_in(&keys, merged.len(), &|partition, count| {
             let mut all = crate::query::codec::Decoder::new(&merged[partition].0);
-            while !all.is_empty() {
-                let length = all.size()?;
-                count(all.take(length)?);
-            }
+            while !all.is_empty() { let length = all.size()?; count(all.take(length)?); }
             Ok(())
         })?;
         let dense = workers[0].dense.empty_like();
@@ -1343,14 +1157,10 @@ impl<'a> BatchGroups<'a> {
         let merged = on_threads(partitions, &|partition| -> EngineResult<Option<grouped::Part>> {
             let Some(template) = dense()? else { return Ok(None) };
             let mut groups = BatchGroups::new(template, keys, key_indexes, &stages[partition], None, None);
-            if !groups.absorb_shares(workers, &shared, partition)? {
-                return Ok(None);
-            }
+            if !groups.absorb_shares(workers, &shared, partition)? { return Ok(None); }
             let mut order = (0..groups.group_keys.len() as u32).collect::<Vec<_>>();
             let group_keys = &groups.group_keys;
-            if !unordered {
-                groups.table.sort_by_key(&mut order, |group| group_keys[*group as usize]);
-            }
+            if !unordered { groups.table.sort_by_key(&mut order, |group| group_keys[*group as usize]); }
             Ok(Some(grouped::Part { dense: groups.dense, table: groups.table, keys: groups.group_keys, order, key_order: unordered.then(std::sync::OnceLock::new) }))
         })?;
         let Some(mut parts) = merged.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
@@ -1371,18 +1181,14 @@ impl<'a> BatchGroups<'a> {
         self.groups[group as usize] = None;
         self.dense.evict(group);
         let key = self.group_keys[group as usize];
-        if let Some(slot) = self.key_groups.get_mut(key as usize) {
-            *slot = crate::query::DenseGroups::SKIP;
-        }
+        if let Some(slot) = self.key_groups.get_mut(key as usize) { *slot = crate::query::DenseGroups::SKIP; }
     }
 
     /// A bounded group keeps few groups but may see many keys: past a size,
     /// the key table starts over, and keys seen again find their kept group
     /// by encoded key.
     fn trim(&mut self) {
-        if self.limit.is_none() || self.table.bytes() <= BOUNDED_KEY_TABLE_BYTES {
-            return;
-        }
+        if self.limit.is_none() || self.table.bytes() <= BOUNDED_KEY_TABLE_BYTES { return; }
         self.table = crate::query::keys::KeyTable::by_fields(self.key_indexes.len());
         self.key_groups.clear();
         self.group_keys.fill(u32::MAX);
@@ -1399,10 +1205,7 @@ impl<'a> BatchGroups<'a> {
             return if self.partitions.as_ref().is_some_and(|partitions| partitions.iter().any(Option::is_some)) || !self.adopted.is_empty() { self.finish_partitions(sort, limit, &names) } else { self.finish_top(sort, limit, &names) };
         }
         if !self.runs.is_empty() {
-            if !self.group_keys.is_empty() {
-                debug_assert!(self.ranges.is_empty(), "groups spilled by ranges hold none after");
-                self.spill()?;
-            }
+            if !self.group_keys.is_empty() { debug_assert!(self.ranges.is_empty(), "groups spilled by ranges hold none after"); self.spill()?; }
             let ranges = if self.ranges.is_empty() { std::iter::once(0..self.runs.len()).collect() } else { self.ranges };
             let merge = GroupRunMerge::new(&self.runs[ranges[0].clone()])?;
             return Ok(GroupRows { spilled: Some(Spilled { merge, runs: self.runs, ranges, range: 0 }), ..GroupRows::of(self.dense, None, Vec::new(), false) });
@@ -1476,14 +1279,7 @@ impl<'a> BatchGroups<'a> {
         }
         let kept = sorted(selection.into_arrival_order(), compare)?;
         let keys = kept.iter().map(|(group, _)| { let mut key = Vec::new(); table.write_key(*group, &mut key); key }).collect::<Vec<_>>();
-        let ranks = key_ranks(&keys, |count| {
-            let mut key = Vec::new();
-            for group in 0..groups {
-                table.write_key(group, &mut key);
-                count(&key);
-            }
-            Ok(())
-        })?;
+        let ranks = key_ranks(&keys, |count| { let mut key = Vec::new(); for group in 0..groups { table.write_key(group, &mut key); count(&key); } Ok(()) })?;
         for (group, _) in &kept {
             dense.set_keys(*group, (0..table.width()).map(|field| table.value(*group, field).map(std::borrow::Cow::into_owned)).collect());
         }
@@ -1494,16 +1290,12 @@ impl<'a> BatchGroups<'a> {
     /// partials are merged in memory, then its groups offered; the kept ones
     /// are ranked by a second read of the partitions' keys.
     fn finish_partitions(mut self, sort: &[crate::query::SortKey], limit: usize, names: &[&str]) -> EngineResult<GroupRows> {
-        if !self.group_keys.is_empty() {
-            self.spill()?;
-        }
+        if !self.group_keys.is_empty() { self.spill()?; }
         // Per partition, its runs: this group's own, then those adopted.
         let mut adopted = std::mem::take(&mut self.adopted);
         adopted.resize_with(GROUP_PARTITIONS, Vec::new);
         let runs = self.partitions.take().unwrap_or_default().into_iter().zip(adopted).map(|(writer, mut runs)| {
-            if let Some(writer) = writer {
-                runs.insert(0, writer.finish()?);
-            }
+            if let Some(writer) = writer { runs.insert(0, writer.finish()?); }
             Ok(runs)
         }).filter(|runs| runs.as_ref().map_or(true, |runs| !runs.is_empty())).collect::<EngineResult<Vec<_>>>()?;
         type Kept = (Vec<Option<Value>>, Arc<[u8]>, Vec<u8>);
@@ -1518,13 +1310,9 @@ impl<'a> BatchGroups<'a> {
             let mut index = crate::query::keys::ByteKeys::default();
             for run in &runs[partition] {
                 each_group_record(run, &mut |key, tag, partial| {
-                    if tag != 1 {
-                        return Err(ExecutionError::evaluation("a spilled group partial is compact"));
-                    }
+                    if tag != 1 { return Err(ExecutionError::evaluation("a spilled group partial is compact")); }
                     let (group, new) = index.insert(key);
-                    if records % 64 == 0 {
-                        firsts.push(0);
-                    }
+                    if records % 64 == 0 { firsts.push(0); }
                     if new {
                         let created = groups.add_keys(Vec::new());
                         debug_assert_eq!(created, group, "groups follow their keys");
@@ -1553,13 +1341,7 @@ impl<'a> BatchGroups<'a> {
             // A key counts once: its partials after the first are skipped.
             let (firsts, mut record) = (&firsts[partition], 0usize);
             for run in &runs[partition] {
-                each_group_record(run, &mut |key, _, _| {
-                    if firsts[record / 64] >> (record % 64) & 1 == 1 {
-                        count(key);
-                    }
-                    record += 1;
-                    Ok(())
-                })?;
+                each_group_record(run, &mut |key, _, _| { if firsts[record / 64] >> (record % 64) & 1 == 1 { count(key); } record += 1; Ok(()) })?;
             }
             Ok(())
         })?;
@@ -1588,10 +1370,7 @@ fn group_cells(dense: &crate::query::DenseGroups, sources: &[Option<crate::query
             Some(GroupField::Missing) => Some(None),
             None => None,
         };
-        out.push(match read {
-            Some(value) => value,
-            None => dense.cell(group, key, name)?,
-        });
+        out.push(match read { Some(value) => value, None => dense.cell(group, key, name)? });
     }
     Ok(())
 }
@@ -1609,10 +1388,7 @@ const RANGED_GROUPS: usize = if cfg!(debug_assertions) { 64 } else { 1 << 15 };
 fn drop_on_threads<T: Send>(mut items: Vec<T>) {
     let per = items.len().div_ceil(scan_threads().max(1)).max(1);
     std::thread::scope(|scope| {
-        while items.len() > per {
-            let chunk = items.split_off(items.len() - per);
-            scope.spawn(move || drop(chunk));
-        }
+        while items.len() > per { let chunk = items.split_off(items.len() - per); scope.spawn(move || drop(chunk)); }
         drop(std::mem::take(&mut items));
     });
 }
@@ -1647,18 +1423,13 @@ fn key_ranks(keys: &[Vec<u8>], each: impl FnOnce(&mut dyn FnMut(&[u8])) -> Resul
     each(&mut |key| before[order.partition_point(|kept| keys[*kept].as_slice() <= key)] += 1).map_err(EngineError::execution)?;
     let mut ranks = vec![0usize; keys.len()];
     let mut running = 0;
-    for (position, kept) in order.into_iter().enumerate() {
-        running += before[position];
-        ranks[kept] = running;
-    }
+    for (position, kept) in order.into_iter().enumerate() { running += before[position]; ranks[kept] = running; }
     Ok(ranks)
 }
 
 /// Keeps in `kept` the row that comes first in the scan's direction, `locator` or the one kept.
 fn keep_earlier(kept: &mut (DocumentId, DocumentVersion), locator: (DocumentId, DocumentVersion), reverse: bool) {
-    if (locator.0 < kept.0) != reverse && locator.0 != kept.0 {
-        *kept = locator;
-    }
+    if (locator.0 < kept.0) != reverse && locator.0 != kept.0 { *kept = locator; }
 }
 
 /// The first `limit` of `entries` in the order of `compare`.
@@ -1683,10 +1454,7 @@ fn ranks_in(keys: &[&[u8]], sources: usize, each: &(dyn Fn(usize, &mut dyn FnMut
     })?;
     let mut ranks = vec![0usize; keys.len()];
     let mut running = 0;
-    for (position, kept) in order.into_iter().enumerate() {
-        running += before.iter().map(|before| before[position]).sum::<usize>();
-        ranks[kept] = running;
-    }
+    for (position, kept) in order.into_iter().enumerate() { running += before.iter().map(|before| before[position]).sum::<usize>(); ranks[kept] = running; }
     Ok(ranks)
 }
 
@@ -1695,25 +1463,19 @@ fn ranks_in(keys: &[&[u8]], sources: usize, each: &(dyn Fn(usize, &mut dyn FnMut
 fn each_group_record(run: &SpillRun, visit: &mut dyn FnMut(&[u8], u8, &[u8]) -> Result<(), ExecutionError>) -> Result<(), ExecutionError> {
     let mut reader = run.reader().map_err(spill_engine_error)?;
     let mut key = Vec::new();
-    while let Some(block) = reader.next_record().map_err(spill_engine_error)? {
-        group_block_records(&block, &mut key, visit)?;
-    }
+    while let Some(block) = reader.next_record().map_err(spill_engine_error)? { group_block_records(&block, &mut key, visit)?; }
     Ok(())
 }
 
 /// The records of one block of a group run ([`GroupRunWriter`]), `key`
 /// holding each one's key in turn.
 fn group_block_records(block: &[u8], key: &mut Vec<u8>, visit: &mut dyn FnMut(&[u8], u8, &[u8]) -> Result<(), ExecutionError>) -> Result<(), ExecutionError> {
-    if block.first().copied() != Some(GROUP_SPILL_BLOCK_TAG) {
-        return Err(ExecutionError::evaluation("invalid group spill block"));
-    }
+    if block.first().copied() != Some(GROUP_SPILL_BLOCK_TAG) { return Err(ExecutionError::evaluation("invalid group spill block")); }
     let mut input = Decoder::new(&block[1..]);
     key.clear();
     while !input.is_empty() {
         let (common, suffix_len, tag, payload_len) = (input.size()?, input.size()?, input.byte()?, input.size()?);
-        if common > key.len() {
-            return Err(ExecutionError::evaluation("invalid group spill key prefix"));
-        }
+        if common > key.len() { return Err(ExecutionError::evaluation("invalid group spill key prefix")); }
         key.truncate(common);
         key.extend_from_slice(input.take(suffix_len)?);
         visit(key, tag, input.take(payload_len)?)?;
@@ -1723,9 +1485,7 @@ fn group_block_records(block: &[u8], key: &mut Vec<u8>, visit: &mut dyn FnMut(&[
 
 /// Partition of an encoded group key ([`BatchGroups::partitions`]): a hash
 /// salted apart from [`crate::query::keys::ByteKeys`]' own, whose index then uses all its slots.
-fn group_partition(key: &[u8]) -> usize {
-    (group_hash(key) >> (64 - GROUP_PARTITIONS.trailing_zeros())) as usize
-}
+fn group_partition(key: &[u8]) -> usize { (group_hash(key) >> (64 - GROUP_PARTITIONS.trailing_zeros())) as usize }
 
 /// Hash of an encoded group key that shares groups into partitions, salted apart from the index of a partition's keys.
 fn group_hash(key: &[u8]) -> u64 {
@@ -1759,11 +1519,7 @@ fn key_ranges(tables: &[(&crate::query::keys::KeyTable, &[u32])], write: &(dyn F
         Ok(shares)
     })?;
     let mut shares = vec![vec![Vec::new(); partitions]; tables.len()];
-    for ((table, _), placed) in chunks.iter().zip(placed) {
-        for (share, placed) in shares[*table].iter_mut().zip(placed) {
-            share.extend(placed);
-        }
-    }
+    for ((table, _), placed) in chunks.iter().zip(placed) { for (share, placed) in shares[*table].iter_mut().zip(placed) { share.extend(placed); } }
     Ok(shares)
 }
 
@@ -1797,12 +1553,7 @@ struct GroupRows {
 
 /// Groups spilled to `runs`, merged by `merge` one range of keys after the other, the runs of each `ranges`,
 /// `range` the one being merged.
-struct Spilled {
-    merge: GroupRunMerge,
-    runs: Vec<SpillRun>,
-    ranges: Vec<std::ops::Range<usize>>,
-    range: usize,
-}
+struct Spilled { merge: GroupRunMerge, runs: Vec<SpillRun>, ranges: Vec<std::ops::Range<usize>>, range: usize }
 
 impl GroupRows {
     /// Groups `groups` (index, group) of `dense`, in memory.
@@ -1854,14 +1605,10 @@ impl GroupRows {
         let mut order = Vec::with_capacity(groups.iter().map(Vec::len).sum());
         while let Some(Head { entry: (index, group, _), part, .. }) = heap.pop() {
             order.push((index, part, group));
-            if let Some(entry) = heads[part].next() {
-                heap.push(Head { entry, part, keys, failed: &failed });
-            }
+            if let Some(entry) = heads[part].next() { heap.push(Head { entry, part, keys, failed: &failed }); }
         }
         drop(heap);
-        if let Some(error) = failed.into_inner() {
-            return Err(EngineError::execution(error));
-        }
+        if let Some(error) = failed.into_inner() { return Err(EngineError::execution(error)); }
         drop_on_threads(heads);
         let dense = crate::query::DenseGroups::empty_like(&parts[0].dense);
         Ok(Self { mixed: Some((parts, order.into_iter())), ..Self::of(dense, None, Vec::new(), true) })
@@ -1891,9 +1638,7 @@ impl Iterator for GroupRows {
     type Item = EngineResult<ExecutionRow>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(rows) = &mut self.done {
-            return rows.next().map(Ok);
-        }
+        if let Some(rows) = &mut self.done { return rows.next().map(Ok); }
         if let Some((parts, order)) = &mut self.mixed {
             let (index, part, group) = order.next()?;
             let part = &mut parts[part];
@@ -1918,9 +1663,7 @@ impl Iterator for GroupRows {
             }
         }
         let (index, group) = loop {
-            if let Some(next) = self.groups.next() {
-                break next;
-            }
+            if let Some(next) = self.groups.next() { break next; }
             let (part, groups) = self.rest.pop()?;
             (self.dense, self.keys, self.groups) = (part.dense, Some((part.table, part.keys)), groups);
         };
@@ -1970,17 +1713,12 @@ fn scan_batched(
     let scanned = std::cell::Cell::new(0u64);
     let mut flush = |runner: &mut crate::query::BatchRunner| -> Result<bool, StorageError> {
         scanned.set(scanned.get().saturating_add(runner.len() as u64));
-        let more = if runner.run().is_ok() {
-            on_batch(runner)?
-        } else {
+        let more = if runner.run().is_ok() { on_batch(runner)? } else {
             let mut more = true;
             for row in 0..runner.len() {
                 let (id, version) = if options.locators() { runner.id(row) } else { NO_LOCATOR };
                 runner.source_values(row, &mut values);
-                if !on_row(id, version, &values)? {
-                    more = false;
-                    break;
-                }
+                if !on_row(id, version, &values)? { more = false; break; }
             }
             more
         };
@@ -2013,9 +1751,7 @@ fn scan_batched(
         // gate needs not resolve them (the visitor resolves those of a block it admits). Not for a field the
         // consumer's gate reads, which takes the gate's columns.
         let coded = if typed { let texts = program.text_head_fields(); (0..storage_fields.len()).map(|field| texts.contains(&field) && storage_fields[field].len() == 1 && consumer.as_ref().is_none_or(|gate| !gate.fields[field])).collect() } else { Vec::new() };
-        if let Some((stages, _)) = head.as_ref().filter(|_| decided.is_some()) {
-            runner.decided(*stages);
-        }
+        if let Some((stages, _)) = head.as_ref().filter(|_| decided.is_some()) { runner.decided(*stages); }
         let gated = head.is_some() || consumer.is_some();
         // The rows of the admitted block the leading filters keep (`None`: not decided, every row is loaded).
         let kept = std::cell::RefCell::new(None::<Vec<u32>>);
@@ -2029,11 +1765,7 @@ fn scan_batched(
             if typed && program.typed_select(block.columns, block.codes, &mut typed_rows, &mut text_memo) {
                 rows_tried.set(rows_tried.get() + block.rows);
                 rows_kept.set(rows_kept.get() + typed_rows.len());
-                if typed_rows.is_empty() {
-                    refused.set(refused.get() + block.rows);
-                    dropped.set(dropped.get() + block.rows);
-                    return Ok(false);
-                }
+                if typed_rows.is_empty() { refused.set(refused.get() + block.rows); dropped.set(dropped.get() + block.rows); return Ok(false); }
                 selected = Some(typed_rows);
             // Filters reading every field only save the identifiers of the blocks they refuse: they go on while
             // they refuse one block in eight; reading fewer fields, also while they keep at most one row in two.
@@ -2057,16 +1789,12 @@ fn scan_batched(
                     dropped.set(dropped.get() + block.rows);
                     return Ok(false);
                 }
-                if rows.is_none() && decided.is_some() {
-                    return Err(StorageError::backend("a filter of strings against \"\" aborted on strings"));
-                }
+                if rows.is_none() && decided.is_some() { return Err(StorageError::backend("a filter of strings against \"\" aborted on strings")); }
                 selected = rows;
             }
             CONSUMER_ROWS.with(|rows| rows.borrow_mut().take());
             let admitted = match consumer.as_mut() { Some(gate) => (gate.admit)(block)?, None => true };
-            if !admitted {
-                refused.set(refused.get() + block.rows);
-            }
+            if !admitted { refused.set(refused.get() + block.rows); }
             // Rows the consumer would leave out are not loaded: they count as refused, not as dropped by the filters.
             if let Some(taken) = CONSUMER_ROWS.with(|rows| rows.borrow_mut().take()).filter(|_| admitted) {
                 let before = selected.as_ref().map_or(block.rows, Vec::len);
@@ -2074,11 +1802,7 @@ fn scan_batched(
                     Some(mut rows) => { let mut at = 0; rows.retain(|row| { while at < taken.len() && taken[at] < *row { at += 1; } at < taken.len() && taken[at] == *row }); rows }
                     None => taken,
                 };
-                if rows.is_empty() {
-                    refused.set(refused.get() + block.rows);
-                    dropped.set(dropped.get() + block.rows - before);
-                    return Ok(false);
-                }
+                if rows.is_empty() { refused.set(refused.get() + block.rows); dropped.set(dropped.get() + block.rows - before); return Ok(false); }
                 passed_over.set(before - rows.len());
                 selected = Some(rows);
             }
@@ -2093,15 +1817,9 @@ fn scan_batched(
         // The part a worker of a parallel scan reads, and the part of the rows of the batch.
         let (part_read, batch_part) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
         let visit: &mut dyn for<'a> FnMut(&crate::storage::ProjectedBlock<'_, 'a>) -> Result<bool, StorageError> = &mut |block| {
-            if abandoned() {
-                stopped.set(true);
-                return Ok(false);
-            }
+            if abandoned() { stopped.set(true); return Ok(false); }
             if part_read.get() != batch_part.get() {
-                if !runner.is_empty() && !flush(&mut runner)? {
-                    stopped.set(true);
-                    return Ok(false);
-                }
+                if !runner.is_empty() && !flush(&mut runner)? { stopped.set(true); return Ok(false); }
                 batch_part.set(part_read.get());
                 SCAN_PART.with(|part| part.set(part_read.get()));
             }
@@ -2128,25 +1846,16 @@ fn scan_batched(
                     let count = (crate::query::BATCH_ROWS - runner.len()).min(end - from);
                     runner.push_rows(ids, columns, block.codes, block.shared, from, count);
                     from += count;
-                    if runner.is_full() && !flush(&mut runner)? {
-                        stopped.set(true);
-                        return Ok(false);
-                    }
+                    if runner.is_full() && !flush(&mut runner)? { stopped.set(true); return Ok(false); }
                 }
             }
             // An eager consumer (a `limit`) sees each block's rows before the next block is read.
-            if eager && !runner.is_empty() && !flush(&mut runner)? {
-                stopped.set(true);
-                return Ok(false);
-            }
+            if eager && !runner.is_empty() && !flush(&mut runner)? { stopped.set(true); return Ok(false); }
             Ok(true)
         };
         // A worker of a parallel scan reads the parts it claims, one after the other.
         let mut part = parts.map(|parts| parts.claim());
-        if let Some(Some(first)) = part {
-            batch_part.set(first);
-            SCAN_PART.with(|part| part.set(first));
-        }
+        if let Some(Some(first)) = part { batch_part.set(first); SCAN_PART.with(|part| part.set(first)); }
         while part != Some(None) && !stopped.get() {
             part_read.set(part.flatten().unwrap_or(0));
             let gate = gated.then(|| crate::storage::BlockGate { fields: fields.clone(), admit: &mut admit, only: only.clone(), coded: coded.clone(), groups: None });
@@ -2155,41 +1864,29 @@ fn scan_batched(
         }
     } else {
         read.scan_projected_row_refs_unordered_each(collection, options, storage_fields, &mut |id, version, row| {
-            if abandoned() {
-                stopped.set(true);
-                return Ok(false);
-            }
+            if abandoned() { stopped.set(true); return Ok(false); }
             runner.push(id, version, row);
-            if runner.is_full() && !flush(&mut runner)? {
-                stopped.set(true);
-                return Ok(false);
-            }
+            if runner.is_full() && !flush(&mut runner)? { stopped.set(true); return Ok(false); }
             Ok(true)
         })?;
     }
     // The rows of pruned row groups count as refused, scanned and dropped,
     // as a store that prunes nothing counts them.
     if pruning.is_some() && !stopped.get() && options.limit().is_none() && read.supports_projected_blocks() && parts.is_none() {
-        let pruned = usize::try_from(read.count(collection)?).unwrap_or(usize::MAX).saturating_sub(scanned.get() as usize + runner.len() + refused.get());
+        let pruned = crate::helpers::u64_to_usize_saturating(read.count(collection)?).saturating_sub(scanned.get() as usize + runner.len() + refused.get());
         refused.set(refused.get() + pruned);
         dropped.set(dropped.get() + pruned);
     }
     let pending = dropped.take();
     runner.skip(pending);
-    if !stopped.get() && (!runner.is_empty() || pending > 0) {
-        flush(&mut runner)?;
-    }
+    if !stopped.get() && (!runner.is_empty() || pending > 0) { flush(&mut runner)?; }
     Ok(scanned.get().saturating_add(refused.get() as u64))
 }
 
 /// The parts of a collection the workers of one scan share ([`crate::storage::StorageRead::scan_parts`]): each
 /// claims the next part not taken yet and reads it whole, from one snapshot.
 #[derive(Clone, Copy)]
-struct ScanParts<'p> {
-    read: &'p (dyn crate::storage::StorageRead + Send + Sync),
-    next: &'p std::sync::atomic::AtomicUsize,
-    count: usize,
-}
+struct ScanParts<'p> { read: &'p (dyn crate::storage::StorageRead + Send + Sync), next: &'p std::sync::atomic::AtomicUsize, count: usize }
 
 impl ScanParts<'_> {
     /// The next part to read (`None`: all are taken).
@@ -2199,9 +1896,7 @@ impl ScanParts<'_> {
     }
 
     /// Leaves the parts not taken yet to no one: the other workers stop after the part they read.
-    fn stop(&self) {
-        self.next.store(self.count, std::sync::atomic::Ordering::Relaxed);
-    }
+    fn stop(&self) { self.next.store(self.count, std::sync::atomic::Ordering::Relaxed); }
 }
 
 /// Runs `work` on `workers` threads (numbered from 0) that read the parts of `collection` in `shared` they claim
@@ -2213,9 +1908,7 @@ fn on_parts<T: Send>(shared: &(dyn crate::storage::StorageRead + Send + Sync), c
     let made = std::thread::scope(|scope| {
         let workers = (0..workers).map(|worker| { let cancel = cancel.clone(); scope.spawn(move || {
             let made = crate::cancel::with(cancel, || work(worker, &parts));
-            if !matches!(made, Ok(Some(_))) {
-                parts.stop();
-            }
+            if !matches!(made, Ok(Some(_))) { parts.stop(); }
             made
         }) }).collect::<Vec<_>>();
         workers.into_iter().map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect::<EngineResult<Vec<_>>>()
@@ -2243,9 +1936,7 @@ fn on_parts_in_order<T: Send>(shared: &(dyn crate::storage::StorageRead + Send +
 }
 
 /// Workers of a parallel scan ([`crate::helpers::threads_now`]).
-fn scan_threads() -> usize {
-    crate::helpers::threads_now()
-}
+fn scan_threads() -> usize { crate::helpers::threads_now() }
 
 /// Locator handed to a visitor whose scan declined locators
 /// ([`ScanOptions::without_locators`]).
@@ -2268,9 +1959,7 @@ fn source_kinds(read: &dyn crate::storage::StorageRead, collection: &CollectionI
 /// storage's exact field facts: it may drop rows, never fail.
 fn only_total_filters(read: &dyn crate::storage::StorageRead, prefix: &PhysicalPlan) -> EngineResult<bool> {
     let operators = prefix.operators();
-    if !operators.iter().all(|operator| matches!(operator, PhysicalOperator::Filter { .. })) {
-        return Ok(false);
-    }
+    if !operators.iter().all(|operator| matches!(operator, PhysicalOperator::Filter { .. })) { return Ok(false); }
     let Some(kinds) = source_kinds(read, &prefix.source.collection)? else { return Ok(false) };
     let field = |path: &crate::query::ExpressionFieldPath| if path.len() == 1 { kinds(path.first()) } else { None };
     Ok(operators.iter().all(|operator| matches!(operator, PhysicalOperator::Filter { predicate } if crate::query::total_kinds(predicate, &field) == Some(crate::query::Kinds::of(crate::model::PhysicalKind::Bool)))))
@@ -2284,12 +1973,8 @@ fn sample_commuting_start(read: &dyn crate::storage::StorageRead, prefix: &Physi
     let operators = prefix.operators();
     let movable = |operator: &PhysicalOperator| matches!(operator, PhysicalOperator::Custom { writes: false, compiled: Some(_), .. }) && !operator.reads_document_id();
     let first = operators.iter().rposition(|operator| !movable(operator)).map_or(0, |position| position + 1);
-    if first == operators.len() {
-        return Ok(first);
-    }
-    let Some(source_kinds) = source_kinds(read, &prefix.source.collection)? else {
-        return Ok(operators.len());
-    };
+    if first == operators.len() { return Ok(first); }
+    let Some(source_kinds) = source_kinds(read, &prefix.source.collection)? else { return Ok(operators.len()); };
     'start: for start in first..operators.len() {
         let mut written = Vec::<(crate::query::ExpressionFieldPath, Option<crate::query::Kinds>)>::new();
         for operator in &operators[..start] {
@@ -2322,22 +2007,13 @@ fn sample_commuting_start(read: &dyn crate::storage::StorageRead, prefix: &Physi
 fn slot_prefix(read: &dyn crate::storage::StorageRead, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], expanding: bool) -> EngineResult<Option<(ProjectedValuePipeline, crate::query::SlotProgram)>> {
     let operators = prefix.operators();
     let leading = operators.iter().take_while(|operator| matches!(operator, PhysicalOperator::Filter { .. })).count();
-    let Some(fields) = crate::query::source_field_demand(operators, Some(downstream))
-        .and_then(|demand| partial_source_fields(read, &demand))
-    else {
-        return Ok(None);
-    };
-    let Some(gate) = ProjectedValuePipeline::compile(&operators[..leading], fields).map_err(EngineError::execution)? else {
-        return Ok(None);
-    };
-    let program = if expanding {
-        crate::query::SlotProgram::compile_expanding(&operators[leading..], &gate.layout.expression_fields)
-    } else {
+    let Some(fields) = crate::query::source_field_demand(operators, Some(downstream)).and_then(|demand| partial_source_fields(read, &demand))
+    else { return Ok(None); };
+    let Some(gate) = ProjectedValuePipeline::compile(&operators[..leading], fields).map_err(EngineError::execution)? else { return Ok(None); };
+    let program = if expanding { crate::query::SlotProgram::compile_expanding(&operators[leading..], &gate.layout.expression_fields) } else {
         crate::query::SlotProgram::compile(&operators[leading..], &gate.layout.expression_fields)
     };
-    let Some(program) = program else {
-        return Ok(None);
-    };
+    let Some(program) = program else { return Ok(None); };
     Ok(program.slots(downstream).is_some().then_some((gate, program)))
 }
 
@@ -2349,15 +2025,7 @@ fn slot_prefix(read: &dyn crate::storage::StorageRead, prefix: &PhysicalPlan, do
 struct TopBound(Vec<KeyBound>, bool, Option<Arc<[Option<Value>]>>);
 
 #[derive(Clone)]
-enum KeyBound {
-    Other,
-    Signed(i64),
-    Unsigned(u64),
-    Float(f64),
-    Text(Box<str>),
-    Date(i64),
-    Timestamp(i64),
-}
+enum KeyBound { Other, Signed(i64), Unsigned(u64), Float(f64), Text(Box<str>), Date(i64), Timestamp(i64) }
 
 impl TopBound {
     fn of(top: &BoundedProjectedTopN) -> Self {
@@ -2375,12 +2043,7 @@ impl TopBound {
 
     /// The bound of a row known to be in the collection, read before the scan ([`Engine::top_n_seed`]): it refuses
     /// only the rows that sort strictly after it, an equal one may still enter (it may come first in scan order).
-    fn seeded(top: &BoundedProjectedTopN) -> Self {
-        let mut bound = Self::of(top);
-        bound.1 = true;
-        bound.2 = top.boundary().map(Arc::from);
-        bound
-    }
+    fn seeded(top: &BoundedProjectedTopN) -> Self { let mut bound = Self::of(top); bound.1 = true; bound.2 = top.boundary().map(Arc::from); bound }
 
     /// Whether the row at `row` of the key `columns` cannot enter: its keys
     /// sort after the bound's, or equal them (a later equal row never
@@ -2432,9 +2095,7 @@ impl TopBound {
             let ordering = if descending { high.reverse() } else { low };
             if strict { ordering.is_lt() } else { ordering.is_le() }
         };
-        if facts.missing {
-            return None;
-        }
+        if facts.missing { return None; }
         let bounds = facts.bounds;
         match (self.0.first()?, facts.kinds.as_slice()) {
             (KeyBound::Signed(bound), [PhysicalKind::Number]) if bounds.unsigned.is_none() && bounds.float.is_none() => bounds.signed.map(|(low, high)| enters(low.cmp(bound), high.cmp(bound))),
@@ -2450,9 +2111,7 @@ impl TopBound {
     #[inline]
     fn rejects_cells<'v>(&self, keys: &[crate::query::SortKey], cell: impl Fn(usize) -> Option<ProjectedValueRef<'v>>) -> bool {
         use std::cmp::Ordering;
-        if self.0.is_empty() {
-            return false;
-        }
+        if self.0.is_empty() { return false; }
         for (index, (bound, key)) in self.0.iter().zip(keys).enumerate() {
             let ordering = match (bound, cell(index)) {
                 (KeyBound::Signed(bound), Some(ProjectedValueRef::Signed(value))) => value.cmp(bound),
@@ -2466,11 +2125,7 @@ impl TopBound {
                 _ => return false,
             };
             let ordering = if matches!(key.direction, crate::query::SortDirection::Descending) { ordering.reverse() } else { ordering };
-            match ordering {
-                Ordering::Greater => return true,
-                Ordering::Less => return false,
-                Ordering::Equal => {}
-            }
+            match ordering { Ordering::Greater => return true, Ordering::Less => return false, Ordering::Equal => {} }
         }
         !self.1
     }
@@ -2478,12 +2133,7 @@ impl TopBound {
 
 /// One row of a streamed prefix held as slot values, with its identity.
 #[derive(Clone, Copy)]
-struct SlotRowRef<'a> {
-    id: DocumentId,
-    version: DocumentVersion,
-    fields: &'a [crate::query::ExpressionFieldPath],
-    values: &'a [Option<Value>],
-}
+struct SlotRowRef<'a> { id: DocumentId, version: DocumentVersion, fields: &'a [crate::query::ExpressionFieldPath], values: &'a [Option<Value>] }
 
 /// Document holding the decoded top-level `fields` present in `values`.
 /// The document of `fields`, read at `slots` of `values`.
@@ -2566,23 +2216,14 @@ fn projected_window(operators: &[PhysicalOperator]) -> Option<(u64, u64)> {
 /// Rows reloaded at a time by [`Engine::hydrate_replayed_each`].
 const HYDRATE_CHUNK: usize = 16_384;
 
-fn partial_document(fields: &[crate::query::ExpressionFieldPath], values: &[Option<Value>]) -> Document {
-    crate::query::document_of_fields(fields, values)
-}
+fn partial_document(fields: &[crate::query::ExpressionFieldPath], values: &[Option<Value>]) -> Document { crate::query::document_of_fields(fields, values) }
 
 #[inline]
-const fn reusable_projected_scan_options( options: ScanOptions, plan: &PhysicalPlan, projected: &ProjectedValuePipeline, ) -> ScanOptions {
+const fn reusable_projected_scan_options(options: ScanOptions, plan: &PhysicalPlan, projected: &ProjectedValuePipeline) -> ScanOptions {
     if matches!(
         (plan.source_projection_reuse, projected.projection_reuse),
-        (
-            crate::query::ProjectionReuse::Reusable,
-            crate::query::ProjectionReuse::Reusable,
-        )
-    ) {
-        options.with_reusable_projection()
-    } else {
-        options
-    }
+        (crate::query::ProjectionReuse::Reusable, crate::query::ProjectionReuse::Reusable)
+    ) { options.with_reusable_projection() } else { options }
 }
 
 const fn storage_engine_error(error: StorageError) -> EngineError { EngineError::execution(ExecutionError::storage(error)) }
@@ -2602,10 +2243,7 @@ fn new_group(runtime: &QueryRuntime, keys: &[crate::query::ExpressionFieldPath],
 }
 
 const fn group_state_estimate(key_len: usize, field_count: usize) -> usize {
-    key_len
-        .saturating_mul(2)
-        .saturating_add(field_count.saturating_mul(64))
-        .saturating_add(384)
+    key_len.saturating_mul(2).saturating_add(field_count.saturating_mul(64)).saturating_add(384)
 }
 
 /// Whether a stage runs row by row: on a `lookup`/`union` sub-pipeline,
@@ -2634,25 +2272,19 @@ fn tail_row_limit(tail: &[PhysicalOperator]) -> Option<usize> {
     let mut offset = 0usize;
     for operator in tail {
         let properties = operator.execution_properties();
-        if let PhysicalOperator::Skip { count } = operator {
-            offset = offset.saturating_add(*count);
-        } else if let Some(bound) = properties.stream_row_bound() {
+        if let PhysicalOperator::Skip { count } = operator { offset = offset.saturating_add(*count); } else if let Some(bound) = properties.stream_row_bound() {
             // An exact-count stage must still see one row too many to fail.
             let extra = usize::from(properties.exact_rows().is_some());
             return Some(offset.saturating_add(bound).saturating_add(extra));
-        } else if !preserves_each_row(&properties) {
-            return None;
-        }
+        } else if !preserves_each_row(&properties) { return None; }
     }
     None
 }
 
 /// Whether a stage turns every input row into exactly one output row.
 fn preserves_each_row(properties: &crate::query::ExecutionProperties<'_>) -> bool {
-    matches!(properties.flow, crate::query::Flow::Streaming)
-        && matches!(properties.cardinality, crate::query::CardinalityEffect::Preserve)
-        && matches!(properties.scope, crate::query::Scope::Row)
-        && !properties.writes()
+    matches!(properties.flow, crate::query::Flow::Streaming) && matches!(properties.cardinality, crate::query::CardinalityEffect::Preserve)
+        && matches!(properties.scope, crate::query::Scope::Row) && !properties.writes()
 }
 
 /// Decomposition of a governed read plan: a streaming prefix, a first
@@ -2670,31 +2302,15 @@ struct GovernedShape<'a> {
 }
 
 fn governed_shape(operators: &[PhysicalOperator]) -> Option<GovernedShape<'_>> {
-    let blocking_index = operators.iter().position(|operator| {
-        matches!(
-            operator.execution_properties().flow,
-            crate::query::Flow::GovernedBlocking
-        )
-    })?;
-    if !operators[..blocking_index].iter().all(|operator| {
-        matches!(
-            operator.execution_properties().flow,
-            crate::query::Flow::Streaming
-        )
-    }) {
-        return None;
-    }
+    let blocking_index = operators.iter().position(|operator| { matches!(operator.execution_properties().flow, crate::query::Flow::GovernedBlocking) })?;
+    if !operators[..blocking_index].iter().all(|operator| { matches!(operator.execution_properties().flow, crate::query::Flow::Streaming) }) { return None; }
     // A pair the core runs at once, when it applies; its stages run one after
     // the other otherwise.
     let pair = matches!(
         &operators[blocking_index..],
         [PhysicalOperator::Group { .. }, PhysicalOperator::Sort { .. }, ..] | [PhysicalOperator::Sort { .. }, PhysicalOperator::Distinct { .. }, ..]
     );
-    if pair {
-        if let Some(shape) = governed_shape_with_core(operators, blocking_index, 2) {
-            return Some(shape);
-        }
-    }
+    if pair { if let Some(shape) = governed_shape_with_core(operators, blocking_index, 2) { return Some(shape); } }
     governed_shape_with_core(operators, blocking_index, 1)
 }
 
@@ -2702,39 +2318,24 @@ fn governed_shape_with_core(operators: &[PhysicalOperator], blocking_index: usiz
     let core_end = blocking_index + core_len;
     let mut after = &operators[core_end..];
     let count_alias = after.last().and_then(PhysicalOperator::count_alias);
-    if count_alias.is_some() {
-        after = &after[..after.len() - 1];
-    }
+    if count_alias.is_some() { after = &after[..after.len() - 1]; }
     let (tail, rest) = after.split_at(after.iter().position(|operator| !is_row_operator(operator)).unwrap_or(after.len()));
     sinks::later_segments(rest)?;
     let output_limit = tail_row_limit(tail);
     let core = &operators[blocking_index..core_end];
     let supported = match core {
         [operator] => {
-            matches!(operator.execution_properties().order, Order::Ordered(_))
-                || operator.execution_properties().retained_rows().is_some()
-                || matches!(
+            matches!(operator.execution_properties().order, Order::Ordered(_)) || operator.execution_properties().retained_rows().is_some() || matches!(
                     operator,
                     PhysicalOperator::Distinct { .. } | PhysicalOperator::Group { .. } | PhysicalOperator::Pivot { .. }
-                )
-                || matches!(operator, PhysicalOperator::Union { .. })
-                || matches!(
-                    operator,
-                    PhysicalOperator::Lookup { pipeline, .. } if sinks::runs_lookup_pipeline(pipeline)
-                )
+                ) || matches!(operator, PhysicalOperator::Union { .. })
+                || matches!(operator, PhysicalOperator::Lookup { pipeline, .. } if sinks::runs_lookup_pipeline(pipeline))
         }
         [PhysicalOperator::Group { .. }, PhysicalOperator::Sort { .. }] => true,
         [PhysicalOperator::Sort { .. }, PhysicalOperator::Distinct { .. }] => output_limit.is_some(),
         _ => false,
     };
-    supported.then_some(GovernedShape {
-        blocking_index,
-        core_end,
-        tail,
-        rest,
-        count_alias,
-        output_limit,
-    })
+    supported.then_some(GovernedShape { blocking_index, core_end, tail, rest, count_alias, output_limit })
 }
 
 /// Per-scan state of a chain of streaming row-local stages: the skip and
@@ -2753,33 +2354,19 @@ impl<'a> StreamingRowChain<'a> {
         Self {
             operators,
             needs_id: operators.iter().map(PhysicalOperator::reads_document_id).collect(),
-            skip_remaining: operators
-                .iter()
-                .map(|operator| match operator {
-                    PhysicalOperator::Skip { count } => Some(*count),
-                    _ => None,
-                })
-                .collect(),
-            limit_remaining: operators
-                .iter()
-                .map(|operator| operator.execution_properties().stream_row_bound())
-                .collect(),
+            skip_remaining: operators.iter().map(|operator| match operator { PhysicalOperator::Skip { count } => Some(*count), _ => None }).collect(),
+            limit_remaining: operators.iter().map(|operator| operator.execution_properties().stream_row_bound()).collect(),
             filtered: 0,
         }
     }
 
     /// Whether a stage lets no row through, so the source need not be read.
-    fn has_empty_bound(&self) -> bool {
-        self.limit_remaining.contains(&Some(0))
-    }
+    fn has_empty_bound(&self) -> bool { self.limit_remaining.contains(&Some(0)) }
 }
 
 /// Hands one streamed row to the visitor, or only counts it under a terminal `count`.
-fn emit_streamed_row( visitor: &mut dyn FnMut(StoredDocument) -> EngineResult<()>, count_only: bool, returned: &mut u64, row: ExecutionRow, ) -> Result<(), StorageError> {
-    if !count_only {
-        let output = StoredDocument::new(*row.id(), row.version(), row.shared_document())?;
-        visitor(output).map_err(backend_storage_error)?;
-    }
+fn emit_streamed_row(visitor: &mut dyn FnMut(StoredDocument) -> EngineResult<()>, count_only: bool, returned: &mut u64, row: ExecutionRow) -> Result<(), StorageError> {
+    if !count_only { let output = StoredDocument::new(*row.id(), row.version(), row.shared_document())?; visitor(output).map_err(backend_storage_error)?; }
     *returned = returned.saturating_add(1);
     Ok(())
 }
@@ -2794,9 +2381,7 @@ fn exact_rows_error(operator: &PhysicalOperator, expected: usize, found: impl st
 fn ensure_exact_rows(operators: &[PhysicalOperator], remaining: &[Option<usize>]) -> EngineResult<()> {
     for (operator, remaining) in operators.iter().zip(remaining) {
         if let (Some(expected), Some(remaining)) = (operator.execution_properties().exact_rows(), remaining) {
-            if *remaining > 0 {
-                return Err(EngineError::execution(exact_rows_error(operator, expected, expected - remaining)));
-            }
+            if *remaining > 0 { return Err(EngineError::execution(exact_rows_error(operator, expected, expected - remaining))); }
         }
     }
     Ok(())
@@ -2822,7 +2407,7 @@ pub struct Engine {
     /// Whether `_commits` holds the changes of every commit the history keeps ([`Self::commits_storage`]).
     commits_whole: Arc<std::sync::atomic::AtomicBool>,
     /// The field profiles of `collections.describe` ([`crate::describe`]).
-    pub(crate) profiles: Arc<crate::describe::Profiles>,
+    pub(crate) profiles: Arc<crate::profiler::describe::Profiles>,
 }
 
 impl Engine {
@@ -2836,11 +2421,7 @@ impl Engine {
             storage,
             runtime: Arc::new(QueryRuntime::new()),
             planner: Planner::new(),
-            planner_cache: Arc::new(PlannerCache::new_governed(
-                128,
-                DEFAULT_PLANNER_CACHE_BYTES,
-                memory_governor.clone(),
-            )),
+            planner_cache: Arc::new(PlannerCache::new_governed(128, DEFAULT_PLANNER_CACHE_BYTES, memory_governor.clone())),
             indexing: Arc::new(IndexingEngine::new()),
             results: Arc::new(results::Results::new(memory_governor.profile().result_cache_bytes, memory_governor.clone())),
             memory_governor,
@@ -2860,9 +2441,7 @@ impl Engine {
     }
 
     #[must_use]
-    pub fn storage(&self) -> &dyn StorageEngine {
-        self.storage.as_ref()
-    }
+    pub fn storage(&self) -> &dyn StorageEngine { self.storage.as_ref() }
 
     /// The engine a temporal plan (`on c as of …`, `on c history`) runs on:
     /// the same components over the temporal view of the storage. `None`
@@ -2871,9 +2450,7 @@ impl Engine {
 
     /// [`Self::temporal_view`] of a plan run in `run_scope`, whose fields the rows must keep to be told.
     pub(crate) fn temporal_view_in(&self, physical: &PhysicalPlan, run_scope: Option<&crate::query::DocumentScope>) -> EngineResult<Option<Self>> {
-        if self.bound {
-            return Ok(None);
-        }
+        if self.bound { return Ok(None); }
         let collection = physical.source.collection.as_str();
         // A source without its own reads at the point a Place is shown at (`context.asOf`), a system one now.
         let point = crate::storage::history::default_as_of().filter(|_| !collection.starts_with('_')).map(crate::storage::Temporal::AsOf);
@@ -2977,14 +2554,10 @@ impl Engine {
             return Ok(planned);
         }
         let (_, required) = crate::query::group_field_layout(next).map_err(EngineError::execution)?;
-        if required.iter().any(|field| !fields.contains(field)) {
-            return Ok(planned);
-        }
+        if required.iter().any(|field| !fields.contains(field)) { return Ok(planned); }
         let read = self.storage.read().map_err(storage_engine_error)?;
         let Some(facts) = read.field_facts(collection).map_err(storage_engine_error)? else { return Ok(planned) };
-        if fields.iter().any(|field| facts.kinds_when_always_present(field.first()).is_none()) {
-            return Ok(planned);
-        }
+        if fields.iter().any(|field| facts.kinds_when_always_present(field.first()).is_none()) { return Ok(planned); }
         drop(read);
         let mut rewritten = operators[..at].to_vec();
         rewritten.push(PhysicalOperator::group(fields.to_vec()).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?);
@@ -3034,9 +2607,7 @@ impl Engine {
             kept_keys += 1;
         }
         // Some key is left to group by: without one, the group of no rows would make a row.
-        if kept_keys == 0 {
-            return Ok(planned);
-        }
+        if kept_keys == 0 { return Ok(planned); }
         // A moved field read by nothing else: no other assignment, no measure.
         let reads_moved = |expression: &crate::query::Expression| { let mut found = false; expression.for_each_field(&mut |field| found |= moved.iter().any(|at| assignments[*at].0 == field.to_string())); found };
         let (_, required) = crate::query::group_field_layout(&kept).map_err(EngineError::execution)?;
@@ -3046,9 +2617,7 @@ impl Engine {
         let derive = |text: String| PhysicalOperator::custom(crate::query::StageName::parse("derive").expect("a stage name"), text);
         let left = assignments.iter().enumerate().filter(|(at, _)| !moved.contains(at)).map(|(_, (target, text, _))| format!("{target} = {text}")).collect::<Vec<_>>();
         let mut rewritten = operators[..at - 1].to_vec();
-        if !left.is_empty() {
-            rewritten.push(derive(left.join(", ")).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?);
-        }
+        if !left.is_empty() { rewritten.push(derive(left.join(", ")).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?); }
         rewritten.push(PhysicalOperator::group(kept).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?);
         // The keys moved are computed after the `sort`, `skip` and `limit` right after the group when the sort
         // reads none of them: the group then keeps only its best rows ([`Self::try_batch_group`]'s bounded sort),
@@ -3078,9 +2647,7 @@ impl Engine {
         let physical = planned.physical();
         let Some(at) = physical.operators().iter().position(|operator| matches!(operator, PhysicalOperator::Group { auto: true, .. })) else { return Ok(planned) };
         let collection = &physical.source.collection;
-        if self.is_virtual(collection) || collection.as_str().starts_with('_') {
-            return Ok(planned);
-        }
+        if self.is_virtual(collection) || collection.as_str().starts_with('_') { return Ok(planned); }
         let read = self.storage.read().map_err(storage_engine_error)?;
         let numbers = match read.field_facts(collection).map_err(storage_engine_error)? {
             Some(facts) => facts.number_fields(),
@@ -3109,14 +2676,10 @@ impl Engine {
     /// blocks, the filters do not run on batches, a filter fails on some row
     /// (the ordered scan raises it, or stops before it), or more rows pass
     /// than are kept in memory.
-    fn gate_on_batches( &self, read: &dyn StorageRead, physical: &PhysicalPlan, options: ScanOptions, gate: &ProjectedValuePipeline, filters: &[PhysicalOperator], ) -> EngineResult<Option<(u64, Vec<(DocumentId, DocumentVersion)>)>> {
+    fn gate_on_batches(&self, read: &dyn StorageRead, physical: &PhysicalPlan, options: ScanOptions, gate: &ProjectedValuePipeline, filters: &[PhysicalOperator]) -> EngineResult<Option<(u64, Vec<(DocumentId, DocumentVersion)>)>> {
         const MAX_KEPT: usize = 1 << 20;
-        if !read.supports_projected_blocks() {
-            return Ok(None);
-        }
-        let Some(mut program) = crate::query::BatchProgram::compile(filters, &gate.layout.expression_fields, &[]) else {
-            return Ok(None);
-        };
+        if !read.supports_projected_blocks() { return Ok(None); }
+        let Some(mut program) = crate::query::BatchProgram::compile(filters, &gate.layout.expression_fields, &[]) else { return Ok(None); };
         // Batches give only their selected rows' locators.
         program.read_outputs(&[]);
         let program = Arc::new(program);
@@ -3134,25 +2697,18 @@ impl Engine {
                 &mut |runner| {
                     let mut kept = kept.borrow_mut();
                     kept.extend(runner.selection.iter().map(|row| runner.id(*row as usize)));
-                    if kept.len() > MAX_KEPT {
-                        abandoned.set(true);
-                        return Ok(false);
-                    }
+                    if kept.len() > MAX_KEPT { abandoned.set(true); return Ok(false); }
                     Ok(true)
                 },
                 &mut |id, version, values| {
                     match gate.accepts_with(values, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver)) {
                         Ok(true) => kept.borrow_mut().push((id, version)),
                         Ok(false) => {}
-                        Err(_) => {
-                            abandoned.set(true);
-                            return Ok(false);
-                        }
+                        Err(_) => { abandoned.set(true); return Ok(false); }
                     }
                     Ok(kept.borrow().len() <= MAX_KEPT || { abandoned.set(true); false })
                 }, parts, false
-            )
-            .map_err(storage_engine_error)?;
+            ).map_err(storage_engine_error)?;
             Ok((!abandoned.get()).then(|| (scanned, kept.into_inner())))
         };
         // The kept rows are put in identifier order below: the workers of a parallel scan each keep those of
@@ -3172,9 +2728,7 @@ impl Engine {
         };
         let Some((scanned, mut kept)) = made else { return Ok(None) };
         kept.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        if options.direction() == crate::storage::ScanDirection::Reverse {
-            kept.reverse();
-        }
+        if options.direction() == crate::storage::ScanDirection::Reverse { kept.reverse(); }
         Ok(Some((scanned, kept)))
     }
 
@@ -3207,24 +2761,12 @@ impl Engine {
     pub fn explain(&self, pipeline: &PlannerPipeline) -> EngineResult<Document> {
         let planned = self.plan(pipeline)?;
         let physical = planned.physical();
-        let executor = if physical.is_write() {
-            "transactional"
-        } else if physical.is_memory_streaming() {
+        let executor = if physical.is_write() { "transactional" } else if physical.is_memory_streaming() {
             "streaming"
-        } else if self.supports_governed_blocking_streaming(physical) {
-            "governed_blocking"
-        } else {
-            "rejected"
-        };
-        let access = match physical.source.access {
-            crate::query::PhysicalAccess::PrimaryKeyLookup { .. } => "primary_key_lookup",
-            _ => "collection_scan",
-        };
+        } else if self.supports_governed_blocking_streaming(physical) { "governed_blocking" } else { "rejected" };
+        let access = match physical.source.access { crate::query::PhysicalAccess::PrimaryKeyLookup { .. } => "primary_key_lookup", _ => "collection_scan" };
         let operators = physical.operators().iter().map(|operator| {
-            Value::object(Document::from_fields([
-                ("stage", Value::string(operator.name())),
-                ("detail", Value::string(describe_operator(operator))),
-            ]))
+            Value::object(Document::from_fields([("stage", Value::string(operator.name())), ("detail", Value::string(describe_operator(operator)))]))
         });
         let mut document = Document::new();
         document.insert("collection", Value::string(physical.source.collection.as_str()));
@@ -3238,9 +2780,7 @@ impl Engine {
 
     /// Returns the shared memory governor.
     #[must_use]
-    pub const fn memory_governor(&self) -> &MemoryGovernor {
-        &self.memory_governor
-    }
+    pub const fn memory_governor(&self) -> &MemoryGovernor { &self.memory_governor }
 
     /// Replaces the governor used by this engine and its planner cache.
     ///
@@ -3258,41 +2798,25 @@ impl Engine {
 
     /// Keeps no rows of repeated reads (`OGD_RESULT_CACHE=off`, for A/B).
     #[must_use]
-    pub fn without_result_cache(mut self) -> Self {
-        self.results = Arc::new(results::Results::new(0, self.memory_governor.clone()));
-        self
-    }
+    pub fn without_result_cache(mut self) -> Self { self.results = Arc::new(results::Results::new(0, self.memory_governor.clone())); self }
 
     /// Streams a read-only pipeline without materializing all rows.
     ///
     /// Returns `Ok(None)` when the physical plan contains an operator that
     /// requires set-level materialization or performs writes.
-    pub fn stream_read_pipeline( &self, physical: &PhysicalPlan, visitor: &mut dyn FnMut(StoredDocument) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
-        if let Some(view) = self.temporal_view(physical)? {
-            return view.stream_read_pipeline(physical, visitor);
-        }
-        if self.is_virtual(&physical.source.collection) || !physical.is_memory_streaming() {
-            return Ok(None);
-        }
+    pub fn stream_read_pipeline(&self, physical: &PhysicalPlan, visitor: &mut dyn FnMut(StoredDocument) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
+        if let Some(view) = self.temporal_view(physical)? { return view.stream_read_pipeline(physical, visitor); }
+        if self.is_virtual(&physical.source.collection) || !physical.is_memory_streaming() { return Ok(None); }
 
         let started = Instant::now();
         let read = self.storage.read().map_err(storage_engine_error)?;
-        let count_alias = physical
-            .operators()
-            .last()
-            .and_then(PhysicalOperator::count_alias);
-        let data_operator_len = physical
-            .operators()
-            .len()
-            .saturating_sub(usize::from(count_alias.is_some()));
+        let count_alias = physical.operators().last().and_then(PhysicalOperator::count_alias);
+        let data_operator_len = physical.operators().len().saturating_sub(usize::from(count_alias.is_some()));
 
         if let Some(alias) = count_alias.filter(|_| data_operator_len == 0) {
-            let count = read
-                .count(&physical.source.collection)
-                .map_err(storage_engine_error)?;
+            let count = read.count(&physical.source.collection).map_err(storage_engine_error)?;
             emit_streaming_count(visitor, alias, count)?;
-            let statistics =
-                ExecutionStatistics::streamed_pipeline(0, 0, 1, ExecutionStrategy::DirectCount);
+            let statistics = ExecutionStatistics::streamed_pipeline(0, 0, 1, ExecutionStrategy::DirectCount);
             self.observe(physical, statistics, started);
             return Ok(Some(statistics));
         }
@@ -3300,9 +2824,7 @@ impl Engine {
         // Standard ProjectedValues terminal count. Any compatible prefix
         // (currently Filter/Select) stays on physical values and only
         // cardinality reaches the terminal consumer.
-        if let (Some(alias), crate::query::PhysicalAccess::CollectionScan { options }) =
-            (count_alias, &physical.source.access)
-        {
+        if let (Some(alias), crate::query::PhysicalAccess::CollectionScan { options }) = (count_alias, &physical.source.access) {
             if data_operator_len > 0 {
                 let value_pipeline = ProjectedValuePipeline::compile(&physical.operators()[..data_operator_len], std::iter::empty::<crate::query::ExpressionFieldPath>())
                     .map_err(EngineError::execution)?;
@@ -3320,10 +2842,7 @@ impl Engine {
                             &program,
                             crate::query::GroupPruning::new(&physical.operators()[..data_operator_len], &value_pipeline.layout.storage_fields).as_ref(),
                             None,
-                            &mut |runner| {
-                                counted.set(counted.get() + runner.selection.len() as u64);
-                                Ok(true)
-                            },
+                            &mut |runner| { counted.set(counted.get() + runner.selection.len() as u64); Ok(true) },
                             &mut |_, _, values| {
                                 let accepted = value_pipeline
                                     .accepts_with(values, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
@@ -3331,8 +2850,7 @@ impl Engine {
                                 counted.set(counted.get() + u64::from(accepted));
                                 Ok(true)
                             }, parts, false
-                        )
-                        .map_err(storage_engine_error)?;
+                        ).map_err(storage_engine_error)?;
                         Ok((counted.get(), projected_scanned))
                     };
                     // Counts add up over the workers of a parallel scan; the rows of the row groups they prune
@@ -3352,9 +2870,7 @@ impl Engine {
                         projected_scanned,
                         projected_filtered,
                         1,
-                        ExecutionStrategies::default()
-                            .with(ExecutionStrategy::CollectionScan)
-                            .with(ExecutionStrategy::StreamingCount),
+                        ExecutionStrategies::default().with(ExecutionStrategy::CollectionScan).with(ExecutionStrategy::StreamingCount),
                     );
                     self.observe(physical, statistics, started);
                     return Ok(Some(statistics));
@@ -3372,26 +2888,13 @@ impl Engine {
 
         if chain.has_empty_bound() {
             let strategy = match physical.source.access {
-                crate::query::PhysicalAccess::CollectionScan { .. } => {
-                    ExecutionStrategy::CollectionScan
-                }
-                crate::query::PhysicalAccess::PrimaryKeyLookup { .. } => {
-                    ExecutionStrategy::PrimaryKeyLookup
-                }
+                crate::query::PhysicalAccess::CollectionScan { .. } => { ExecutionStrategy::CollectionScan }
+                crate::query::PhysicalAccess::PrimaryKeyLookup { .. } => { ExecutionStrategy::PrimaryKeyLookup }
             };
             let statistics = if let Some(alias) = count_alias {
                 emit_streaming_count(visitor, alias, 0)?;
-                ExecutionStatistics::streamed_with_strategies(
-                    0,
-                    0,
-                    1,
-                    ExecutionStrategies::default()
-                        .with(strategy)
-                        .with(ExecutionStrategy::StreamingCount),
-                )
-            } else {
-                ExecutionStatistics::streamed_pipeline(0, 0, 0, strategy)
-            };
+                ExecutionStatistics::streamed_with_strategies(0, 0, 1, ExecutionStrategies::default().with(strategy).with(ExecutionStrategy::StreamingCount))
+            } else { ExecutionStatistics::streamed_pipeline(0, 0, 0, strategy) };
             self.observe(physical, statistics, started);
             return Ok(Some(statistics));
         }
@@ -3405,17 +2908,14 @@ impl Engine {
                 // multi-million-entry lazy primary index just to return N rows.
                 let requested_window = match physical.operators().get(..data_operator_len) {
                     Some([PhysicalOperator::Limit { count }]) => Some(*count),
-                    Some(
-                        [PhysicalOperator::Skip { count: skip }, PhysicalOperator::Limit { count: limit }],
-                    ) => {
+                    Some([PhysicalOperator::Skip { count: skip }, PhysicalOperator::Limit { count: limit }]) => {
                         let skip = *skip;
                         let limit = *limit;
                         Some(skip.saturating_add(limit))
                     }
                     _ => None,
                 };
-                let storage_options =
-                    requested_window.map_or(options, |requested| match options.limit() {
+                let storage_options = requested_window.map_or(options, |requested| match options.limit() {
                         Some(existing) => options.with_limit(existing.min(requested)),
                         None => options.with_limit(requested),
                     });
@@ -3445,37 +2945,20 @@ impl Engine {
                 }
                 let projected_operators = windowed.as_deref().unwrap_or(data_operators);
                 let (window_skip, window_limit) = window.unwrap_or((0, u64::MAX));
-                let terminal_select =
-                    projected_operators
-                        .iter()
-                        .rev()
-                        .find_map(|operator| match operator {
-                            PhysicalOperator::Select { fields } => Some(fields),
-                            _ => None,
-                        });
-                let projected_streaming_compatible = terminal_select.is_some()
-                    && projected_operators.iter().all(|operator| {
-                        matches!(
-                            operator,
-                            PhysicalOperator::Filter { .. } | PhysicalOperator::Select { .. }
-                        )
+                let terminal_select = projected_operators.iter().rev()
+                        .find_map(|operator| match operator { PhysicalOperator::Select { fields } => Some(fields), _ => None });
+                let projected_streaming_compatible = terminal_select.is_some() && projected_operators.iter().all(|operator| {
+                        matches!(operator, PhysicalOperator::Filter { .. } | PhysicalOperator::Select { .. })
                     });
 
-                if projected_streaming_compatible
-                    && read.support(StorageReadCapability::ProjectedValuesGatedUnordered)
-                        == crate::storage::StorageSupport::Native
-                {
+                if projected_streaming_compatible && read.support(StorageReadCapability::ProjectedValuesGatedUnordered)
+                        == crate::storage::StorageSupport::Native {
                     let selected_fields = terminal_select.expect("checked projected select");
                     if let Some(value_pipeline) = ProjectedValuePipeline::compile(
                         projected_operators,
                         selected_fields.iter().cloned(),
-                    )
-                    .map_err(EngineError::execution)?
-                    {
-                        let selected_slots = value_pipeline
-                            .layout
-                            .slots(selected_fields)
-                            .map_err(EngineError::execution)?;
+                    ).map_err(EngineError::execution)? {
+                        let selected_slots = value_pipeline.layout.slots(selected_fields).map_err(EngineError::execution)?;
                         let select = |values: &[Option<Value>]| selected_document(selected_fields, &selected_slots, values);
                         // Filters and selects on batches, read by blocks in the
                         // same storage order; a batch that fails is replayed
@@ -3489,9 +2972,7 @@ impl Engine {
                             let kept_cell = std::cell::Cell::new(0u64);
                             let mut emit = |id: DocumentId, version: DocumentVersion, document: Document| -> Result<bool, StorageError> {
                                 let kept = kept_cell.get();
-                                if kept >= window_skip.saturating_add(window_limit) {
-                                    return Ok(false);
-                                }
+                                if kept >= window_skip.saturating_add(window_limit) { return Ok(false); }
                                 kept_cell.set(kept + 1);
                                 if kept >= window_skip {
                                     if !count_only {
@@ -3537,9 +3018,7 @@ impl Engine {
                                         for &row in &runner.selection {
                                             let (id, version) = runner.id(row as usize);
                                             runner.source_values(row as usize, &mut values);
-                                            if !keep(id, version, select(&values)) {
-                                                return Ok(false);
-                                            }
+                                            if !keep(id, version, select(&values)) { return Ok(false); }
                                         }
                                         Ok(true)
                                     },
@@ -3548,8 +3027,7 @@ impl Engine {
                                         Ok(false) => { filtered.set(filtered.get() + 1); Ok(true) }
                                         Err(_) => { abandoned.set(true); Ok(false) }
                                     }, Some(parts), false
-                                )
-                                .map_err(storage_engine_error)?;
+                                ).map_err(storage_engine_error)?;
                                 Ok((!abandoned.get()).then(|| (scanned, filtered.get(), rows.into_inner())))
                             };
                             let ordered = match shared.as_ref().map(|shared| (shared, scan_threads().min(shared.scan_parts(collection)))).filter(|(_, workers)| *workers > 1) {
@@ -3560,9 +3038,7 @@ impl Engine {
                                 let mut read_rows = 0;
                                 for (part_scanned, part_filtered, rows) in parts {
                                     (read_rows, filtered) = (read_rows + part_scanned, filtered + part_filtered);
-                                    for (id, version, document) in rows {
-                                        (emit.borrow_mut())(id, version, document).map_err(storage_engine_error)?;
-                                    }
+                                    for (id, version, document) in rows { (emit.borrow_mut())(id, version, document).map_err(storage_engine_error)?; }
                                 }
                                 scanned = read_rows.max(count.map_err(storage_engine_error)?);
                                 let statistics = finish(scanned, filtered, returned_cell.get())?;
@@ -3582,9 +3058,7 @@ impl Engine {
                                     for &row in &runner.selection {
                                         let (id, version) = runner.id(row as usize);
                                         runner.source_values(row as usize, &mut values);
-                                        if !(emit.borrow_mut())(id, version, select(&values))? {
-                                            return Ok(false);
-                                        }
+                                        if !(emit.borrow_mut())(id, version, select(&values))? { return Ok(false); }
                                     }
                                     Ok(true)
                                 },
@@ -3592,14 +3066,10 @@ impl Engine {
                                     let accepted = value_pipeline
                                         .accepts_with(values, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
                                         .map_err(backend_storage_error)?;
-                                    if !accepted {
-                                        filtered_cell.set(filtered_cell.get() + 1);
-                                        return Ok(true);
-                                    }
+                                    if !accepted { filtered_cell.set(filtered_cell.get() + 1); return Ok(true); }
                                     (emit.borrow_mut())(id, version, select(values))
                                 }, None, window_limit != u64::MAX
-                            )
-                            .map_err(storage_engine_error)?;
+                            ).map_err(storage_engine_error)?;
                             (filtered, returned) = (filtered_cell.get(), returned_cell.get());
                             let statistics = finish(scanned, filtered, returned)?;
                             self.observe(physical, statistics, started);
@@ -3608,10 +3078,7 @@ impl Engine {
                     }
                 }
 
-                let leading_filter_len = data_operators
-                    .iter()
-                    .take_while(|operator| matches!(operator, PhysicalOperator::Filter { .. }))
-                    .count();
+                let leading_filter_len = data_operators.iter().take_while(|operator| matches!(operator, PhysicalOperator::Filter { .. })).count();
                 // Partial documents: when the consumer's field demand is known
                 // (a terminal `count`, or an order-free blocking consumer), decode
                 // only the fields the stages read, and evaluate the leading
@@ -3620,14 +3087,9 @@ impl Engine {
                 // the rows that depends on their order (`limit`, `skip`,
                 // `first`) keeps the ordered complete-document scan.
                 let field_demand = ((physical.order_free || count_only) && !data_operators.iter().any(keeps_rows_by_order))
-                    .then(|| crate::query::source_field_demand(physical.operators(), physical.field_demand()))
-                    .flatten();
-                let partial_pipeline = match field_demand
-                    .as_deref()
-                    .and_then(|demand| partial_source_fields(read.as_ref(), demand))
-                {
-                    Some(fields) => ProjectedValuePipeline::compile(&data_operators[..leading_filter_len], fields)
-                        .map_err(EngineError::execution)?,
+                    .then(|| crate::query::source_field_demand(physical.operators(), physical.field_demand())).flatten();
+                let partial_pipeline = match field_demand.as_deref().and_then(|demand| partial_source_fields(read.as_ref(), demand)) {
+                    Some(fields) => ProjectedValuePipeline::compile(&data_operators[..leading_filter_len], fields).map_err(EngineError::execution)?,
                     None => None,
                 };
 
@@ -3651,14 +3113,10 @@ impl Engine {
                     };
                     let gate = |values: &[Option<Value>]| -> Result<bool, StorageError> {
                         scanned_cell.set(scanned_cell.get().saturating_add(1));
-                        let accepted = value_pipeline
-                            .accepts_with(values, |expression, resolver| {
+                        let accepted = value_pipeline.accepts_with(values, |expression, resolver| {
                                 self.runtime.evaluate_resolved_predicate(expression, resolver)
-                            })
-                            .map_err(backend_storage_error)?;
-                        if !accepted {
-                            filtered_cell.set(filtered_cell.get().saturating_add(1));
-                        }
+                            }).map_err(backend_storage_error)?;
+                        if !accepted { filtered_cell.set(filtered_cell.get().saturating_add(1)); }
                         Ok(accepted)
                     };
                     let mut row_visit = |id: DocumentId, version: DocumentVersion, values: &[Option<Value>]| -> Result<bool, StorageError> {
@@ -3672,40 +3130,23 @@ impl Engine {
                                 &mut slot_values,
                                 |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver),
                                 &mut |row_values| {
-                                    if count_only {
-                                        returned_cell.set(returned_cell.get().saturating_add(1));
-                                        return Ok(());
-                                    }
+                                    if count_only { returned_cell.set(returned_cell.get().saturating_add(1)); return Ok(()); }
                                     let emitted = StoredDocument::new(id, version, Arc::new(program.document(row_values)))
                                         .and_then(|stored| emit(ExecutionRow::from_stored(stored), false));
-                                    emitted.map_err(|failure| {
-                                        emit_failure = Some(failure);
-                                        ExecutionError::evaluation("slot row emission failed")
-                                    })
+                                    emitted.map_err(|failure| { emit_failure = Some(failure); ExecutionError::evaluation("slot row emission failed") })
                                 },
                             );
-                            if let Some(failure) = emit_failure {
-                                return Err(failure);
-                            }
-                            if emitted.map_err(backend_storage_error)? == 0 {
-                                slot_filtered.set(slot_filtered.get().saturating_add(1));
-                            }
+                            if let Some(failure) = emit_failure { return Err(failure); }
+                            if emitted.map_err(backend_storage_error)? == 0 { slot_filtered.set(slot_filtered.get().saturating_add(1)); }
                             return Ok(true);
                         }
                         let stored = StoredDocument::new(id, version, Arc::new(partial_document(slot_fields, values)))?;
-                        self.drive_streaming_row(
-                            &mut chain,
-                            leading_filter_len,
-                            ExecutionRow::from_stored(stored),
-                            None,
-                            &mut |row| emit(row, count_only),
-                        )
+                        self.drive_streaming_row(&mut chain, leading_filter_len, ExecutionRow::from_stored(stored), None, &mut |row| emit(row, count_only))
                     };
                     // Every stage runs on batches when it can; rows are then
                     // counted, or built only for the rows that pass. A batch
                     // that aborts is replayed through `gate` and `row_visit`.
-                    let batch = slot_program
-                        .as_ref()
+                    let batch = slot_program.as_ref()
                         .and_then(|program| crate::query::BatchProgram::compile(data_operators, slot_fields, &program.fields).map(|batch| (Arc::new(batch), program)));
                     if let Some((batch, program)) = batch {
                         let mut output = Vec::new();
@@ -3721,10 +3162,7 @@ impl Engine {
                             &mut |runner| {
                                 let passed = runner.selection.len() as u64;
                                 filtered_cell.set(filtered_cell.get().saturating_add(runner.dropped() as u64));
-                                if count_only {
-                                    returned_cell.set(returned_cell.get().saturating_add(passed));
-                                    return Ok(true);
-                                }
+                                if count_only { returned_cell.set(returned_cell.get().saturating_add(passed)); return Ok(true); }
                                 for &row in &runner.selection {
                                     let (id, version) = runner.id(row as usize);
                                     runner.output_values(row as usize, &mut output);
@@ -3739,8 +3177,7 @@ impl Engine {
                                 scanned_cell.set(scanned_cell.get() - 1);
                                 if accepted { row_visit(id, version, values) } else { Ok(true) }
                             }, None, false
-                        )
-                        .map_err(storage_engine_error)?;
+                        ).map_err(storage_engine_error)?;
                         scanned_cell.set(scanned_cell.get().saturating_add(batch_scanned));
                     } else {
                         read.scan_projected_row_values_gated_unordered_each(
@@ -3750,32 +3187,24 @@ impl Engine {
                             value_pipeline.gate_field_count,
                             &mut |values| gate(values),
                             &mut row_visit,
-                        )
-                        .map_err(storage_engine_error)?;
+                        ).map_err(storage_engine_error)?;
                     }
                     let slot_filtered = slot_filtered.get();
                     (scanned, filtered, returned) = (scanned_cell.get(), filtered_cell.get(), returned_cell.get());
                     filtered = filtered.saturating_add(slot_filtered);
                 } else {
-                    let leading_filter_pipeline = if leading_filter_len > 0
-                        && read.support(StorageReadCapability::ProjectedValuesGatedUnordered)
-                            == crate::storage::StorageSupport::Native
-                    {
+                    let leading_filter_pipeline = if leading_filter_len > 0 && read.support(StorageReadCapability::ProjectedValuesGatedUnordered)
+                            == crate::storage::StorageSupport::Native {
                         ProjectedValuePipeline::compile(
                             &data_operators[..leading_filter_len],
                             std::iter::empty::<crate::query::ExpressionFieldPath>(),
-                        )
-                        .map_err(EngineError::execution)?
-                    } else {
-                        None
-                    };
+                        ).map_err(EngineError::execution)?
+                    } else { None };
                     let source_gated = leading_filter_pipeline.is_some();
 
                     let first_operator = if source_gated { leading_filter_len } else { 0 };
                     let mut process_stored = |stored: StoredDocument| {
-                        if !source_gated {
-                            scanned = scanned.saturating_add(1);
-                        }
+                        if !source_gated { scanned = scanned.saturating_add(1); }
                         self.drive_streaming_row(
                             &mut chain,
                             first_operator,
@@ -3800,8 +3229,7 @@ impl Engine {
                         read.get_each(&physical.source.collection, &ids, &mut |index, stored| match stored {
                             Some(stored) if stored.version() == kept[index].1 => process_stored(stored),
                             _ => Ok(true),
-                        })
-                        .map_err(storage_engine_error)?;
+                        }).map_err(storage_engine_error)?;
                         scanned = scanned.saturating_add(gated_scanned);
                         filtered = filtered.saturating_add(gated_filtered);
                     } else if let Some(value_pipeline) = leading_filter_pipeline {
@@ -3813,38 +3241,22 @@ impl Engine {
                             &value_pipeline.layout.storage_fields,
                             &mut |values| {
                                 gated_scanned = gated_scanned.saturating_add(1);
-                                let accepted = value_pipeline
-                                    .accepts_with(values, |expression, resolver| {
-                                        self.runtime
-                                            .evaluate_resolved_predicate(expression, resolver)
-                                    })
-                                    .map_err(backend_storage_error)?;
-                                if !accepted {
-                                    gated_filtered = gated_filtered.saturating_add(1);
-                                }
+                                let accepted = value_pipeline.accepts_with(values, |expression, resolver| {
+                                        self.runtime.evaluate_resolved_predicate(expression, resolver)
+                                    }).map_err(backend_storage_error)?;
+                                if !accepted { gated_filtered = gated_filtered.saturating_add(1); }
                                 Ok(accepted)
                             },
                             &mut process_stored,
-                        )
-                        .map_err(storage_engine_error)?;
+                        ).map_err(storage_engine_error)?;
                         scanned = scanned.saturating_add(gated_scanned);
                         filtered = filtered.saturating_add(gated_filtered);
-                    } else {
-                        read.scan_each(
-                            &physical.source.collection,
-                            storage_options,
-                            &mut process_stored,
-                        )
-                        .map_err(storage_engine_error)?;
-                    }
+                    } else { read.scan_each(&physical.source.collection, storage_options, &mut process_stored).map_err(storage_engine_error)?; }
                 }
                 ExecutionStrategy::CollectionScan
             }
             crate::query::PhysicalAccess::PrimaryKeyLookup { id } => {
-                if let Some(stored) = read
-                    .get(&physical.source.collection, &id)
-                    .map_err(storage_engine_error)?
-                {
+                if let Some(stored) = read.get(&physical.source.collection, &id).map_err(storage_engine_error)? {
                     scanned = 1;
                     self.drive_streaming_row(
                         &mut chain,
@@ -3852,8 +3264,7 @@ impl Engine {
                         ExecutionRow::from_stored(stored),
                         None,
                         &mut |row| emit_streamed_row(visitor, count_only, &mut returned, row),
-                    )
-                    .map_err(storage_engine_error)?;
+                    ).map_err(storage_engine_error)?;
                 }
                 ExecutionStrategy::PrimaryKeyLookup
             }
@@ -3861,20 +3272,11 @@ impl Engine {
         ensure_exact_rows(chain.operators, &chain.limit_remaining)?;
         let filtered = filtered.saturating_add(chain.filtered);
         let mut strategies = ExecutionStrategies::default().with(strategy);
-        if partial_used {
-            strategies = strategies.with(ExecutionStrategy::PartialDocuments);
-        }
+        if partial_used { strategies = strategies.with(ExecutionStrategy::PartialDocuments); }
         let statistics = if let Some(alias) = count_alias {
             emit_streaming_count(visitor, alias, returned)?;
-            ExecutionStatistics::streamed_with_strategies(
-                scanned,
-                filtered,
-                1,
-                strategies.with(ExecutionStrategy::StreamingCount),
-            )
-        } else {
-            ExecutionStatistics::streamed_with_strategies(scanned, filtered, returned, strategies)
-        };
+            ExecutionStatistics::streamed_with_strategies(scanned, filtered, 1, strategies.with(ExecutionStrategy::StreamingCount))
+        } else { ExecutionStatistics::streamed_with_strategies(scanned, filtered, returned, strategies) };
         self.observe(physical, statistics, started);
         Ok(Some(statistics))
     }
@@ -3890,7 +3292,7 @@ impl Engine {
     /// fit `budget`: the lookup then keeps its per-row scan. Under `filter`, a probe reading at most `first`
     /// rows per key ([`first_rows_bound`]), rows keyed by a text may be only the first of their key.
     #[allow(clippy::too_many_arguments)]
-    fn build_lookup_index( &self, collection: &CollectionId, equality: &LookupEquality, inner_alias: Option<&str>, outer_alias: Option<&str>, memory: &StageMemory<'_>, filter: Option<&LookupKeyFilter>, first: Option<usize>, ) -> EngineResult<Option<LookupIndex>> {
+    fn build_lookup_index(&self, collection: &CollectionId, equality: &LookupEquality, inner_alias: Option<&str>, outer_alias: Option<&str>, memory: &StageMemory<'_>, filter: Option<&LookupKeyFilter>, first: Option<usize>) -> EngineResult<Option<LookupIndex>> {
         let read = self.storage.read().map_err(storage_engine_error)?;
         let no_outer = Document::new();
         let mut index = LookupIndex { scanned: 0, rows: Vec::new(), buckets: HashMap::default(), numbers: Vec::new(), strings: Vec::new(), missing: Vec::new(), others: Vec::new(), lengths: std::collections::BTreeSet::new(), shapes: HashMap::default() };
@@ -3921,16 +3323,12 @@ impl Engine {
         let mut keep = |id, version, key: Option<(KeyKind, Vec<u8>)>| {
             bytes = bytes.saturating_add(key.as_ref().map_or(0, |(_, key)| key.len()) + 96);
             exceeded |= !memory.fits(bytes);
-            if !exceeded {
-                keyed.push((id, version, key));
-            }
+            if !exceeded { keyed.push((id, version, key)); }
             !exceeded
         };
         let finish = |mut index: LookupIndex, mut keyed: Vec<(DocumentId, DocumentVersion, Option<(KeyKind, Vec<u8>)>)>, exceeded: bool| {
             keyed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-            for (id, version, key) in keyed {
-                index.push(IndexedRow::Pending(ProjectedRowLocator::new(id, version)), key);
-            }
+            for (id, version, key) in keyed { index.push(IndexedRow::Pending(ProjectedRowLocator::new(id, version)), key); }
             Ok((!exceeded).then_some(index))
         };
         // A top-level key is read borrowed: rows a filter rejects cost no
@@ -3938,9 +3336,7 @@ impl Engine {
         if let (false, 1, false) = (key_is_id, key_path.len(), equality.composite()) {
             if let Some(field) = &key_field {
                 if let Some(keyed) = self.lookup_keys_on_batches(collection, field, memory, filter, filter.and(first))? {
-                    let Some((scanned, keyed)) = keyed else {
-                        return Ok(None);
-                    };
+                    let Some((scanned, keyed)) = keyed else { return Ok(None); };
                     index.scanned = scanned;
                     return finish(index, keyed, false);
                 }
@@ -3950,12 +3346,9 @@ impl Engine {
                 read.scan_projected_row_refs_unordered_each(collection, ScanOptions::default(), &layout.storage_fields, &mut |id, version, values| {
                     index.scanned += 1;
                     let key = values.first().and_then(Option::as_ref);
-                    if !filter.is_none_or(|filter| filter.admits_ref(key)) {
-                        return Ok(true);
-                    }
+                    if !filter.is_none_or(|filter| filter.admits_ref(key)) { return Ok(true); }
                     Ok(keep(id, version, key.map(|key| equality_key(&key.to_value()))))
-                })
-                .map_err(storage_engine_error)?;
+                }).map_err(storage_engine_error)?;
                 return finish(index, keyed, exceeded);
             }
         }
@@ -3968,9 +3361,7 @@ impl Engine {
                 let key = if key_is_id {
                     let stored = StoredDocument::new(id, version, Arc::new(partial_document(&layout.expression_fields, values)))?;
                     let value = key_value_of(&ExecutionRow::from_stored(stored));
-                    if !admits(value.as_ref()) {
-                        return Ok(true);
-                    }
+                    if !admits(value.as_ref()) { return Ok(true); }
                     value.as_ref().map(equality_key)
                 } else if let (true, Some(slots)) = (equality.composite(), &slots) {
                     let walk = |slot: usize, path: &[&str]| path[1..].iter().fold(values.get(slot).and_then(Option::as_ref), |value, segment| value.and_then(Value::as_object).and_then(|object| object.get(segment)));
@@ -3978,38 +3369,26 @@ impl Engine {
                     parts.map(|parts| equality_key(&Value::Array(parts.into())))
                 } else {
                     let mut value = values.first().and_then(Option::as_ref);
-                    for segment in &key_path[1..] {
-                        value = value.and_then(Value::as_object).and_then(|object| object.get(segment));
-                    }
-                    if !admits(value) {
-                        return Ok(true);
-                    }
+                    for segment in &key_path[1..] { value = value.and_then(Value::as_object).and_then(|object| object.get(segment)); }
+                    if !admits(value) { return Ok(true); }
                     value.map(equality_key)
                 };
                 Ok(keep(id, version, key))
-            })
-            .map_err(storage_engine_error)?;
+            }).map_err(storage_engine_error)?;
             return finish(index, keyed, exceeded);
         }
         read.scan_each(collection, ScanOptions::default(), &mut |stored| {
             let row = ExecutionRow::from_stored(stored);
             index.scanned += 1;
             let key = key_value_of(&row);
-            if !admits(key.as_ref()) {
-                return Ok(true);
-            }
+            if !admits(key.as_ref()) { return Ok(true); }
             let key = key.as_ref().map(equality_key);
-            bytes = bytes
-                .saturating_add(execution_row_working_bytes(&row).map_err(backend_storage_error)?)
+            bytes = bytes.saturating_add(execution_row_working_bytes(&row).map_err(backend_storage_error)?)
                 .saturating_add(key.as_ref().map_or(0, |(_, key)| key.len()) + 48);
-            if !memory.fits(bytes) {
-                exceeded = true;
-                return Ok(false);
-            }
+            if !memory.fits(bytes) { exceeded = true; return Ok(false); }
             index.push(IndexedRow::Loaded(row), key);
             Ok(true)
-        })
-        .map_err(storage_engine_error)?;
+        }).map_err(storage_engine_error)?;
         Ok((!exceeded).then_some(index))
     }
 
@@ -4019,10 +3398,8 @@ impl Engine {
     /// `None` when the collection cannot be read so; `Some(None)` when the
     /// rows exceed `memory`. Rows keyed by a text are only the first `first` of their key ([`FirstRows`]).
     #[allow(clippy::type_complexity)]
-    fn lookup_keys_on_batches( &self, collection: &CollectionId, field: &crate::query::ExpressionFieldPath, memory: &StageMemory<'_>, filter: Option<&LookupKeyFilter>, first: Option<usize>, ) -> EngineResult<Option<Option<(u64, Vec<(DocumentId, DocumentVersion, Option<(KeyKind, Vec<u8>)>)>)>>> {
-        let Ok(prefix) = PhysicalPlan::new(crate::query::PhysicalSource::collection_scan(collection.clone()), []) else {
-            return Ok(None);
-        };
+    fn lookup_keys_on_batches(&self, collection: &CollectionId, field: &crate::query::ExpressionFieldPath, memory: &StageMemory<'_>, filter: Option<&LookupKeyFilter>, first: Option<usize>) -> EngineResult<Option<Option<(u64, Vec<(DocumentId, DocumentVersion, Option<(KeyKind, Vec<u8>)>)>)>>> {
+        let Ok(prefix) = PhysicalPlan::new(crate::query::PhysicalSource::collection_scan(collection.clone()), []) else { return Ok(None); };
         let fields = std::slice::from_ref(field);
         // The kept rows of the scan's `parts` (all without), and whether they exceeded `memory`.
         type Keyed = Vec<(DocumentId, DocumentVersion, Option<(KeyKind, Vec<u8>)>)>;
@@ -4045,9 +3422,7 @@ impl Engine {
                 };
                 *bytes = bytes.saturating_add(grown);
                 *exceeded |= !memory.fits(*bytes);
-                if *exceeded {
-                    abandon_scan();
-                }
+                if *exceeded { abandon_scan(); }
             };
             let keep = |id, version, key: Option<&crate::storage::ProjectedValueRef<'_>>| keep_at(id, version, key, None);
             let exceeded = || kept.borrow().3;
@@ -4062,9 +3437,7 @@ impl Engine {
                 true,
                 None,
                 &mut |runner, _| {
-                    if exceeded() {
-                        return Ok(());
-                    }
+                    if exceeded() { return Ok(()); }
                     let column = runner.output(0);
                     for &row in &runner.selection {
                         let row = row as usize;
@@ -4073,18 +3446,10 @@ impl Engine {
                         let admits = match (filter, column.and_then(|column| column.code(row))) {
                             (None, _) => true,
                             (Some(filter), Some((words, code))) => {
-                                if dictionary != Some(words) {
-                                    dictionary = Some(words);
-                                    admitted.clear();
-                                    first_of.clear();
-                                }
+                                if dictionary != Some(words) { dictionary = Some(words); admitted.clear(); first_of.clear(); }
                                 let code = code as usize;
-                                if admitted.len() <= code {
-                                    admitted.resize(code + 1, 0);
-                                }
-                                if admitted[code] == 0 {
-                                    admitted[code] = if filter.admits_ref(key().as_ref()) { 1 } else { 2 };
-                                }
+                                if admitted.len() <= code { admitted.resize(code + 1, 0); }
+                                if admitted[code] == 0 { admitted[code] = if filter.admits_ref(key().as_ref()) { 1 } else { 2 }; }
                                 admitted[code] == 1
                             }
                             (Some(filter), None) => filter.admits_ref(key().as_ref()),
@@ -4095,17 +3460,13 @@ impl Engine {
                             let at = match column.and_then(|column| column.code(row)) {
                                 Some((_, code)) if first.is_some() => {
                                     let code = code as usize;
-                                    if first_of.len() <= code {
-                                        first_of.resize(code + 1, u32::MAX);
-                                    }
+                                    if first_of.len() <= code { first_of.resize(code + 1, u32::MAX); }
                                     if first_of[code] == u32::MAX {
                                         if let Some(crate::storage::ProjectedValueRef::String(text)) = key() {
                                             let mut bytes = vec![b's'];
                                             bytes.extend_from_slice(text.as_bytes());
                                             first_of[code] = kept.borrow_mut().1.as_mut().map_or(u32::MAX - 1, |firsts| firsts.of(&bytes) as u32);
-                                        } else {
-                                            first_of[code] = u32::MAX - 1;
-                                        }
+                                        } else { first_of[code] = u32::MAX - 1; }
                                     }
                                     (first_of[code] < u32::MAX - 1).then_some(first_of[code] as usize)
                                 }
@@ -4118,15 +3479,10 @@ impl Engine {
                 },
                 &mut |row| {
                     let key = row.values.first().and_then(Option::as_ref).map(crate::storage::ProjectedValueRef::borrowed);
-                    if !exceeded() && filter.is_none_or(|filter| filter.admits_ref(key.as_ref())) {
-                        keep(row.id, row.version, key.as_ref());
-                    }
+                    if !exceeded() && filter.is_none_or(|filter| filter.admits_ref(key.as_ref())) { keep(row.id, row.version, key.as_ref()); }
                     Ok(())
                 }, parts,
-            )?
-            else {
-                return Ok(None);
-            };
+            )? else { return Ok(None); };
             let (keyed, firsts, _, exceeded) = kept.into_inner();
             Ok(Some(((keyed, firsts, exceeded), statistics)))
         };
@@ -4134,22 +3490,14 @@ impl Engine {
         let stages = self.scan_stages(&prefix, memory)?;
         let (workers, statistics) = match self.on_scan_workers(&prefix, &stages, &|stage, parts| keys_of(stage, Some(parts)))? {
             Some(workers) => workers,
-            None => match keys_of(memory, None)? {
-                Some((keyed, statistics)) => (vec![keyed], statistics),
-                None => return Ok(None),
-            },
+            None => match keys_of(memory, None)? { Some((keyed, statistics)) => (vec![keyed], statistics), None => return Ok(None) },
         };
-        if workers.iter().any(|(_, _, exceeded)| *exceeded) {
-            return Ok(Some(None));
-        }
+        if workers.iter().any(|(_, _, exceeded)| *exceeded) { return Ok(Some(None)); }
         let mut firsts = None::<FirstRows>;
         let mut keyed = Vec::new();
         for (rows, worker_firsts, _) in workers {
             keyed.extend(rows);
-            match (&mut firsts, worker_firsts) {
-                (Some(firsts), Some(other)) => firsts.absorb(other),
-                (none, other) => *none = none.take().or(other),
-            }
+            match (&mut firsts, worker_firsts) { (Some(firsts), Some(other)) => firsts.absorb(other), (none, other) => *none = none.take().or(other) }
         }
         keyed.extend(firsts.into_iter().flat_map(FirstRows::into_keyed));
         // The batches are unordered: restore collection (`_id`) order.
@@ -4159,7 +3507,7 @@ impl Engine {
 
     /// Runs the lookup sub-pipeline for one outer row over the indexed rows
     /// that can match it, in collection order, exactly as a full scan would.
-    fn probe_lookup_index( &self, collection: &CollectionId, index: &LookupIndex, equality: &LookupEquality, pipeline: &PhysicalSubPipeline, lookup_context: Option<(&Document, Option<&str>, Option<&str>)>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<ExecutionStatistics> {
+    fn probe_lookup_index(&self, collection: &CollectionId, index: &LookupIndex, equality: &LookupEquality, pipeline: &PhysicalSubPipeline, lookup_context: Option<(&Document, Option<&str>, Option<&str>)>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<ExecutionStatistics> {
         let (outer, inner_alias, outer_alias) = lookup_context.expect("a lookup probe has an outer row");
         let no_inner = Document::new();
         let fields = crate::query::LookupFields { inner: &no_inner, inner_alias, outer, outer_alias };
@@ -4179,31 +3527,20 @@ impl Engine {
                 IndexedRow::Loaded(_) => None,
             }));
             loaded.clear();
-            read.get_each(collection, &ids, &mut |_, stored| {
-                loaded.push(stored.map(ExecutionRow::from_stored));
-                Ok(true)
-            })
-            .map_err(storage_engine_error)?;
+            read.get_each(collection, &ids, &mut |_, stored| { loaded.push(stored.map(ExecutionRow::from_stored)); Ok(true) }).map_err(storage_engine_error)?;
             let mut pending = loaded.drain(..);
             for position in chunk {
                 let row = match &index.rows[*position as usize] {
                     IndexedRow::Loaded(row) => row.clone(),
                     // A row changed or deleted since the index was built is skipped.
-                    IndexedRow::Pending(locator) => match pending.next().flatten() {
-                        Some(row) if row.version() == locator.version() => row,
-                        _ => continue,
-                    },
+                    IndexedRow::Pending(locator) => match pending.next().flatten() { Some(row) if row.version() == locator.version() => row, _ => continue },
                 };
-                let more = self
-                    .drive_streaming_row(&mut chain, 0, row, lookup_context, &mut |row| {
+                let more = self.drive_streaming_row(&mut chain, 0, row, lookup_context, &mut |row| {
                         visitor(row).map_err(backend_storage_error)?;
                         returned = returned.saturating_add(1);
                         Ok(())
-                    })
-                    .map_err(storage_engine_error)?;
-                if !more {
-                    break 'chunks;
-                }
+                    }).map_err(storage_engine_error)?;
+                if !more { break 'chunks; }
             }
         }
         ensure_exact_rows(pipeline.operators(), &chain.limit_remaining)?;
@@ -4213,7 +3550,7 @@ impl Engine {
     /// An order-free union branch read as a main pipeline, on batches when
     /// its stages allow, its rows marked as union rows. `None` when it cannot
     /// run so (nothing was emitted).
-    fn stream_union_batches( &self, collection: &CollectionId, pipeline: &PhysicalSubPipeline, consumer_demand: Option<&[crate::query::ExpressionFieldPath]>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
+    fn stream_union_batches(&self, collection: &CollectionId, pipeline: &PhysicalSubPipeline, consumer_demand: Option<&[crate::query::ExpressionFieldPath]>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
         let Ok(plan) = PhysicalPlan::new(crate::query::PhysicalSource::collection_scan(collection.clone()), pipeline.operators().iter().cloned()) else {
             return Ok(None);
         };
@@ -4224,7 +3561,7 @@ impl Engine {
     /// Streams a lookup or union sub-pipeline. `union_demand` is `Some` for a
     /// union branch (rows marked as union rows) and, when it lists fields,
     /// lets the branch decode only those fields from an unordered cursor.
-    fn stream_bounded_secondary_pipeline( &self, collection: &CollectionId, pipeline: &PhysicalSubPipeline, lookup_context: Option<(&Document, Option<&str>, Option<&str>)>, union_demand: Option<&[crate::query::ExpressionFieldPath]>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<ExecutionStatistics> {
+    fn stream_bounded_secondary_pipeline(&self, collection: &CollectionId, pipeline: &PhysicalSubPipeline, lookup_context: Option<(&Document, Option<&str>, Option<&str>)>, union_demand: Option<&[crate::query::ExpressionFieldPath]>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<ExecutionStatistics> {
         let union_origin = lookup_context.is_none();
         let read = self.storage.read().map_err(storage_engine_error)?;
         let operators = pipeline.operators();
@@ -4234,46 +3571,29 @@ impl Engine {
                 let branch = PhysicalPlan::new(crate::query::PhysicalSource::collection_scan(collection.clone()), operators.iter().cloned()).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?;
                 return self.stream_rows(&branch, None, |row| visitor(row.into_union()));
             }
-            return Err(EngineError::execution(ExecutionError::evaluation(
-                "secondary pipeline contains an operator without a bounded streaming executor",
-            )));
+            return Err(EngineError::execution(ExecutionError::evaluation("secondary pipeline contains an operator without a bounded streaming executor")));
         }
 
         let mut chain = StreamingRowChain::new(operators);
         let mut scanned = 0u64;
         let mut returned = 0u64;
 
-        if chain.has_empty_bound() {
-            return Ok(ExecutionStatistics::streamed_pipeline(
-                0,
-                0,
-                0,
-                ExecutionStrategy::CollectionScan,
-            ));
-        }
+        if chain.has_empty_bound() { return Ok(ExecutionStatistics::streamed_pipeline(0, 0, 0, ExecutionStrategy::CollectionScan)); }
 
         // Preserve stage order while pushing only the two trivially safe bounded
         // windows into Storage. This matters for UNION's common skip+limit branch
         // and for LOOKUP prefixes such as `limit N | where ...`.
         let requested_window = match operators {
             [PhysicalOperator::Limit { count }] => Some(*count),
-            [PhysicalOperator::Skip { count: skip }, PhysicalOperator::Limit { count: limit }] => {
-                Some((*skip).saturating_add(*limit))
-            }
+            [PhysicalOperator::Skip { count: skip }, PhysicalOperator::Limit { count: limit }] => { Some((*skip).saturating_add(*limit)) }
             [PhysicalOperator::Limit { count }, ..] => Some(*count),
             _ => None,
         };
-        let options = requested_window.map_or_else(crate::storage::ScanOptions::default, |count| {
-            crate::storage::ScanOptions::default().with_limit(count)
-        });
+        let options = requested_window.map_or_else(crate::storage::ScanOptions::default, |count| { crate::storage::ScanOptions::default().with_limit(count) });
 
         let mut process = |stored: StoredDocument| {
             scanned = scanned.saturating_add(1);
-            let row = if union_origin {
-                ExecutionRow::from_union(stored)
-            } else {
-                ExecutionRow::from_stored(stored)
-            };
+            let row = if union_origin { ExecutionRow::from_union(stored) } else { ExecutionRow::from_stored(stored) };
             self.drive_streaming_row(&mut chain, 0, row, lookup_context, &mut |row| {
                 visitor(row).map_err(backend_storage_error)?;
                 returned = returned.saturating_add(1);
@@ -4290,22 +3610,14 @@ impl Engine {
                     &layout.storage_fields,
                     0,
                     &mut |_| Ok(true),
-                    &mut |id, version, values| {
-                        process(StoredDocument::new(id, version, Arc::new(partial_document(&layout.expression_fields, values)))?)
-                    },
+                    &mut |id, version, values| { process(StoredDocument::new(id, version, Arc::new(partial_document(&layout.expression_fields, values)))?) },
                 )
             }
             None => read.scan_each(collection, options, &mut process),
-        }
-        .map_err(storage_engine_error)?;
+        }.map_err(storage_engine_error)?;
         ensure_exact_rows(operators, &chain.limit_remaining)?;
 
-        Ok(ExecutionStatistics::streamed_pipeline(
-            scanned,
-            chain.filtered,
-            returned,
-            ExecutionStrategy::CollectionScan,
-        ))
+        Ok(ExecutionStatistics::streamed_pipeline(scanned, chain.filtered, returned, ExecutionStrategy::CollectionScan))
     }
 
     /// Drives one source row through `chain.operators[start..]`, handing
@@ -4316,7 +3628,7 @@ impl Engine {
     /// following stages in input order, so an expanding stage streams
     /// mid-chain like any row-local stage. Returns whether the scan should
     /// continue, `false` once a declared row bound is exhausted.
-    fn drive_streaming_row( &self, chain: &mut StreamingRowChain<'_>, start: usize, row: ExecutionRow, lookup_context: Option<(&Document, Option<&str>, Option<&str>)>, emit: &mut dyn FnMut(ExecutionRow) -> Result<(), StorageError>, ) -> Result<bool, StorageError> {
+    fn drive_streaming_row(&self, chain: &mut StreamingRowChain<'_>, start: usize, row: ExecutionRow, lookup_context: Option<(&Document, Option<&str>, Option<&str>)>, emit: &mut dyn FnMut(ExecutionRow) -> Result<(), StorageError>) -> Result<bool, StorageError> {
         let mut stop_after_row = false;
         let mut pending = vec![(start, row)];
 
@@ -4327,10 +3639,7 @@ impl Engine {
                 if let Some(remaining) = chain.limit_remaining[index].as_mut() {
                     let exact = operator.execution_properties().exact_rows();
                     if *remaining == 0 {
-                        return match exact {
-                            Some(expected) => Err(backend_storage_error(exact_rows_error(operator, expected, "more"))),
-                            None => Ok(false),
-                        };
+                        return match exact { Some(expected) => Err(backend_storage_error(exact_rows_error(operator, expected, "more"))), None => Ok(false) };
                     }
                     *remaining -= 1;
                     stop_after_row |= *remaining == 0 && exact.is_none();
@@ -4346,18 +3655,11 @@ impl Engine {
                                 &crate::query::LookupFields { inner: &evaluation, inner_alias, outer, outer_alias },
                             ),
                             None => self.runtime.evaluate_predicate(predicate, &evaluation),
-                        }
-                        .map_err(backend_storage_error)?;
-                        if !accepted {
-                            chain.filtered = chain.filtered.saturating_add(1);
-                            continue 'rows;
-                        }
+                        }.map_err(backend_storage_error)?;
+                        if !accepted { chain.filtered = chain.filtered.saturating_add(1); continue 'rows; }
                     }
                     PhysicalOperator::Select { fields } => {
-                        let selected = self
-                            .runtime
-                            .apply_select(fields, &row.stage_input(needs_id))
-                            .map_err(backend_storage_error)?;
+                        let selected = self.runtime.apply_select(fields, &row.stage_input(needs_id)).map_err(backend_storage_error)?;
                         row.replace_document(selected, false);
                     }
                     // A `derive` changes the row's own document: copied only when shared.
@@ -4367,22 +3669,12 @@ impl Engine {
                         document.remove("_id");
                     }
                     PhysicalOperator::Custom { writes: false, stage, .. } if !matches!(stage, Some(crate::query::Stage::Sample | crate::query::Stage::Window | crate::query::Stage::Fill)) => {
-                        match operator
-                            .apply_custom(self.runtime.as_ref(), &row.stage_input(needs_id), lookup_context)
-                            .map_err(backend_storage_error)?
-                        {
+                        match operator.apply_custom(self.runtime.as_ref(), &row.stage_input(needs_id), lookup_context).map_err(backend_storage_error)? {
                             crate::query::CustomOperatorResult::Keep => {}
-                            crate::query::CustomOperatorResult::Replace(document) => {
-                                row.replace_document(document, false);
-                            }
-                            crate::query::CustomOperatorResult::Discard => {
-                                chain.filtered = chain.filtered.saturating_add(1);
-                                continue 'rows;
-                            }
+                            crate::query::CustomOperatorResult::Replace(document) => { row.replace_document(document, false); }
+                            crate::query::CustomOperatorResult::Discard => { chain.filtered = chain.filtered.saturating_add(1); continue 'rows; }
                             crate::query::CustomOperatorResult::Expand(documents) => {
-                                if documents.is_empty() {
-                                    chain.filtered = chain.filtered.saturating_add(1);
-                                }
+                                if documents.is_empty() { chain.filtered = chain.filtered.saturating_add(1); }
                                 // Reversed onto the stack so the first item is
                                 // processed first; each keeps the source row identity.
                                 pending.extend(documents.into_iter().rev().map(|document| {
@@ -4396,11 +3688,7 @@ impl Engine {
                     }
                     PhysicalOperator::Skip { .. } => {
                         let remaining = chain.skip_remaining[index].as_mut().expect("skip state");
-                        if *remaining > 0 {
-                            *remaining -= 1;
-                            chain.filtered = chain.filtered.saturating_add(1);
-                            continue 'rows;
-                        }
+                        if *remaining > 0 { *remaining -= 1; chain.filtered = chain.filtered.saturating_add(1); continue 'rows; }
                     }
                     PhysicalOperator::Limit { .. } | PhysicalOperator::Delete => {}
                     // Writing stages, run by a write (see `execute`).
@@ -4423,12 +3711,8 @@ impl Engine {
     /// Returns whether the governed blocking streaming executor supports this plan shape.
     #[must_use]
     pub fn supports_governed_blocking_streaming(&self, physical: &PhysicalPlan) -> bool {
-        if self.is_virtual(&physical.source.collection) || physical.is_write() || physical.is_memory_streaming() {
-            return false;
-        }
-        let Some(shape) = governed_shape(physical.operators()) else {
-            return false;
-        };
+        if self.is_virtual(&physical.source.collection) || physical.is_write() || physical.is_memory_streaming() { return false; }
+        let Some(shape) = governed_shape(physical.operators()) else { return false; };
         // A pivot is bounded only when the runtime can aggregate it incrementally.
         physical.operators()[shape.blocking_index..shape.core_end].iter().chain(shape.rest).all(|operator| match operator {
             PhysicalOperator::Pivot { specification } => self.runtime.incremental_pivot_accumulator(specification).is_ok(),
@@ -4440,13 +3724,11 @@ impl Engine {
     /// fields to a consumer reading `downstream`: leading filters gate the
     /// projected scan, the other stages run on slots, and no document is
     /// built. `None` when a stage or field does not allow it.
-    fn stream_slot_rows( &self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], visitor: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
+    fn stream_slot_rows(&self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], visitor: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
         let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else {
             return self.stream_document_rows(prefix, downstream, visitor);
         };
-        if self.is_virtual(&prefix.source.collection) {
-            return Ok(None);
-        }
+        if self.is_virtual(&prefix.source.collection) { return Ok(None); }
         let read = self.storage.read().map_err(storage_engine_error)?;
         let Some((gate, program)) = slot_prefix(read.as_ref(), prefix, downstream, true)? else {
             drop(read);
@@ -4462,12 +3744,9 @@ impl Engine {
             gate.gate_field_count,
             &mut |values| {
                 scanned = scanned.saturating_add(1);
-                let accepted = gate
-                    .accepts_with(values, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
+                let accepted = gate.accepts_with(values, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
                     .map_err(backend_storage_error)?;
-                if !accepted {
-                    filtered = filtered.saturating_add(1);
-                }
+                if !accepted { filtered = filtered.saturating_add(1); }
                 Ok(accepted)
             },
             &mut |id, version, values| {
@@ -4485,17 +3764,14 @@ impl Engine {
                         })
                     },
                 );
-                if let Some(failure) = visit_failure {
-                    return Err(backend_storage_error(failure));
-                }
+                if let Some(failure) = visit_failure { return Err(backend_storage_error(failure)); }
                 match emitted.map_err(backend_storage_error)? {
                     0 => slot_filtered = slot_filtered.saturating_add(1),
                     rows => returned = returned.saturating_add(rows),
                 }
                 Ok(true)
             },
-        )
-        .map_err(storage_engine_error)?;
+        ).map_err(storage_engine_error)?;
         Ok(Some(ExecutionStatistics::streamed_with_strategies(
             scanned,
             filtered.saturating_add(slot_filtered),
@@ -4506,7 +3782,7 @@ impl Engine {
 
     /// The output documents of any streaming `prefix`, handed as slot rows
     /// holding `downstream`: the path for prefixes that do not run on slots.
-    fn stream_document_rows( &self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], visitor: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
+    fn stream_document_rows(&self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], visitor: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
         let mut values = Vec::with_capacity(downstream.len());
         self.stream_read_pipeline(prefix, &mut |stored| {
             values.clear();
@@ -4522,7 +3798,7 @@ impl Engine {
     /// every row when the stages cannot run on batches, go to `on_row`.
     /// The field order is that of [`SlotRowRef::fields`]. Without
     /// `locators`, rows may carry [`NO_LOCATOR`].
-    fn stream_slot_batches( &self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], keyed: &[crate::query::ExpressionFieldPath], locators: bool, on_batch: &mut dyn FnMut(&crate::query::BatchRunner, &[crate::query::ExpressionFieldPath]) -> EngineResult<()>, on_row: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
+    fn stream_slot_batches(&self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], keyed: &[crate::query::ExpressionFieldPath], locators: bool, on_batch: &mut dyn FnMut(&crate::query::BatchRunner, &[crate::query::ExpressionFieldPath]) -> EngineResult<()>, on_row: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
         self.stream_slot_batches_gated(prefix, downstream, keyed, locators, None, on_batch, on_row, None)
     }
 
@@ -4531,14 +3807,12 @@ impl Engine {
     /// columns), when each is a source ([`scan_batched`]) and no stage runs
     /// before (whose errors and dropped rows a refused block would skip), or,
     /// for a gate that only refuses, only filters that cannot fail.
-    fn stream_slot_batches_gated( &self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], keyed: &[crate::query::ExpressionFieldPath], locators: bool, gate_on: Option<BlockGateOn<'_>>, on_batch: &mut dyn FnMut(&crate::query::BatchRunner, &[crate::query::ExpressionFieldPath]) -> EngineResult<()>, on_row: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>, parts: Option<&ScanParts<'_>>, ) -> EngineResult<Option<ExecutionStatistics>> {
+    fn stream_slot_batches_gated(&self, prefix: &PhysicalPlan, downstream: &[crate::query::ExpressionFieldPath], keyed: &[crate::query::ExpressionFieldPath], locators: bool, gate_on: Option<BlockGateOn<'_>>, on_batch: &mut dyn FnMut(&crate::query::BatchRunner, &[crate::query::ExpressionFieldPath]) -> EngineResult<()>, on_row: &mut dyn FnMut(SlotRowRef<'_>) -> EngineResult<()>, parts: Option<&ScanParts<'_>>) -> EngineResult<Option<ExecutionStatistics>> {
         // A worker of a parallel scan reads its parts in batches, or not at all.
         let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else {
             return if parts.is_some() { Ok(None) } else { self.stream_document_rows(prefix, downstream, on_row) };
         };
-        if self.is_virtual(&prefix.source.collection) {
-            return Ok(None);
-        }
+        if self.is_virtual(&prefix.source.collection) { return Ok(None); }
         let owned = match parts { Some(_) => None, None => Some(self.storage.read().map_err(storage_engine_error)?) };
         let read: &dyn StorageRead = match (parts, &owned) { (Some(parts), _) => parts.read, (None, Some(owned)) => owned.as_ref(), (None, None) => unreachable!("a read of its own without parts") };
         let Some((gate, program)) = slot_prefix(read, prefix, downstream, false)? else {
@@ -4559,10 +3833,7 @@ impl Engine {
         // A gate that only refuses blocks may sit behind filters that cannot
         // fail: they would only drop rows.
         let behind = |refuses: bool| -> EngineResult<bool> { Ok(prefix.operators().is_empty() || (refuses && only_total_filters(read, prefix)?)) };
-        let gate_on = match gate_on {
-            Some(gate) if gate.3 || behind(gate.2)? => Some(gate),
-            _ => None,
-        };
+        let gate_on = match gate_on { Some(gate) if gate.3 || behind(gate.2)? => Some(gate), _ => None };
         let mut consumer = gate_on.and_then(|(fields, admit, _, _, groups)| {
             let columns = fields.iter().map(|field| sources.iter().position(|source| source == field)).collect::<Option<Vec<_>>>()?;
             let mask = (0..sources.len()).map(|source| columns.contains(&source)).collect::<Vec<_>>();
@@ -4572,10 +3843,7 @@ impl Engine {
         let scanned = scan_batched(
             read,
             &prefix.source.collection,
-            {
-                let options = reusable_projected_scan_options(options, prefix, &gate);
-                if locators { options } else { options.without_locators() }
-            },
+            { let options = reusable_projected_scan_options(options, prefix, &gate); if locators { options } else { options.without_locators() } },
             &gate.layout.storage_fields,
             &batch,
             crate::query::GroupPruning::new(prefix.operators(), &gate.layout.storage_fields).as_ref(),
@@ -4584,33 +3852,23 @@ impl Engine {
                 let passed = runner.selection.len() as u64;
                 filtered.set(filtered.get() + runner.dropped() as u64);
                 returned.set(returned.get() + passed);
-                on_batch(runner, &program.fields).map_err(backend_storage_error)
-                    .map(|()| true)
+                on_batch(runner, &program.fields).map_err(backend_storage_error).map(|()| true)
             },
             &mut |id, version, values| {
-                let accepted = gate
-                    .accepts_with(values, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
+                let accepted = gate.accepts_with(values, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
                     .map_err(backend_storage_error)?;
-                if !accepted {
-                    filtered.set(filtered.get() + 1);
-                    return Ok(true);
-                }
+                if !accepted { filtered.set(filtered.get() + 1); return Ok(true); }
                 row.clear();
                 row.extend_from_slice(values);
                 row.resize(program.width(), None);
-                let kept = program
-                    .run(&mut row, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
+                let kept = program.run(&mut row, |expression, resolver| self.runtime.evaluate_resolved_predicate(expression, resolver))
                     .map_err(backend_storage_error)?;
-                if !kept {
-                    filtered.set(filtered.get() + 1);
-                    return Ok(true);
-                }
+                if !kept { filtered.set(filtered.get() + 1); return Ok(true); }
                 (on_row.borrow_mut())(SlotRowRef { id, version, fields: &program.fields, values: &row }).map_err(backend_storage_error)?;
                 returned.set(returned.get() + 1);
                 Ok(true)
             }, parts, false
-        )
-        .map_err(storage_engine_error)?;
+        ).map_err(storage_engine_error)?;
         Ok(Some(ExecutionStatistics::streamed_with_strategies(
             scanned,
             filtered.get(),
@@ -4625,14 +3883,14 @@ impl Engine {
     /// Replaces rows read as partial documents with their complete stored
     /// documents run through `prefix` again, so computed fields match the
     /// complete-document pipeline. Rows changed or deleted since are dropped.
-    fn hydrate_replayed_rows( &self, prefix: &PhysicalPlan, rows: Vec<ExecutionRow>, ) -> EngineResult<Vec<ExecutionRow>> {
+    fn hydrate_replayed_rows(&self, prefix: &PhysicalPlan, rows: Vec<ExecutionRow>) -> EngineResult<Vec<ExecutionRow>> {
         self.hydrate_replayed(prefix, rows.iter().map(|row| (*row.id(), row.version())))
     }
 
     /// Loads each retained row by identity and replays the prefix on it, so a
     /// consumer that ranked or sampled partial rows returns complete ones.
     /// A row changed since it was read is dropped, as a scan would not see it.
-    fn hydrate_replayed( &self, prefix: &PhysicalPlan, locators: impl IntoIterator<Item = (DocumentId, DocumentVersion)>, ) -> EngineResult<Vec<ExecutionRow>> {
+    fn hydrate_replayed(&self, prefix: &PhysicalPlan, locators: impl IntoIterator<Item = (DocumentId, DocumentVersion)>) -> EngineResult<Vec<ExecutionRow>> {
         let mut hydrated = Vec::new();
         self.hydrate_replayed_each(prefix, locators, &mut |row| { hydrated.push(row); Ok(()) })?;
         Ok(hydrated)
@@ -4641,15 +3899,13 @@ impl Engine {
     /// [`Self::hydrate_replayed`], each row handed to `visitor` in the order
     /// given: rows are read [`HYDRATE_CHUNK`] at a time (in identifier order
     /// within a chunk), so memory holds one chunk whatever their count.
-    fn hydrate_replayed_each( &self, prefix: &PhysicalPlan, locators: impl IntoIterator<Item = (DocumentId, DocumentVersion)>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<()> {
+    fn hydrate_replayed_each(&self, prefix: &PhysicalPlan, locators: impl IntoIterator<Item = (DocumentId, DocumentVersion)>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<()> {
         let read = self.storage.read().map_err(storage_engine_error)?;
         let mut chain = StreamingRowChain::new(prefix.operators());
         let mut locators = locators.into_iter();
         loop {
             let chunk = locators.by_ref().take(HYDRATE_CHUNK).collect::<Vec<_>>();
-            if chunk.is_empty() {
-                return Ok(());
-            }
+            if chunk.is_empty() { return Ok(()); }
             let mut order = (0..chunk.len()).collect::<Vec<_>>();
             order.sort_unstable_by_key(|position| chunk[*position].0);
             let ids = order.iter().map(|position| chunk[*position].0).collect::<Vec<_>>();
@@ -4658,14 +3914,12 @@ impl Engine {
                 let position = order[index];
                 loaded[position] = stored.filter(|stored| stored.version() == chunk[position].1);
                 Ok(true)
-            })
-            .map_err(storage_engine_error)?;
+            }).map_err(storage_engine_error)?;
             for stored in loaded.into_iter().flatten() {
                 let mut failure = None;
                 self.drive_streaming_row(&mut chain, 0, ExecutionRow::from_stored(stored), None, &mut |row| {
                     visitor(row).map_err(|error| { let storage = backend_storage_error(&error); failure = Some(error); storage })
-                })
-                .map_err(|error| failure.take().unwrap_or_else(|| storage_engine_error(error)))?;
+                }).map_err(|error| failure.take().unwrap_or_else(|| storage_engine_error(error)))?;
             }
         }
     }
@@ -4682,24 +3936,16 @@ impl Engine {
     /// reloaded in that order. A consumer that declares the fields it reads
     /// gets them from the slots instead, as partial documents. `None` once
     /// the kept values exceed the stage's memory.
-    fn try_slot_sort( &self, prefix: &PhysicalPlan, keys: &[crate::query::SortKey], memory: &StageMemory<'_>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
-        let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else {
-            return Ok(None);
-        };
+    fn try_slot_sort(&self, prefix: &PhysicalPlan, keys: &[crate::query::SortKey], memory: &StageMemory<'_>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
+        let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else { return Ok(None); };
         // Reloaded rows are complete, whatever the consumer reads of them.
-        if keys.is_empty() || !prefix.operators().iter().all(replays_one_row) {
-            return Ok(None);
-        }
+        if keys.is_empty() || !prefix.operators().iter().all(replays_one_row) { return Ok(None); }
         let reverse = matches!(options.direction(), crate::storage::ScanDirection::Reverse);
         // The keys come first in the slots, then the other fields the
         // consumer reads.
         let mut key_fields = keys.iter().map(|key| key.field.clone()).collect::<Vec<_>>();
         let consumer = prefix.field_demand();
-        for field in consumer.unwrap_or_default() {
-            if !key_fields.contains(field) {
-                key_fields.push(field.clone());
-            }
-        }
+        for field in consumer.unwrap_or_default() { if !key_fields.contains(field) { key_fields.push(field.clone()); } }
         let slots = (0..key_fields.len()).collect::<Vec<_>>();
         let rows = std::cell::RefCell::new(Vec::<(Vec<Option<Value>>, DocumentId, DocumentVersion)>::new());
         let bytes = std::cell::Cell::new(0usize);
@@ -4719,9 +3965,7 @@ impl Engine {
             &[],
             true,
             &mut |runner, fields| {
-                if !memory.fits(bytes.get()) {
-                    return Ok(());
-                }
+                if !memory.fits(bytes.get()) { return Ok(()); }
                 let columns = positions_of(fields).into_iter().map(|position| runner.output(position)).collect::<Vec<_>>();
                 let mut values = Vec::with_capacity(columns.len());
                 for &row in &runner.selection {
@@ -4736,13 +3980,8 @@ impl Engine {
                 let values = positions_of(row.fields).into_iter().map(|position| row.values[position].as_ref().map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
                 keep(&values, row.id, row.version)
             },
-        )?
-        else {
-            return Ok(None);
-        };
-        if !memory.fits(bytes.get()) {
-            return Ok(None);
-        }
+        )? else { return Ok(None); };
+        if !memory.fits(bytes.get()) { return Ok(None); }
         let rows = sorted(rows.into_inner(), |left, right| Ok(crate::query::compare_owned_projected_rows(keys, &left.0, &right.0)?.then(if reverse { right.1.cmp(&left.1) } else { left.1.cmp(&right.1) })))?;
         let mut returned = 0u64;
         if consumer.is_some() {
@@ -4752,9 +3991,7 @@ impl Engine {
                 visitor(ExecutionRow::from_stored(StoredDocument::new(id, version, document).map_err(storage_engine_error)?))?;
                 returned += 1;
             }
-        } else {
-            self.hydrate_replayed_each(prefix, rows.into_iter().map(|(_, id, version)| (id, version)), &mut |row| { returned += 1; visitor(row) })?;
-        }
+        } else { self.hydrate_replayed_each(prefix, rows.into_iter().map(|(_, id, version)| (id, version)), &mut |row| { returned += 1; visitor(row) })?; }
         Ok(Some(ExecutionStatistics::streamed_with_strategies(
             prefix_stats.scanned(),
             prefix_stats.filtered(),
@@ -4763,21 +4000,16 @@ impl Engine {
         )))
     }
 
-    fn try_slot_top_n( &self, prefix: &PhysicalPlan, keys: &[crate::query::SortKey], limit: usize, memory: &StageMemory<'_>, ) -> EngineResult<Option<(Vec<ExecutionRow>, ExecutionStatistics)>> {
+    fn try_slot_top_n(&self, prefix: &PhysicalPlan, keys: &[crate::query::SortKey], limit: usize, memory: &StageMemory<'_>) -> EngineResult<Option<(Vec<ExecutionRow>, ExecutionStatistics)>> {
         // Reloaded rows are complete, whatever the consumer reads of them.
-        if limit == 0 || keys.len() > 4 || !prefix.operators().iter().all(replays_one_row) {
-            return Ok(None);
-        }
+        if limit == 0 || keys.len() > 4 || !prefix.operators().iter().all(replays_one_row) { return Ok(None); }
         // Each worker of a parallel scan keeps the first rows of its parts: a row among the first of all is among
         // the first of its worker's, ties in scan order ([`BoundedProjectedTopN::merged`]).
         let seed = self.top_n_seed(prefix, keys, limit)?;
         let stages = self.scan_stages(prefix, memory)?;
         let (top, prefix_stats) = match self.on_scan_workers(prefix, &stages, &|_, parts| self.slot_top_n(prefix, keys, limit, Some(parts), seed.as_ref()))? {
             Some((workers, statistics)) => (BoundedProjectedTopN::merged(keys, limit, workers).map_err(EngineError::execution)?, statistics),
-            None => match self.slot_top_n(prefix, keys, limit, None, seed.as_ref())? {
-                Some(top) => top,
-                None => return Ok(None),
-            },
+            None => match self.slot_top_n(prefix, keys, limit, None, seed.as_ref())? { Some(top) => top, None => return Ok(None) },
         };
         let winners = top.into_sorted_winners(keys).map_err(EngineError::execution)?;
         let rows = self.hydrate_replayed(prefix, winners.iter().map(|winner| (*winner.id(), winner.version())))?;
@@ -4806,17 +4038,13 @@ impl Engine {
     /// collection of one part.
     fn top_n_seed(&self, prefix: &PhysicalPlan, keys: &[crate::query::SortKey], limit: usize) -> EngineResult<Option<TopBound>> {
         let (Some(first), crate::query::PhysicalAccess::CollectionScan { .. }) = (keys.first(), &prefix.source.access) else { return Ok(None) };
-        if first.field.len() != 1 || self.is_virtual(&prefix.source.collection) {
-            return Ok(None);
-        }
+        if first.field.len() != 1 || self.is_virtual(&prefix.source.collection) { return Ok(None); }
         let read = self.storage.read().map_err(storage_engine_error)?;
         let Some(shared) = read.shared().filter(|_| read.supports_projected_blocks()) else { return Ok(None) };
         let collection = &prefix.source.collection;
         // The last part holds the rows outside segments, which have no facts.
         let parts = shared.scan_parts(collection).saturating_sub(1);
-        if parts < 2 {
-            return Ok(None);
-        }
+        if parts < 2 { return Ok(None); }
         let field = [crate::FieldPath::parse(first.field.first()).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?];
         let descending = matches!(first.direction, crate::query::SortDirection::Descending);
         let better = |left: &Value, right: &Value| crate::model::compare::compare_for_sort(left, right).ok().map(|ordering| if descending { ordering.reverse() } else { ordering });
@@ -4830,9 +4058,7 @@ impl Engine {
                 groups.borrow_mut().push(told.clone());
                 if let Some(value) = told {
                     let mut best = best.borrow_mut();
-                    if best.as_ref().is_none_or(|best| better(&value, best) == Some(std::cmp::Ordering::Less)) {
-                        *best = Some(value);
-                    }
+                    if best.as_ref().is_none_or(|best| better(&value, best) == Some(std::cmp::Ordering::Less)) { *best = Some(value); }
                 }
                 true
             };
@@ -4848,25 +4074,19 @@ impl Engine {
         let mut failed = false;
         ranked.sort_by(|(left, _), (right, _)| better(left, right).unwrap_or_else(|| { failed = true; std::cmp::Ordering::Equal }));
         // When the scan meets the best value in its first part, its own bound tightens as soon.
-        if failed || ranked.is_empty() || first_scanned.is_some_and(|first| better(&ranked[0].0, &first) != Some(std::cmp::Ordering::Less)) {
-            return Ok(None);
-        }
+        if failed || ranked.is_empty() || first_scanned.is_some_and(|first| better(&ranked[0].0, &first) != Some(std::cmp::Ordering::Less)) { return Ok(None); }
         // A seed pays when it spares the scan row groups: at least half of them must hold only first keys worse
         // than its own, which is at best the best of all.
         let groups = groups.into_inner();
         let spares = |first: &Value| groups.iter().flatten().filter(|value| better(value, first) == Some(std::cmp::Ordering::Greater)).count() * 2 >= groups.len();
-        if !spares(&ranked[0].0) {
-            return Ok(None);
-        }
+        if !spares(&ranked[0].0) { return Ok(None); }
         let mut top = BoundedProjectedTopN::new(limit);
         for (_, part) in ranked.iter().take(TOP_N_SEED_PARTS) {
             let next = std::sync::atomic::AtomicUsize::new(*part);
             let one = ScanParts { read: shared.as_ref(), next: &next, count: part + 1 };
             let Some((kept, _)) = self.slot_top_n(prefix, keys, limit, Some(&one), None)? else { return Ok(None) };
             top = BoundedProjectedTopN::merged(keys, limit, vec![top, kept]).map_err(EngineError::execution)?;
-            if let Some(worst) = top.boundary() {
-                return Ok(worst.first().cloned().flatten().filter(|first| spares(first)).map(|_| TopBound::seeded(&top)));
-            }
+            if let Some(worst) = top.boundary() { return Ok(worst.first().cloned().flatten().filter(|first| spares(first)).map(|_| TopBound::seeded(&top))); }
         }
         Ok(None)
     }
@@ -4915,13 +4135,9 @@ impl Engine {
                 let mut bound = bound_of(&top);
                 for &row in &runner.selection {
                     let row = row as usize;
-                    if bound.rejects(keys, &columns, row) {
-                        continue;
-                    }
+                    if bound.rejects(keys, &columns, row) { continue; }
                     let mut values: [Option<ProjectedValueRef<'_>>; MAX_KEYS] = [None, None, None, None];
-                    for (value, column) in values.iter_mut().zip(&columns) {
-                        *value = column.and_then(|column| column.value_ref(row));
-                    }
+                    for (value, column) in values.iter_mut().zip(&columns) { *value = column.and_then(|column| column.value_ref(row)); }
                     let (id, version) = runner.id(row);
                     top.push_refs(keys, &KEY_SLOTS[..keys.len()], (id, version, part()), &values[..keys.len()]).map_err(EngineError::execution)?;
                     bound = bound_of(&top);
@@ -4931,16 +4147,10 @@ impl Engine {
             &mut |row| {
                 let positions = positions.get_or_insert_with(|| positions_of(row.fields));
                 let mut values: [Option<ProjectedValueRef<'_>>; MAX_KEYS] = [None, None, None, None];
-                for (value, position) in values.iter_mut().zip(positions.iter()) {
-                    *value = row.values[*position].as_ref().map(ProjectedValueRef::borrowed);
-                }
-                top.borrow_mut().push_refs(keys, &KEY_SLOTS[..keys.len()], (row.id, row.version, part()), &values[..keys.len()])
-                    .map_err(EngineError::execution)
+                for (value, position) in values.iter_mut().zip(positions.iter()) { *value = row.values[*position].as_ref().map(ProjectedValueRef::borrowed); }
+                top.borrow_mut().push_refs(keys, &KEY_SLOTS[..keys.len()], (row.id, row.version, part()), &values[..keys.len()]).map_err(EngineError::execution)
             }, parts,
-        )?
-        else {
-            return Ok(None);
-        };
+        )? else { return Ok(None); };
         Ok(Some((top.into_inner(), prefix_stats)))
     }
 
@@ -4948,16 +4158,14 @@ impl Engine {
     /// distinct rows read, the scan stopped there. Rows mostly distinct are done after a few blocks; when they are
     /// mostly repeated, past [`DISTINCT_FIRST_SCAN`] rows read for each one wanted, `None`, and the bounded distinct
     /// runs instead (nothing was given to `visitor` yet).
-    fn first_distinct_rows( &self, prefix: &PhysicalPlan, fields: &[crate::query::ExpressionFieldPath], limit: usize, source_strategy: ExecutionStrategy, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
+    fn first_distinct_rows(&self, prefix: &PhysicalPlan, fields: &[crate::query::ExpressionFieldPath], limit: usize, source_strategy: ExecutionStrategy, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
         let (mut seen, mut rows, mut scanned, mut outcome) = (std::collections::HashSet::<Arc<[u8]>>::new(), Vec::with_capacity(limit), 0usize, None::<bool>);
         let budget = limit.saturating_mul(DISTINCT_FIRST_SCAN).max(DISTINCT_FIRST_SCAN * 16);
         let streamed = self.stream_read_pipeline(prefix, &mut |stored| {
             scanned += 1;
             let row = ExecutionRow::from_stored(stored);
             let key = self.runtime.distinct_key(fields, row.document()).map_err(EngineError::execution)?;
-            if seen.insert(key) {
-                rows.push(row);
-            }
+            if seen.insert(key) { rows.push(row); }
             if rows.len() == limit || scanned >= budget {
                 outcome = Some(rows.len() == limit);
                 return Err(EngineError::execution(ExecutionError::evaluation("distinct: first rows found")));
@@ -4978,79 +4186,49 @@ impl Engine {
     /// `n` smallest keys, each with its earliest row, then those rows
     /// reloaded in key order. A key is encoded field by field and a row is
     /// dropped once its key sorts after the largest key kept.
-    fn try_batch_distinct_limited( &self, prefix: &PhysicalPlan, fields: &[crate::query::ExpressionFieldPath], limit: usize, memory: &StageMemory<'_>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
-        let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else {
-            return Ok(None);
-        };
+    fn try_batch_distinct_limited(&self, prefix: &PhysicalPlan, fields: &[crate::query::ExpressionFieldPath], limit: usize, memory: &StageMemory<'_>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
+        let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else { return Ok(None); };
         // Rows are reloaded by identity: each must come from one document.
-        if !prefix.operators().iter().all(replays_one_row) {
-            return Ok(None);
-        }
+        if !prefix.operators().iter().all(replays_one_row) { return Ok(None); }
         let reverse = matches!(options.direction(), crate::storage::ScanDirection::Reverse);
         // Full-document distinct reads every top-level field the collection
         // holds, under filters that keep documents whole.
         let whole_document = fields.is_empty();
         let catalog;
         let fields = if whole_document {
-            if !prefix.operators().iter().all(|operator| matches!(operator, PhysicalOperator::Filter { .. })) {
-                return Ok(None);
-            }
+            if !prefix.operators().iter().all(|operator| matches!(operator, PhysicalOperator::Filter { .. })) { return Ok(None); }
             let read = self.storage.read().map_err(storage_engine_error)?;
-            let Some(names) = read.top_level_fields(&prefix.source.collection).map_err(storage_engine_error)? else {
-                return Ok(None);
-            };
+            let Some(names) = read.top_level_fields(&prefix.source.collection).map_err(storage_engine_error)? else { return Ok(None); };
             let Ok(names) = names.iter().map(|name| crate::query::ExpressionFieldPath::new([name.as_str()])).collect::<Result<Vec<_>, _>>() else {
                 return Ok(None);
             };
             catalog = names;
             &catalog[..]
-        } else {
-            fields
-        };
-        if fields.iter().any(|field| field.first() == "_id") {
-            return Ok(None);
-        }
+        } else { fields };
+        if fields.iter().any(|field| field.first() == "_id") { return Ok(None); }
         #[allow(clippy::too_many_arguments)]
         fn rejects<'v>(runtime: &crate::query::QueryRuntime, fields: &[crate::query::ExpressionFieldPath], limit: usize, kept: &BTreeMap<Box<[u8]>, (DocumentId, DocumentVersion)>, key: &mut Vec<u8>, rejected: &mut (Option<u64>, Vec<u8>), (dictionary, code): (u64, u32), present: Option<usize>, value: impl FnOnce() -> Option<ProjectedValueRef<'v>>) -> bool {
             let Some(count) = present.map_or(Some(0), |present| u8::try_from(present).ok().filter(|count| *count < u8::MAX)) else { return false };
-            if rejected.0 != Some(dictionary) {
-                rejected.0 = Some(dictionary);
-                rejected.1.clear();
-            }
+            if rejected.0 != Some(dictionary) { rejected.0 = Some(dictionary); rejected.1.clear(); }
             let code = code as usize;
-            if code >= rejected.1.len() {
-                rejected.1.resize(code + 1, u8::MAX);
-            }
-            if rejected.1[code] == count {
-                return true;
-            }
+            if code >= rejected.1.len() { rejected.1.resize(code + 1, u8::MAX); }
+            if rejected.1[code] == count { return true; }
             // Later fields written missing: a key passing the frontier so
             // passes it with any values there. The cell is read only here,
             // once per code.
-            if kept.len() < limit {
-                return false;
-            }
+            if kept.len() < limit { return false; }
             let value = value();
             let passes = !runtime.write_bounded_distinct_key(fields, present, |index| if index == 0 { value.clone() } else { None }, kept.last_key_value().map(|(largest, _)| largest.as_ref()), key);
-            if passes {
-                rejected.1[code] = count;
-            }
+            if passes { rejected.1[code] = count; }
             passes
         }
         #[allow(clippy::too_many_arguments)]
         fn consider<'v>(runtime: &crate::query::QueryRuntime, fields: &[crate::query::ExpressionFieldPath], limit: usize, reverse: bool, kept: &mut BTreeMap<Box<[u8]>, (DocumentId, DocumentVersion)>, key: &mut Vec<u8>, present: Option<usize>, value: impl Fn(usize) -> Option<ProjectedValueRef<'v>>, locator: (DocumentId, DocumentVersion)) {
             let frontier = if kept.len() >= limit { kept.last_key_value().map(|(largest, _)| largest.as_ref()) } else { None };
-            if !runtime.write_bounded_distinct_key(fields, present, value, frontier, key) {
-                return;
-            }
+            if !runtime.write_bounded_distinct_key(fields, present, value, frontier, key) { return; }
             match kept.get_mut(key.as_slice()) {
                 Some(retained) => keep_earlier(retained, locator, reverse),
-                None => {
-                    kept.insert(Box::from(key.as_slice()), locator);
-                    if kept.len() > limit {
-                        kept.pop_last();
-                    }
-                }
+                None => { kept.insert(Box::from(key.as_slice()), locator); if kept.len() > limit { kept.pop_last(); } }
             }
         }
         let positions_of = |available: &[crate::query::ExpressionFieldPath]| -> Option<Vec<usize>> { fields.iter().map(|field| available.iter().position(|other| other == field)).collect() };
@@ -5103,10 +4281,7 @@ impl Engine {
                     consider(&self.runtime, fields, limit, reverse, &mut kept.borrow_mut(), &mut key.borrow_mut(), present, |index| values[index].map(ProjectedValueRef::borrowed), (row.id, row.version));
                     Ok(())
                 }, parts,
-            )?
-            else {
-                return Ok(None);
-            };
+            )? else { return Ok(None); };
             Ok(Some((kept.into_inner(), statistics)))
         };
         // Each worker of a parallel scan its parts: a key among the smallest of all is among the smallest of each.
@@ -5122,10 +4297,7 @@ impl Engine {
                 }
                 (kept.into_iter().take(limit).map(|(_, locator)| locator).collect::<Vec<_>>(), statistics)
             }
-            None => match distinct(None)? {
-                Some((kept, statistics)) => (kept.into_values().collect(), statistics),
-                None => return Ok(None),
-            },
+            None => match distinct(None)? { Some((kept, statistics)) => (kept.into_values().collect(), statistics), None => return Ok(None) },
         };
         let mut returned = 0u64;
         self.hydrate_replayed_each(prefix, kept.into_iter(), &mut |row| { returned += 1; visitor(row) })?;
@@ -5141,14 +4313,10 @@ impl Engine {
     /// (`rows_unused`). Unbounded output only: a bounded one keeps its
     /// frontier of the smallest keys. `None` when the plan does not fit or
     /// the keys exceed `budget`.
-    fn try_batch_distinct( &self, prefix: &PhysicalPlan, fields: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, output_limit: Option<usize>, rows_unused: bool, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
-        let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else {
-            return Ok(None);
-        };
+    fn try_batch_distinct(&self, prefix: &PhysicalPlan, fields: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, output_limit: Option<usize>, rows_unused: bool, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
+        let crate::query::PhysicalAccess::CollectionScan { options } = prefix.source.access else { return Ok(None); };
         // Rows are reloaded by identity: each must come from one document.
-        if !rows_unused && !prefix.operators().iter().all(replays_one_row) {
-            return Ok(None);
-        }
+        if !rows_unused && !prefix.operators().iter().all(replays_one_row) { return Ok(None); }
         let reverse = matches!(options.direction(), crate::storage::ScanDirection::Reverse);
         // Whole-document distinct after a final `select` of top-level fields:
         // the selected values are the key, read under the stages before it.
@@ -5159,21 +4327,13 @@ impl Engine {
             let mut names = selected.iter().map(|field| field.first()).collect::<Vec<_>>();
             names.sort_unstable();
             names.dedup();
-            if names.len() != selected.len() || selected.iter().any(|field| field.len() != 1 || field.first() == "_id") {
-                return Ok(None);
-            }
+            if names.len() != selected.len() || selected.iter().any(|field| field.len() != 1 || field.first() == "_id") { return Ok(None); }
             let kept = operators.len() - 1;
-            scan_prefix = PhysicalPlan::new(prefix.source.clone(), operators[..kept].iter().cloned())
-                .map_err(EngineError::physical_planning)?
+            scan_prefix = PhysicalPlan::new(prefix.source.clone(), operators[..kept].iter().cloned()).map_err(EngineError::physical_planning)?
                 .with_source_access_negotiation(prefix.source_access_vector, prefix.projected_prefix_len.min(kept), prefix.source_projection_reuse);
             let Ok(paths) = names.iter().map(|name| crate::query::ExpressionFieldPath::new([*name])).collect::<Result<Vec<_>, _>>() else { return Ok(None) };
             (&scan_prefix, paths, Some(names))
-        } else {
-            if fields.iter().any(|field| field.first() == "_id") {
-                return Ok(None);
-            }
-            (prefix, fields.to_vec(), None)
-        };
+        } else { if fields.iter().any(|field| field.first() == "_id") { return Ok(None); } (prefix, fields.to_vec(), None) };
         // A consumer that reads only key fields gets the keys as partial
         // documents: no row is reloaded, no locator kept.
         let partial = names.is_none() && !rows_unused && prefix.field_demand().is_some_and(|demand| demand.iter().all(|field| key_fields.contains(field)));
@@ -5182,10 +4342,7 @@ impl Engine {
         let rows_unused = rows_unused || partial;
         type Locator = (DocumentId, DocumentVersion);
         let first = |locators: &mut Vec<Locator>, key: u32, locator: Locator| {
-            match locators.get_mut(key as usize) {
-                Some(kept) => keep_earlier(kept, locator, reverse),
-                None => locators.push(locator),
-            }
+            match locators.get_mut(key as usize) { Some(kept) => keep_earlier(kept, locator, reverse), None => locators.push(locator) }
         };
         let positions_of = |fields: &[crate::query::ExpressionFieldPath]| -> Option<Vec<usize>> { key_fields.iter().map(|key| fields.iter().position(|field| field == key)).collect() };
         // The keys of the rows of the scan's `parts` (all without), and the first row of each; `None` past `memory`.
@@ -5204,53 +4361,32 @@ impl Engine {
                 !rows_unused,
                 None,
                 &mut |runner, fields| {
-                    if exceeded.get() {
-                        return Ok(());
-                    }
-                    let Some(positions) = batch_positions.get_or_insert_with(|| positions_of(fields)) else {
-                        exceeded.set(true);
-                        return Ok(());
-                    };
+                    if exceeded.get() { return Ok(()); }
+                    let Some(positions) = batch_positions.get_or_insert_with(|| positions_of(fields)) else { exceeded.set(true); return Ok(()); };
                     let columns = positions.iter().map(|position| runner.output(*position)).collect::<Vec<_>>();
                     let mut table = table.borrow_mut();
                     table.batch(&columns, &runner.selection, &mut keys);
                     if !rows_unused {
                         let mut locators = locators.borrow_mut();
-                        for (key, row) in keys.iter().zip(&runner.selection) {
-                            first(&mut locators, *key, runner.id(*row as usize));
-                        }
+                        for (key, row) in keys.iter().zip(&runner.selection) { first(&mut locators, *key, runner.id(*row as usize)); }
                     }
                     exceeded.set(over(&table));
-                    if exceeded.get() {
-                        abandon_scan();
-                    }
+                    if exceeded.get() { abandon_scan(); }
                     Ok(())
                 },
                 &mut |row| {
-                    if exceeded.get() {
-                        return Ok(());
-                    }
-                    let Some(positions) = row_positions.get_or_insert_with(|| positions_of(row.fields)) else {
-                        exceeded.set(true);
-                        return Ok(());
-                    };
+                    if exceeded.get() { return Ok(()); }
+                    let Some(positions) = row_positions.get_or_insert_with(|| positions_of(row.fields)) else { exceeded.set(true); return Ok(()); };
                     let values = positions.iter().map(|position| row.values[*position].as_ref().map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
                     let mut table = table.borrow_mut();
                     let key = table.row(&values);
-                    if !rows_unused {
-                        first(&mut locators.borrow_mut(), key, (row.id, row.version));
-                    }
+                    if !rows_unused { first(&mut locators.borrow_mut(), key, (row.id, row.version)); }
                     exceeded.set(over(&table));
-                    if exceeded.get() {
-                        abandon_scan();
-                    }
+                    if exceeded.get() { abandon_scan(); }
                     Ok(())
                 },
                 parts,
-            )?
-            else {
-                return Ok(None);
-            };
+            )? else { return Ok(None); };
             Ok((!exceeded.get()).then(|| ((table.into_inner(), locators.into_inner()), statistics)))
         };
         // Keys in output order: of selected fields, documents ordered by their present fields, by name.
@@ -5287,9 +4423,7 @@ impl Engine {
                     for ((worker, worker_locators), shares) in workers.iter().zip(&shares) {
                         for key in &shares[partition] {
                             let merged = table.absorb(worker, *key);
-                            if !rows_unused {
-                                first(&mut locators, merged, worker_locators[*key as usize]);
-                            }
+                            if !rows_unused { first(&mut locators, merged, worker_locators[*key as usize]); }
                         }
                     }
                     let order = sorted(&table);
@@ -5313,18 +4447,14 @@ impl Engine {
             returned = usize_to_u64_saturating(keys.count());
             ROWS_COUNTED.with(|rows| rows.set(rows.get().saturating_add(returned)));
         } else if rows_unused {
-            if partial {
-                PARTIAL_DOCUMENTS_USED.with(|used| used.set(true));
-            }
+            if partial { PARTIAL_DOCUMENTS_USED.with(|used| used.set(true)); }
             for (ordinal, (table, _, key)) in keys.enumerate() {
                 let id = DocumentId::synthetic(0x6469_7374, usize_to_u64_saturating(ordinal));
                 let document = if partial { partial_document(&key_fields, &(0..key_fields.len()).map(|field| table.value(key, field).map(std::borrow::Cow::into_owned)).collect::<Vec<_>>()) } else { Document::new() };
                 visitor(ExecutionRow::synthetic(crate::query::SyntheticDocument::new(id, Arc::new(document))))?;
                 returned += 1;
             }
-        } else {
-            self.hydrate_replayed_each(prefix, keys.map(|(_, locators, key)| locators[key as usize]), &mut |row| { returned += 1; visitor(row) })?;
-        }
+        } else { self.hydrate_replayed_each(prefix, keys.map(|(_, locators, key)| locators[key as usize]), &mut |row| { returned += 1; visitor(row) })?; }
         drop_on_threads(parts);
         Ok(Some(distinct_statistics(&statistics, returned)))
     }
@@ -5337,13 +4467,11 @@ impl Engine {
     /// `budget`, `None` when the measures cannot fold densely.
     /// `unordered`: the stages after read the groups in any order ([`Self::reads_groups_unordered`]).
     #[allow(clippy::too_many_arguments)]
-    fn try_batch_group( &self, prefix: &PhysicalPlan, keys: &[crate::query::ExpressionFieldPath], grouping_keys: &[crate::query::ExpressionFieldPath], required: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, group_limit: Option<usize>, top: GroupTop<'_>, unordered: bool, ) -> EngineResult<Option<(GroupRows, ExecutionStatistics)>> {
+    fn try_batch_group(&self, prefix: &PhysicalPlan, keys: &[crate::query::ExpressionFieldPath], grouping_keys: &[crate::query::ExpressionFieldPath], required: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, group_limit: Option<usize>, top: GroupTop<'_>, unordered: bool) -> EngineResult<Option<(GroupRows, ExecutionStatistics)>> {
         let group_layout = ProjectedValueLayout::new(required.iter().cloned()).map_err(EngineError::execution)?;
         let key_indexes = group_layout.slots(grouping_keys).map_err(EngineError::execution)?;
         let dense = || -> EngineResult<Option<crate::query::DenseGroups>> { Ok(self.runtime.incremental_group_accumulator(keys).map_err(EngineError::execution)?.into_dense()) };
-        let Some(template) = dense()? else {
-            return Ok(None);
-        };
+        let Some(template) = dense()? else { return Ok(None); };
         // A group whose measures take rows in any order is folded by the scan's workers, each its parts. Bounded,
         // each keeps the smallest keys it saw: a key among the smallest of all is among the smallest of each.
         let stages = if template.folds_blocks() { self.scan_stages(prefix, memory)? } else { Vec::new() };
@@ -5392,9 +4520,7 @@ impl Engine {
             }
             let mut groups = BatchGroups::new(template, keys, indexes, memory, group_limit, top);
             groups.adopt(workers)?;
-            if exact(&groups) {
-                return Ok(Some((groups.finish(top)?, statistics)));
-            }
+            if exact(&groups) { return Ok(Some((groups.finish(top)?, statistics))); }
         }
         let template = dense()?.expect("the group's measures fold densely");
         let Some((groups, statistics)) = self.fold_batch_groups(prefix, grouping_keys, &group_layout, &key_indexes, BatchGroups::new(template, keys, &key_indexes, memory, group_limit, top), None)? else {
@@ -5422,9 +4548,7 @@ impl Engine {
     /// worker could not read its parts (the others then stop at their next part). Any consumer of a scan whose
     /// state merges, whatever the order of the rows, runs this way.
     fn on_scan_workers<'s, T: Send>(&self, prefix: &PhysicalPlan, stages: &'s [StageMemory<'_>], work: &(dyn Fn(&'s StageMemory<'_>, &ScanParts<'_>) -> EngineResult<Option<(T, ExecutionStatistics)>> + Sync)) -> EngineResult<Option<(Vec<T>, ExecutionStatistics)>> {
-        if stages.is_empty() {
-            return Ok(None);
-        }
+        if stages.is_empty() { return Ok(None); }
         let read = self.storage.read().map_err(storage_engine_error)?;
         let Some(shared) = read.shared() else { return Ok(None) };
         let collection = &prefix.source.collection;
@@ -5434,9 +4558,7 @@ impl Engine {
         let mut outputs = Vec::with_capacity(made.len());
         for ((output, statistics), partial) in made {
             (scanned, filtered, returned, strategies) = (scanned + statistics.scanned(), filtered + statistics.filtered(), returned + statistics.returned(), statistics.strategies());
-            if partial {
-                PARTIAL_DOCUMENTS_USED.with(|used| used.set(true));
-            }
+            if partial { PARTIAL_DOCUMENTS_USED.with(|used| used.set(true)); }
             outputs.push(output);
         }
         // Rows of the row groups pruned count as scanned and filtered out, as one scan counts them.
@@ -5449,17 +4571,14 @@ impl Engine {
     fn fold_batch_groups<'g>(&self, prefix: &PhysicalPlan, grouping_keys: &[crate::query::ExpressionFieldPath], group_layout: &ProjectedValueLayout, key_indexes: &[usize], groups: BatchGroups<'g>, parts: Option<&ScanParts<'_>>) -> EngineResult<Option<(BatchGroups<'g>, ExecutionStatistics)>> {
         let groups = std::cell::RefCell::new(groups);
         let positions_of = |fields: &[crate::query::ExpressionFieldPath]| -> EngineResult<Vec<usize>> {
-            group_layout.expression_fields.iter().map(|field| fields.iter().position(|slot| slot == field))
-                .collect::<Option<_>>()
+            group_layout.expression_fields.iter().map(|field| fields.iter().position(|slot| slot == field)).collect::<Option<_>>()
                 .ok_or_else(|| EngineError::execution(ExecutionError::evaluation("group input is absent from the rows")))
         };
         // A one-key group folds whole blocks; measures a lone `derive`
         // computes are computed on the block's typed columns.
         let fused = fused_derive(prefix, &group_layout.expression_fields);
         let mut fold_block = |block: &crate::storage::ProjectedBlock<'_, '_>, columns: &[usize]| -> EngineResult<bool> {
-            let Some(fused) = &fused else {
-                return groups.borrow_mut().push_block(block, columns).map_err(storage_engine_error).map(|()| false);
-            };
+            let Some(fused) = &fused else { return groups.borrow_mut().push_block(block, columns).map_err(storage_engine_error).map(|()| false); };
             let sources = columns.iter().map(|column| &block.columns[*column]).collect::<Vec<_>>();
             // A measure `x + n` of an integer column is read as `x` shifted by
             // `n` when no row overflows (the block's bounds tell): no column
@@ -5498,9 +4617,7 @@ impl Engine {
         // ([`BatchGroups::frontier_rows`]): its first key field read from the block, a source field.
         let mut frontier = |block: &crate::storage::ProjectedBlock<'_, '_>, columns: &[usize]| -> EngineResult<bool> {
             let mut rows = Vec::new();
-            if groups.borrow().frontier_rows(&block.columns[columns[0]], &mut rows) {
-                CONSUMER_ROWS.with(|taken| *taken.borrow_mut() = Some(rows));
-            }
+            if groups.borrow().frontier_rows(&block.columns[columns[0]], &mut rows) { CONSUMER_ROWS.with(|taken| *taken.borrow_mut() = Some(rows)); }
             Ok(true)
         };
         let bounded = groups.borrow().limit.is_some() && fused.is_none();
@@ -5523,10 +4640,7 @@ impl Engine {
                 let values = positions_of(row.fields)?.into_iter().map(|position| row.values[position].as_ref().map(ProjectedValueRef::borrowed)).collect::<Vec<_>>();
                 groups.borrow_mut().push(&values).map_err(storage_engine_error)
             }, parts,
-        )?
-        else {
-            return Ok(None);
-        };
+        )? else { return Ok(None); };
         Ok(Some((groups.into_inner(), statistics)))
     }
 
@@ -5547,22 +4661,16 @@ impl Engine {
             _ => return Ok(None),
         };
         let read = self.storage.read().map_err(storage_engine_error)?;
-        if !read.supports_projected_blocks() {
-            return Ok(None);
-        }
+        if !read.supports_projected_blocks() { return Ok(None); }
         let fields = extremes.iter().map(|(field, _)| crate::FieldPath::parse(field.first()).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))).collect::<EngineResult<Vec<_>>>()?;
         let accumulator = std::cell::RefCell::new(self.runtime.incremental_group_accumulator(keys).map_err(EngineError::execution)?);
         let (folded, failure, scanned) = (std::cell::Cell::new(false), std::cell::RefCell::new(None), std::cell::Cell::new(0u64));
         // Folds one row holding each field's value (`None`: the row lacks it).
         let push = |values: &[Option<Value>]| {
-            if values.iter().all(Option::is_none) || failure.borrow().is_some() {
-                return;
-            }
+            if values.iter().all(Option::is_none) || failure.borrow().is_some() { return; }
             let mut document = Document::new();
             document.insert(key.first(), key_value.clone());
-            for ((field, _), value) in extremes.iter().zip(values) {
-                if let Some(value) = value { document.insert(field.first(), value.clone()); }
-            }
+            for ((field, _), value) in extremes.iter().zip(values) { if let Some(value) = value { document.insert(field.first(), value.clone()); } }
             folded.set(true);
             if let Err(error) = accumulator.borrow_mut().push(&document) { *failure.borrow_mut() = Some(error); }
         };
@@ -5583,14 +4691,9 @@ impl Engine {
             }
             Ok(failure.borrow().is_none())
         }).map_err(storage_engine_error)?;
-        if let Some(error) = failure.into_inner() {
-            return Err(EngineError::execution(error));
-        }
+        if let Some(error) = failure.into_inner() { return Err(EngineError::execution(error)); }
         let mut returned = 0;
-        if folded.get() {
-            visitor(ExecutionRow::synthetic(accumulator.into_inner().finish(1).map_err(EngineError::execution)?))?;
-            returned = 1;
-        }
+        if folded.get() { visitor(ExecutionRow::synthetic(accumulator.into_inner().finish(1).map_err(EngineError::execution)?))?; returned = 1; }
         let strategies = ExecutionStrategies::default().with(source_strategy).with(ExecutionStrategy::InMemoryGroup);
         Ok(Some(ExecutionStatistics::streamed_with_strategies(scanned.get(), scanned.get().saturating_sub(returned), returned, strategies)))
     }
@@ -5603,12 +4706,11 @@ impl Engine {
             && self.runtime.incremental_group_accumulator(keys).ok().and_then(|accumulator| accumulator.into_dense()).is_some_and(|dense| dense.folds_blocks())
     }
 
-    fn try_in_memory_incremental_group( &self, prefix: &PhysicalPlan, keys: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, group_limit: Option<usize>, top: GroupTop<'_>, unordered: bool, ) -> EngineResult<Option<(GroupRows, ExecutionStatistics)>> {
+    fn try_in_memory_incremental_group(&self, prefix: &PhysicalPlan, keys: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, group_limit: Option<usize>, top: GroupTop<'_>, unordered: bool) -> EngineResult<Option<(GroupRows, ExecutionStatistics)>> {
         // Rejects keys the group accumulator cannot hold before any scan.
         self.runtime.incremental_group_accumulator(keys).map_err(EngineError::execution)?;
 
-        let (grouping_keys, required_input_fields) =
-            crate::query::group_field_layout(keys).map_err(EngineError::execution)?;
+        let (grouping_keys, required_input_fields) = crate::query::group_field_layout(keys).map_err(EngineError::execution)?;
         self.try_batch_group(prefix, keys, &grouping_keys, &required_input_fields, memory, group_limit, top, unordered)
     }
 
@@ -5619,13 +4721,9 @@ impl Engine {
     /// A downstream linear bound is consumed generically; concrete sort, distinct and group
     /// algorithms remain local to the executor. External runs keep blocking work inside the
     /// governed memory budget.
-    pub fn stream_governed_blocking_pipeline( &self, physical: &PhysicalPlan, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
-        if let Some(view) = self.temporal_view(physical)? {
-            return view.stream_governed_blocking_pipeline(physical, visitor);
-        }
-        if !self.supports_governed_blocking_streaming(physical) {
-            return Ok(None);
-        }
+    pub fn stream_governed_blocking_pipeline(&self, physical: &PhysicalPlan, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
+        if let Some(view) = self.temporal_view(physical)? { return view.stream_governed_blocking_pipeline(physical, visitor); }
+        if !self.supports_governed_blocking_streaming(physical) { return Ok(None); }
         let shape = governed_shape(physical.operators()).expect("governed support check guarantees a shape");
         take_partial_documents_used();
 
@@ -5659,22 +4757,15 @@ impl Engine {
         };
         let after = rest.is_some().then_some(&mut after_groups as &mut dyn FnMut(grouped::Groups) -> EngineResult<ExecutionStatistics>);
         let mut last = |row: ExecutionRow| -> EngineResult<()> {
-            if shape.count_alias.is_some() {
-                counted = counted.saturating_add(1);
-                return Ok(());
-            }
+            if shape.count_alias.is_some() { counted = counted.saturating_add(1); return Ok(()); }
             (visitor.borrow_mut())(row)?;
             delivered = delivered.saturating_add(1);
             Ok(())
         };
         let shared_count = shared.as_ref().map(|(count, _)| *count);
-        let statistics = if let Some((_, statistics)) = shared {
-            Some(statistics)
-        } else {
+        let statistics = if let Some((_, statistics)) = shared { Some(statistics) } else {
             let mut tail_visitor = |row: ExecutionRow| -> EngineResult<()> {
-                if !open {
-                    return Ok(());
-                }
+                if !open { return Ok(()); }
                 let mut failure = None;
                 let driven = self.drive_streaming_row(&mut chain, 0, row, None, &mut |row| {
                     // An engine error comes back as it is, not reworded.
@@ -5695,16 +4786,12 @@ impl Engine {
             if grouped.get() {
                 return Ok(statistics.map(|statistics| if take_partial_documents_used() { ExecutionStatistics::streamed_with_strategies(statistics.scanned(), statistics.filtered(), statistics.returned(), statistics.strategies().with(ExecutionStrategy::PartialDocuments)) } else { statistics }));
             }
-            if statistics.is_some() {
-                self.finish_later(&mut stages, None, &mut last)?;
-            }
+            if statistics.is_some() { self.finish_later(&mut stages, None, &mut last)?; }
             statistics
         };
         drop(last);
         counted = shared_count.unwrap_or(counted).saturating_add(ROWS_COUNTED.with(|rows| rows.replace(0)));
-        let Some(mut statistics) = statistics else {
-            return Ok(None);
-        };
+        let Some(mut statistics) = statistics else { return Ok(None); };
         if take_partial_documents_used() {
             statistics = ExecutionStatistics::streamed_with_strategies(
                 statistics.scanned(),
@@ -5717,14 +4804,11 @@ impl Engine {
         sinks::ensure_later_exact_rows(&stages)?;
         if let Some(alias) = shape.count_alias {
             let document = Arc::new(Document::from_fields([(alias, Value::from(counted))]));
-            let stored = StoredDocument::new(DocumentId::synthetic(0x0063_6f75_6e74, 1), DocumentVersion::INITIAL, document)
-                .map_err(storage_engine_error)?;
+            let stored = StoredDocument::new(DocumentId::synthetic(0x0063_6f75_6e74, 1), DocumentVersion::INITIAL, document).map_err(storage_engine_error)?;
             (visitor.borrow_mut())(ExecutionRow::from_stored(stored))?;
             delivered = 1;
         }
-        if shape.tail.is_empty() && shape.rest.is_empty() && shape.count_alias.is_none() {
-            return Ok(Some(statistics));
-        }
+        if shape.tail.is_empty() && shape.rest.is_empty() && shape.count_alias.is_none() { return Ok(Some(statistics)); }
         let (later_scanned, later_filtered, later_strategies) = sinks::later_statistics(&stages);
         Ok(Some(ExecutionStatistics::streamed_with_strategies(
             statistics.scanned().saturating_add(later_scanned),
@@ -5738,57 +4822,31 @@ impl Engine {
     /// from projected values when the prefix allows, from documents
     /// otherwise. External group is aggregate-first: bounded mergeable
     /// states stay in memory and compact partials are spilled.
-    fn external_group_runs( &self, prefix: &PhysicalPlan, keys: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, spill: &SpillEngine, ) -> EngineResult<(Vec<SpillRun>, ExecutionStatistics)> {
+    fn external_group_runs(&self, prefix: &PhysicalPlan, keys: &[crate::query::ExpressionFieldPath], memory: &StageMemory<'_>, spill: &SpillEngine) -> EngineResult<(Vec<SpillRun>, ExecutionStatistics)> {
         let mut partial_groups: HashMap<
             Arc<[u8]>,
             Box<dyn crate::query::IncrementalGroupAccumulator>,
         > = HashMap::new();
         let mut partial_bytes = 0usize;
         let mut runs = Vec::<SpillRun>::new();
-        let (grouping_keys, _) =
-            crate::query::group_field_layout(keys).map_err(EngineError::execution)?;
+        let (grouping_keys, _) = crate::query::group_field_layout(keys).map_err(EngineError::execution)?;
         let template = self.runtime.incremental_group_accumulator(keys).map_err(EngineError::execution)?;
-        let prefix_stats = self
-            .stream_read_pipeline(prefix, &mut |stored| {
+        let prefix_stats = self.stream_read_pipeline(prefix, &mut |stored| {
                 let row = ExecutionRow::from_stored(stored);
-                let key = self
-                    .runtime
-                    .distinct_key(&grouping_keys, row.document())
-                    .map_err(EngineError::execution)?;
+                let key = self.runtime.distinct_key(&grouping_keys, row.document()).map_err(EngineError::execution)?;
                 if !partial_groups.contains_key(key.as_ref()) {
                     let accumulator = new_group(self.runtime.as_ref(), keys, template.as_ref())?;
                     let estimate = group_state_estimate(key.len(), keys.len());
-                    if !partial_groups.is_empty()
-                        && memory.spills(partial_bytes.saturating_add(estimate))
-                    {
-                        flush_partial_group_run(
-                            self.runtime.as_ref(),
-                            keys,
-                            spill,
-                            &mut partial_groups,
-                            &mut runs,
-                        )?;
+                    if !partial_groups.is_empty() && memory.spills(partial_bytes.saturating_add(estimate)) {
+                        flush_partial_group_run(self.runtime.as_ref(), keys, spill, &mut partial_groups, &mut runs)?;
                         partial_bytes = 0;
                     }
                     partial_bytes = partial_bytes.saturating_add(estimate);
                     partial_groups.insert(key.clone(), accumulator);
                 }
-                partial_groups
-                    .get_mut(key.as_ref())
-                    .expect("partial group accumulator exists")
-                    .push(row.document())
-                    .map_err(EngineError::execution)
-            })?
-            .expect("validated streaming prefix");
-        if !partial_groups.is_empty() {
-            flush_partial_group_run(
-                self.runtime.as_ref(),
-                keys,
-                spill,
-                &mut partial_groups,
-                &mut runs,
-            )?;
-        }
+                partial_groups.get_mut(key.as_ref()).expect("partial group accumulator exists").push(row.document()).map_err(EngineError::execution)
+            })?.expect("validated streaming prefix");
+        if !partial_groups.is_empty() { flush_partial_group_run(self.runtime.as_ref(), keys, spill, &mut partial_groups, &mut runs)?; }
         Ok((runs, prefix_stats))
     }
 
@@ -5796,19 +4854,13 @@ impl Engine {
     /// stages on both sides: one scan feeds both sides' batch programs.
     /// `None` when the shape does not apply or a batch aborts: the plan then
     /// runs as usual, scanning each side (nothing was emitted yet).
-    fn try_shared_union_count( &self, physical: &PhysicalPlan, shape: &GovernedShape<'_>, ) -> EngineResult<Option<(u64, ExecutionStatistics)>> {
+    fn try_shared_union_count(&self, physical: &PhysicalPlan, shape: &GovernedShape<'_>) -> EngineResult<Option<(u64, ExecutionStatistics)>> {
         let [PhysicalOperator::Union { collection, alias: None, pipeline }] = &physical.operators()[shape.blocking_index..shape.core_end] else {
             return Ok(None);
         };
-        if !pipeline.operators().iter().all(is_row_operator) {
-            return Ok(None);
-        }
-        let crate::query::PhysicalAccess::CollectionScan { options } = physical.source.access else {
-            return Ok(None);
-        };
-        if *collection != physical.source.collection || options.limit().is_some() || self.is_virtual(&physical.source.collection) {
-            return Ok(None);
-        }
+        if !pipeline.operators().iter().all(is_row_operator) { return Ok(None); }
+        let crate::query::PhysicalAccess::CollectionScan { options } = physical.source.access else { return Ok(None); };
+        if *collection != physical.source.collection || options.limit().is_some() || self.is_virtual(&physical.source.collection) { return Ok(None); }
         let read = self.storage.read().map_err(storage_engine_error)?;
         let sides = [&physical.operators()[..shape.blocking_index], pipeline.operators()];
         let mut fields = Vec::new();
@@ -5816,43 +4868,28 @@ impl Engine {
             let Some(demand) = crate::query::source_field_demand(operators, Some(&[])).and_then(|demand| partial_source_fields(read.as_ref(), &demand)) else {
                 return Ok(None);
             };
-            for field in demand {
-                if !fields.contains(&field) {
-                    fields.push(field);
-                }
-            }
+            for field in demand { if !fields.contains(&field) { fields.push(field); } }
         }
         let programs = sides.map(|operators| crate::query::BatchProgram::compile(operators, &fields, &[]).map(Arc::new));
-        let [Some(main), Some(branch)] = programs else {
-            return Ok(None);
-        };
+        let [Some(main), Some(branch)] = programs else { return Ok(None); };
         let layout = ProjectedValueLayout::new(fields).map_err(EngineError::execution)?;
         let mut runners = [crate::query::BatchRunner::new(main), crate::query::BatchRunner::new(branch)];
         let (rows, passed, aborted) = (std::cell::Cell::new(0u64), [std::cell::Cell::new(0u64), std::cell::Cell::new(0u64)], std::cell::Cell::new(false));
         let flush = |runners: &mut [crate::query::BatchRunner; 2]| {
             rows.set(rows.get() + runners[0].len() as u64);
             for (runner, passed) in runners.iter_mut().zip(&passed) {
-                if runner.run().is_err() {
-                    aborted.set(true);
-                }
+                if runner.run().is_err() { aborted.set(true); }
                 passed.set(passed.get() + runner.selection.len() as u64);
                 runner.clear();
             }
             !aborted.get()
         };
         read.scan_projected_row_refs_unordered_each(collection, options, &layout.storage_fields, &mut |id, version, values| {
-            for runner in &mut runners {
-                runner.push(id, version, values);
-            }
+            for runner in &mut runners { runner.push(id, version, values); }
             Ok(!runners[0].is_full() || flush(&mut runners))
-        })
-        .map_err(storage_engine_error)?;
-        if !aborted.get() && !runners[0].is_empty() {
-            flush(&mut runners);
-        }
-        if aborted.get() {
-            return Ok(None);
-        }
+        }).map_err(storage_engine_error)?;
+        if !aborted.get() && !runners[0].is_empty() { flush(&mut runners); }
+        if aborted.get() { return Ok(None); }
         let (rows, passed) = (rows.get(), [passed[0].get(), passed[1].get()]);
         PARTIAL_DOCUMENTS_USED.with(|used| used.set(true));
         let statistics = ExecutionStatistics::streamed_with_strategies(
@@ -5869,37 +4906,23 @@ impl Engine {
     /// Under `after`, a lone unbounded `group` whose groups fit in memory hands
     /// them to it, which runs every stage after the `group` and returns their
     /// statistics; `visitor` then sees no row.
-    fn stream_governed_core( &self, physical: &PhysicalPlan, shape: &GovernedShape<'_>, memory: &QueryMemory, after: Option<&mut dyn FnMut(grouped::Groups) -> EngineResult<ExecutionStatistics>>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<Option<ExecutionStatistics>> {
+    fn stream_governed_core(&self, physical: &PhysicalPlan, shape: &GovernedShape<'_>, memory: &QueryMemory, after: Option<&mut dyn FnMut(grouped::Groups) -> EngineResult<ExecutionStatistics>>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<Option<ExecutionStatistics>> {
         let blocking_index = shape.blocking_index;
         let core = &physical.operators()[blocking_index..shape.core_end];
         let output_limit = shape.output_limit;
 
-        let prefix = PhysicalPlan::new(
-            physical.source.clone(),
-            physical.operators()[..blocking_index].iter().cloned(),
-        )
-        .map_err(EngineError::physical_planning)?
-        .with_source_access_negotiation(
-            physical.source_access_vector,
-            physical.projected_prefix_len.min(blocking_index),
-            physical.source_projection_reuse,
-        );
+        let prefix = PhysicalPlan::new(physical.source.clone(), physical.operators()[..blocking_index].iter().cloned()).map_err(EngineError::physical_planning)?
+        .with_source_access_negotiation(physical.source_access_vector, physical.projected_prefix_len.min(blocking_index), physical.source_projection_reuse);
         // A core that does not keep its input order (sort, group, distinct,
         // pivot, sample, union), or a terminal count, lets the prefix read only
         // the fields the core and tail need, from an unordered cursor.
         let order_free = (shape.count_alias.is_some() && shape.rest.is_empty())
             || !matches!(core[0].execution_properties().order, crate::query::Order::Preserved);
-        let consumer_demand = order_free
-            .then(|| crate::query::source_field_demand(&physical.operators()[blocking_index..], None))
-            .flatten();
+        let consumer_demand = order_free.then(|| crate::query::source_field_demand(&physical.operators()[blocking_index..], None)).flatten();
         let prefix = if order_free { prefix.with_order_free_consumer(consumer_demand.clone()) } else { prefix };
         let source_strategy = match physical.source.access {
-            crate::query::PhysicalAccess::CollectionScan { .. } => {
-                ExecutionStrategy::CollectionScan
-            }
-            crate::query::PhysicalAccess::PrimaryKeyLookup { .. } => {
-                ExecutionStrategy::PrimaryKeyLookup
-            }
+            crate::query::PhysicalAccess::CollectionScan { .. } => { ExecutionStrategy::CollectionScan }
+            crate::query::PhysicalAccess::PrimaryKeyLookup { .. } => { ExecutionStrategy::PrimaryKeyLookup }
         };
 
         // A stage that retains at most N rows (`sample N`) keeps a reservoir of
@@ -5930,16 +4953,13 @@ impl Engine {
                             read.visit_row_ids(&prefix.source.collection, &mut |id, version| {
                                 reservoir.push((id, version));
                                 Ok(true)
-                            })
-                            .map_err(storage_engine_error)?;
+                            }).map_err(storage_engine_error)?;
                             (reservoir.seen, reservoir.into_items())
                         }
                     };
                     drop(read);
                     let dropped = seen.saturating_sub(capacity as u64);
-                    if let Some(limit) = output_limit {
-                        locators.truncate(limit);
-                    }
+                    if let Some(limit) = output_limit { locators.truncate(limit); }
                     let rows = self.hydrate_replayed(&prefix, locators)?;
                     let returned = visit_all(visitor, rows)?;
                     return Ok(Some(ExecutionStatistics::streamed_with_strategies(
@@ -5953,9 +4973,7 @@ impl Engine {
                 let sampled_prefix = if start < prefix.operators().len() {
                     PhysicalPlan::new(prefix.source.clone(), prefix.operators()[..start].iter().cloned())
                         .map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?
-                } else {
-                    prefix.clone()
-                };
+                } else { prefix.clone() };
                 let reservoir = std::cell::RefCell::new(crate::query::Reservoir::new(capacity));
                 if let Some(prefix_stats) = self.stream_slot_batches(
                     &sampled_prefix,
@@ -5964,22 +4982,15 @@ impl Engine {
                     true,
                     &mut |runner, _| {
                         let mut reservoir = reservoir.borrow_mut();
-                        for &row in &runner.selection {
-                            reservoir.push(runner.id(row as usize));
-                        }
+                        for &row in &runner.selection { reservoir.push(runner.id(row as usize)); }
                         Ok(())
                     },
-                    &mut |row| {
-                        reservoir.borrow_mut().push((row.id, row.version));
-                        Ok(())
-                    },
+                    &mut |row| { reservoir.borrow_mut().push((row.id, row.version)); Ok(()) },
                 )? {
                     let reservoir = reservoir.into_inner();
                     let dropped = reservoir.seen.saturating_sub(capacity as u64);
                     let mut locators = reservoir.into_items();
-                    if let Some(limit) = output_limit {
-                        locators.truncate(limit);
-                    }
+                    if let Some(limit) = output_limit { locators.truncate(limit); }
                     let rows = self.hydrate_replayed(&prefix, locators)?;
                     let returned = visit_all(visitor, rows)?;
                     return Ok(Some(ExecutionStatistics::streamed_with_strategies(
@@ -5991,20 +5002,14 @@ impl Engine {
                 }
             }
             let mut reservoir = crate::query::Reservoir::new(capacity);
-            let prefix_stats = self
-                .stream_read_pipeline(&sampling_prefix, &mut |stored| {
+            let prefix_stats = self.stream_read_pipeline(&sampling_prefix, &mut |stored| {
                     reservoir.push(ExecutionRow::from_stored(stored));
                     Ok(())
-                })?
-                .expect("validated streaming prefix");
+                })?.expect("validated streaming prefix");
             let dropped = reservoir.seen.saturating_sub(capacity as u64);
             let mut rows = reservoir.into_items();
-            if let Some(limit) = output_limit {
-                rows.truncate(limit);
-            }
-            if late && prefix_stats.strategies().contains(ExecutionStrategy::PartialDocuments) {
-                rows = self.hydrate_replayed_rows(&prefix, rows)?;
-            }
+            if let Some(limit) = output_limit { rows.truncate(limit); }
+            if late && prefix_stats.strategies().contains(ExecutionStrategy::PartialDocuments) { rows = self.hydrate_replayed_rows(&prefix, rows)?; }
             let returned = visit_all(visitor, rows)?;
             return Ok(Some(ExecutionStatistics::streamed_with_strategies(
                 prefix_stats.scanned(),
@@ -6021,21 +5026,13 @@ impl Engine {
         // PIVOT keeps one aggregate cell per (row key, column) while the
         // prefix streams; only that state, never the rows, is retained.
         if let [PhysicalOperator::Pivot { specification }] = core {
-            let mut accumulator = self
-                .runtime
-                .incremental_pivot_accumulator(specification)
-                .map_err(EngineError::execution)?;
+            let mut accumulator = self.runtime.incremental_pivot_accumulator(specification).map_err(EngineError::execution)?;
             let (stage, runs) = (memory.stage(), std::cell::RefCell::new(Vec::new()));
             let over_budget = |accumulator: &mut dyn crate::query::IncrementalPivotAccumulator| spill_pivot(&stage, accumulator, &mut runs.borrow_mut());
             // Rows reach the accumulator as batches or slots when it folds
             // them; documents otherwise.
-            let pivot_fields = specification
-                .rows()
-                .iter()
-                .chain(specification.columns())
-                .chain(specification.values().iter().map(|value| &value.field))
-                .cloned()
-                .collect::<Vec<_>>();
+            let pivot_fields = specification.rows().iter().chain(specification.columns())
+                .chain(specification.values().iter().map(|value| &value.field)).cloned().collect::<Vec<_>>();
             let slot_stats = if accumulator.folds_refs() {
                 // Batches: each pivot path is read from its output column.
                 let accumulator = std::cell::RefCell::new(&mut accumulator);
@@ -6080,16 +5077,13 @@ impl Engine {
                     accumulator.push_slots(row.fields, row.values).map_err(EngineError::execution)?;
                     over_budget(accumulator.as_mut())
                 })?
-            } else {
-                None
-            };
+            } else { None };
             let prefix_stats = slot_stats.map_or_else(
                 || {
                     self.stream_read_pipeline(&prefix, &mut |stored| {
                         accumulator.push(stored.document()).map_err(EngineError::execution)?;
                         over_budget(accumulator.as_mut())
-                    })
-                    .map(|statistics| statistics.expect("validated streaming prefix"))
+                    }).map(|statistics| statistics.expect("validated streaming prefix"))
                 },
                 Ok,
             )?;
@@ -6100,9 +5094,7 @@ impl Engine {
                 prefix_stats.scanned(),
                 prefix_stats.filtered(),
                 returned,
-                ExecutionStrategies::default()
-                    .with(source_strategy)
-                    .with(ExecutionStrategy::InMemoryPivot),
+                ExecutionStrategies::default().with(source_strategy).with(ExecutionStrategy::InMemoryPivot),
             )));
         }
 
@@ -6110,23 +5102,16 @@ impl Engine {
             match core_operator {
                 PhysicalOperator::Union { collection, alias, pipeline } => {
                     let mut returned = 0u64;
-                    let prefix_stats = self
-                        .stream_read_pipeline(&prefix, &mut |stored| {
+                    let prefix_stats = self.stream_read_pipeline(&prefix, &mut |stored| {
                             visitor(ExecutionRow::from_stored(stored))?;
                             returned = returned.saturating_add(1);
                             Ok(())
-                        })?
-                        .expect("validated streaming prefix");
+                        })?.expect("validated streaming prefix");
                     // The branch rows meet the same consumer as the main rows. An
                     // aliased branch may name fields through the alias: read whole rows.
                     let branch_demand = (order_free && alias.is_none() && pipeline.operators().iter().all(is_row_operator))
-                        .then(|| crate::query::source_field_demand(pipeline.operators(), consumer_demand.as_deref()))
-                        .flatten();
-                    let mut emit_branch = |row: ExecutionRow| {
-                        visitor(row)?;
-                        returned = returned.saturating_add(1);
-                        Ok(())
-                    };
+                        .then(|| crate::query::source_field_demand(pipeline.operators(), consumer_demand.as_deref())).flatten();
+                    let mut emit_branch = |row: ExecutionRow| { visitor(row)?; returned = returned.saturating_add(1); Ok(()) };
                     let batched = match branch_demand {
                         Some(_) => self.stream_union_batches(collection, pipeline, consumer_demand.as_deref(), &mut emit_branch)?,
                         None => None,
@@ -6137,12 +5122,8 @@ impl Engine {
                     };
                     let strategies = ExecutionStrategies::default().with(source_strategy);
                     return Ok(Some(ExecutionStatistics::streamed_with_strategies(
-                        prefix_stats
-                            .scanned()
-                            .saturating_add(branch_stats.scanned()),
-                        prefix_stats
-                            .filtered()
-                            .saturating_add(branch_stats.filtered()),
+                        prefix_stats.scanned().saturating_add(branch_stats.scanned()),
+                        prefix_stats.filtered().saturating_add(branch_stats.filtered()),
                         returned,
                         strategies,
                     )));
@@ -6160,34 +5141,21 @@ impl Engine {
                     let semi_join = join.equality().is_some_and(|equality| !equality.prefix && !equality.composite()) && prefix_row_bound(&prefix).is_some_and(|bound| bound <= SEMI_JOIN_MAX_OUTER_ROWS);
                     let prefix_stats = if semi_join {
                         let mut outer_rows = Vec::new();
-                        let prefix_stats = self
-                            .stream_read_pipeline(&prefix, &mut |stored| {
-                                outer_rows.push(stored);
-                                Ok(())
-                            })?;
+                        let prefix_stats = self.stream_read_pipeline(&prefix, &mut |stored| { outer_rows.push(stored); Ok(()) })?;
                         let equality = join.equality().expect("semi-join has an equality");
                         let mut filter = Some(LookupKeyFilter::default());
                         let no_inner = Document::new();
                         for stored in &outer_rows {
                             let fields = crate::query::LookupFields { inner: &no_inner, inner_alias: join.alias, outer: stored.document(), outer_alias: join.outer_alias };
                             match crate::query::ExpressionFieldResolver::resolve_field(&fields, equality.outer()) {
-                                crate::query::SemanticValue::Present(value) => {
-                                    if let Some(filter) = &mut filter {
-                                        filter.insert(&value);
-                                    }
-                                }
+                                crate::query::SemanticValue::Present(value) => { if let Some(filter) = &mut filter { filter.insert(&value); } }
                                 // Every joined row is a candidate for a missing key.
                                 crate::query::SemanticValue::Missing => filter = None,
                             }
                         }
-                        for stored in outer_rows {
-                            join_row(&mut join, stored, filter.as_ref())?;
-                        }
+                        for stored in outer_rows { join_row(&mut join, stored, filter.as_ref())?; }
                         prefix_stats
-                    } else {
-                        self.stream_read_pipeline(&prefix, &mut |stored| join_row(&mut join, stored, None))?
-                    }
-                        .expect("validated streaming prefix");
+                    } else { self.stream_read_pipeline(&prefix, &mut |stored| join_row(&mut join, stored, None))? }.expect("validated streaming prefix");
                     return Ok(Some(ExecutionStatistics::streamed_with_strategies(
                         prefix_stats.scanned().saturating_add(join.scanned),
                         prefix_stats.filtered().saturating_add(join.filtered),
@@ -6199,20 +5167,14 @@ impl Engine {
             }
         }
 
-        if let [PhysicalOperator::Sort { keys: sort_keys }, PhysicalOperator::Distinct {
-            fields: distinct_fields,
-        }] = core
-        {
-            let Some(limit) = output_limit else {
-                return Ok(None);
-            };
+        if let [PhysicalOperator::Sort { keys: sort_keys }, PhysicalOperator::Distinct { fields: distinct_fields }] = core {
+            let Some(limit) = output_limit else { return Ok(None); };
             let stage = memory.stage();
             let spill = SpillEngine::default();
             let mut chunk = Vec::<ExecutionRow>::new();
             let mut chunk_bytes = 0usize;
             let mut runs = Vec::<SpillRun>::new();
-            let prefix_stats = self
-                .stream_read_pipeline(&prefix, &mut |stored| {
+            let prefix_stats = self.stream_read_pipeline(&prefix, &mut |stored| {
                     let row = ExecutionRow::from_stored(stored);
                     push_bounded_sort_row(
                         self.runtime.as_ref(),
@@ -6225,26 +5187,15 @@ impl Engine {
                         &mut runs,
                         "one sort-distinct row exceeds the governed query working set",
                     )
-                })?
-                .expect("validated streaming prefix");
+                })?.expect("validated streaming prefix");
 
             // Emitted rows pass to the stages after the core, which count them.
             let returned = if runs.is_empty() {
-                stable_sort(self.runtime.as_ref(), sort_keys, &mut chunk)
-                    .map_err(EngineError::execution)?;
+                stable_sort(self.runtime.as_ref(), sort_keys, &mut chunk).map_err(EngineError::execution)?;
                 stage.release();
                 emit_distinct_limited_rows(self.runtime.as_ref(), distinct_fields, limit, chunk.into_iter().map(Ok), visitor)?
             } else {
-                if !chunk.is_empty() {
-                    flush_sorted_run(
-                        self.runtime.as_ref(),
-                        sort_keys,
-                        &spill,
-                        &mut chunk,
-                        &mut runs,
-                    )
-                    .map_err(EngineError::execution)?;
-                }
+                if !chunk.is_empty() { flush_sorted_run(self.runtime.as_ref(), sort_keys, &spill, &mut chunk, &mut runs).map_err(EngineError::execution)?; }
                 stage.release();
                 let runtime = self.runtime.as_ref();
                 let mut merge = merge_runs(&runs, SpillRun::reader, read_spilled_row)?;
@@ -6252,19 +5203,12 @@ impl Engine {
                 emit_distinct_limited_rows(runtime, distinct_fields, limit, merged, visitor)?
             };
             drop(stage);
-            let strategies = ExecutionStrategies::default()
-                .with(source_strategy)
-                .with(if runs.is_empty() {
-                    ExecutionStrategy::InMemorySort
-                } else {
+            let strategies = ExecutionStrategies::default().with(source_strategy).with(if runs.is_empty() { ExecutionStrategy::InMemorySort } else {
                     ExecutionStrategy::ExternalSort
-                })
-                .with(ExecutionStrategy::ExternalDistinct);
+                }).with(ExecutionStrategy::ExternalDistinct);
             return Ok(Some(ExecutionStatistics::streamed_with_strategies(
                 prefix_stats.scanned(),
-                prefix_stats
-                    .filtered()
-                    .saturating_add(prefix_stats.returned().saturating_sub(returned)),
+                prefix_stats.filtered().saturating_add(prefix_stats.returned().saturating_sub(returned)),
                 returned,
                 strategies,
             )));
@@ -6278,9 +5222,7 @@ impl Engine {
             if let Some((mut grouped_rows, prefix_stats)) = self.try_in_memory_incremental_group(&prefix, group_keys, &group_memory, None, Some((&sort_keys[..], output_limit)), false)? {
                 // Groups come sorted, and bounded, when the sort reads only
                 // their own fields; else their rows are sorted here.
-                let rows = if grouped_rows.sorted {
-                    None
-                } else if let Some(limit) = output_limit {
+                let rows = if grouped_rows.sorted { None } else if let Some(limit) = output_limit {
                     let mut top = BoundedTopN::new(limit);
                     for row in grouped_rows.by_ref() {
                         top.push_lazy(self.runtime.as_ref(), sort_keys, row?, execution_row_working_bytes).map_err(EngineError::execution)?;
@@ -6293,10 +5235,7 @@ impl Engine {
                 };
                 group_memory.release();
                 let group_strategy = grouped_rows.strategy();
-                let returned = match rows {
-                    Some(rows) => visit_all(visitor, rows)?,
-                    None => visit_each(visitor, grouped_rows)?,
-                };
+                let returned = match rows { Some(rows) => visit_all(visitor, rows)?, None => visit_each(visitor, grouped_rows)? };
                 let strategies = ExecutionStrategies::default().with(source_strategy).with(group_strategy).with(if output_limit.is_some() { ExecutionStrategy::TopN } else { ExecutionStrategy::InMemorySort });
                 return Ok(Some(streamed_after(&prefix_stats, returned, strategies)));
             }
@@ -6316,19 +5255,14 @@ impl Engine {
                     &mut |row| {
                         top.push_lazy(self.runtime.as_ref(), sort_keys, row, |candidate| {
                             execution_row_working_bytes(candidate)
-                        })
-                        .map_err(EngineError::execution)?;
+                        }).map_err(EngineError::execution)?;
                         if !sort_memory.holds(top.live_bytes) {
-                            return Err(EngineError::execution(ExecutionError::evaluation(
-                                "group-sort Top-N candidates exceed the governed working set",
-                            )));
+                            return Err(EngineError::execution(ExecutionError::evaluation("group-sort Top-N candidates exceed the governed working set")));
                         }
                         Ok(())
                     },
                 )?;
-                let top = top
-                    .into_sorted_rows(self.runtime.as_ref(), sort_keys)
-                    .map_err(EngineError::execution)?;
+                let top = top.into_sorted_rows(self.runtime.as_ref(), sort_keys).map_err(EngineError::execution)?;
                 sort_memory.release();
                 let returned = visit_all(visitor, top)?;
                 (returned, ExecutionStrategy::TopN)
@@ -6357,36 +5291,19 @@ impl Engine {
                 )?;
                 sort_memory.release();
                 if sort_runs.is_empty() {
-                    stable_sort(self.runtime.as_ref(), sort_keys, &mut sort_chunk)
-                        .map_err(EngineError::execution)?;
+                    stable_sort(self.runtime.as_ref(), sort_keys, &mut sort_chunk).map_err(EngineError::execution)?;
                     let returned = visit_all(visitor, sort_chunk)?;
                     (returned, ExecutionStrategy::InMemorySort)
                 } else {
                     if !sort_chunk.is_empty() {
-                        flush_sorted_run(
-                            self.runtime.as_ref(),
-                            sort_keys,
-                            &spill,
-                            &mut sort_chunk,
-                            &mut sort_runs,
-                        )
-                        .map_err(EngineError::execution)?;
+                        flush_sorted_run(self.runtime.as_ref(), sort_keys, &spill, &mut sort_chunk, &mut sort_runs).map_err(EngineError::execution)?;
                     }
-                    let returned = merge_sorted_runs(
-                        self.runtime.as_ref(),
-                        sort_keys,
-                        &sort_runs,
-                        None,
-                        visitor,
-                    )?;
+                    let returned = merge_sorted_runs(self.runtime.as_ref(), sort_keys, &sort_runs, None, visitor)?;
                     (returned, ExecutionStrategy::ExternalSort)
                 }
             };
             drop(sort_memory);
-            let strategies = ExecutionStrategies::default()
-                .with(source_strategy)
-                .with(ExecutionStrategy::ExternalGroup)
-                .with(sort_strategy);
+            let strategies = ExecutionStrategies::default().with(source_strategy).with(ExecutionStrategy::ExternalGroup).with(sort_strategy);
             return Ok(Some(streamed_after(&prefix_stats, returned, strategies)));
         }
 
@@ -6394,48 +5311,34 @@ impl Engine {
             PhysicalOperator::Sort { keys } if output_limit.is_some() => {
                 let limit = output_limit.expect("checked Top-N limit");
                 if let Some((rows, statistics)) = self.try_slot_top_n(&prefix, keys, limit, &memory.stage())? {
-                    for row in rows {
-                        visitor(row)?;
-                    }
+                    for row in rows { visitor(row)?; }
                     return Ok(Some(statistics));
                 }
                 let stage = memory.stage();
                 // Late materialization: when the prefix can be replayed on one
                 // row, rank rows read as partial documents holding only what the
                 // prefix and the sort keys read, then hydrate the winners.
-                let (ranking_prefix, late) =
-                    retaining_prefix(&prefix, keys.iter().map(|key| key.field.clone()).collect());
+                let (ranking_prefix, late) = retaining_prefix(&prefix, keys.iter().map(|key| key.field.clone()).collect());
                 let mut top = BoundedTopN::new(limit);
-                let prefix_stats = self
-                    .stream_read_pipeline(&ranking_prefix, &mut |stored| {
+                let prefix_stats = self.stream_read_pipeline(&ranking_prefix, &mut |stored| {
                         let row = ExecutionRow::from_stored(stored);
                         top.push_lazy(self.runtime.as_ref(), keys, row, |candidate| {
                             execution_row_working_bytes(candidate)
-                        })
-                        .map_err(EngineError::execution)?;
+                        }).map_err(EngineError::execution)?;
                         if !stage.holds(top.live_bytes) {
-                            return Err(EngineError::execution(ExecutionError::evaluation(
-                                "top-n candidates exceed the governed query working set",
-                            )));
+                            return Err(EngineError::execution(ExecutionError::evaluation("top-n candidates exceed the governed query working set")));
                         }
                         Ok(())
-                    })?
-                    .expect("validated streaming prefix");
+                    })?.expect("validated streaming prefix");
                 drop(stage);
 
-                let mut top = top
-                    .into_sorted_rows(self.runtime.as_ref(), keys)
-                    .map_err(EngineError::execution)?;
-                if late && prefix_stats.strategies().contains(ExecutionStrategy::PartialDocuments) {
-                    top = self.hydrate_replayed_rows(&prefix, top)?;
-                }
+                let mut top = top.into_sorted_rows(self.runtime.as_ref(), keys).map_err(EngineError::execution)?;
+                if late && prefix_stats.strategies().contains(ExecutionStrategy::PartialDocuments) { top = self.hydrate_replayed_rows(&prefix, top)?; }
                 let returned = visit_all(visitor, top)?;
                 let strategies = prefix_stats.strategies().with(source_strategy).with(ExecutionStrategy::TopN);
                 return Ok(Some(ExecutionStatistics::streamed_with_strategies(
                     prefix_stats.scanned(),
-                    prefix_stats
-                        .filtered()
-                        .saturating_add(prefix_stats.returned().saturating_sub(returned)),
+                    prefix_stats.filtered().saturating_add(prefix_stats.returned().saturating_sub(returned)),
                     returned,
                     strategies,
                 )));
@@ -6446,32 +5349,19 @@ impl Engine {
                 // holding them, as the prefix reads them: never reloaded
                 // whole.
                 let consumer_reads = prefix.field_demand().is_some();
-                if let Some(statistics) = self.try_slot_sort(&prefix, keys, &stage, visitor)? {
-                    return Ok(Some(statistics));
-                }
+                if let Some(statistics) = self.try_slot_sort(&prefix, keys, &stage, visitor)? { return Ok(Some(statistics)); }
 
                 let spill = SpillEngine::default();
-                let late_materialize = !consumer_reads
-                    && self.storage.gets_cheaply()
-                    && prefix
-                        .operators()
-                        .iter()
-                        .all(|operator| matches!(operator, PhysicalOperator::Filter { .. }));
-                let sort_fields = keys
-                    .iter()
-                    .map(|key| key.field.clone())
-                    .collect::<Vec<_>>();
+                let late_materialize = !consumer_reads && self.storage.gets_cheaply() && prefix.operators()
+                        .iter().all(|operator| matches!(operator, PhysicalOperator::Filter { .. }));
+                let sort_fields = keys.iter().map(|key| key.field.clone()).collect::<Vec<_>>();
                 let mut chunk = Vec::<ExecutionRow>::new();
                 let mut chunk_bytes = 0usize;
                 let mut runs = Vec::<SpillRun>::new();
-                let prefix_stats = self
-                    .stream_read_pipeline(&prefix, &mut |stored| {
+                let prefix_stats = self.stream_read_pipeline(&prefix, &mut |stored| {
                         let mut row = ExecutionRow::from_stored(stored);
                         if late_materialize {
-                            let projected = self
-                                .runtime
-                                .apply_select(&sort_fields, row.document())
-                                .map_err(EngineError::execution)?;
+                            let projected = self.runtime.apply_select(&sort_fields, row.document()).map_err(EngineError::execution)?;
                             row.replace_document(projected, false);
                         }
                         push_bounded_sort_row(
@@ -6485,66 +5375,34 @@ impl Engine {
                             &mut runs,
                             "one sort row exceeds the governed query working set",
                         )
-                    })?
-                    .expect("validated streaming prefix");
+                    })?.expect("validated streaming prefix");
 
-                let read = late_materialize
-                    .then(|| self.storage.read())
-                    .transpose()
-                    .map_err(storage_engine_error)?;
+                let read = late_materialize.then(|| self.storage.read()).transpose().map_err(storage_engine_error)?;
                 let collection = prefix.source.collection;
                 let mut emit = |row: ExecutionRow| -> EngineResult<()> {
                     if let Some(read) = read.as_ref() {
-                        let Some(stored) = read
-                            .get(&collection, row.id())
-                            .map_err(storage_engine_error)?
-                        else {
-                            return Ok(());
-                        };
-                        if stored.version() != row.version() {
-                            return Ok(());
-                        }
+                        let Some(stored) = read.get(&collection, row.id()).map_err(storage_engine_error)? else { return Ok(()); };
+                        if stored.version() != row.version() { return Ok(()); }
                         visitor(ExecutionRow::from_stored(stored))
-                    } else {
-                        visitor(row)
-                    }
+                    } else { visitor(row) }
                 };
 
                 let mut returned = 0u64;
                 if runs.is_empty() {
-                    stable_sort(self.runtime.as_ref(), keys, &mut chunk)
-                        .map_err(EngineError::execution)?;
+                    stable_sort(self.runtime.as_ref(), keys, &mut chunk).map_err(EngineError::execution)?;
                     // Emitted rows pass to the stages after the core, which
                     // count them.
                     stage.release();
-                    for row in chunk {
-                        emit(row)?;
-                        returned = returned.saturating_add(1);
-                    }
+                    for row in chunk { emit(row)?; returned = returned.saturating_add(1); }
                 } else {
-                    if !chunk.is_empty() {
-                        flush_sorted_run(
-                            self.runtime.as_ref(),
-                            keys,
-                            &spill,
-                            &mut chunk,
-                            &mut runs,
-                        )
-                        .map_err(EngineError::execution)?;
-                    }
+                    if !chunk.is_empty() { flush_sorted_run(self.runtime.as_ref(), keys, &spill, &mut chunk, &mut runs).map_err(EngineError::execution)?; }
                     stage.release();
-                    returned =
-                        merge_sorted_runs(self.runtime.as_ref(), keys, &runs, None, &mut emit)?;
+                    returned = merge_sorted_runs(self.runtime.as_ref(), keys, &runs, None, &mut emit)?;
                 }
                 drop(stage);
-                let strategies =
-                    ExecutionStrategies::default()
-                        .with(source_strategy)
-                        .with(if runs.is_empty() {
+                let strategies = ExecutionStrategies::default().with(source_strategy).with(if runs.is_empty() {
                             ExecutionStrategy::InMemorySort
-                        } else {
-                            ExecutionStrategy::ExternalSort
-                        });
+                        } else { ExecutionStrategy::ExternalSort });
                 return Ok(Some(streamed_after(&prefix_stats, returned, strategies)));
             }
             PhysicalOperator::Distinct { fields } => {
@@ -6558,47 +5416,26 @@ impl Engine {
                 // otherwise all be built; a one-field key finds its values
                 // per dictionary code, faster.
                 let limited = |visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>| output_limit.filter(|limit| *limit > 0).map(|limit| self.try_batch_distinct_limited(&prefix, fields, limit, &stage, visitor)).transpose().map(Option::flatten);
-                if fields.len() > 1 {
-                    if let Some(statistics) = limited(visitor)? {
-                        return Ok(Some(statistics));
-                    }
-                }
-                if let Some(statistics) = self.try_batch_distinct(&prefix, fields, &stage, output_limit, rows_unused, visitor)? {
-                    return Ok(Some(statistics));
-                }
-                if let Some(statistics) = limited(visitor)? {
-                    return Ok(Some(statistics));
-                }
+                if fields.len() > 1 { if let Some(statistics) = limited(visitor)? { return Ok(Some(statistics)); } }
+                if let Some(statistics) = self.try_batch_distinct(&prefix, fields, &stage, output_limit, rows_unused, visitor)? { return Ok(Some(statistics)); }
+                if let Some(statistics) = limited(visitor)? { return Ok(Some(statistics)); }
                 let spill = SpillEngine::default();
                 let mut chunk = Vec::<KeyedRow>::new();
                 let mut chunk_bytes = 0usize;
                 let mut runs = Vec::<SpillRun>::new();
-                let prefix_stats = self
-                    .stream_read_pipeline(&prefix, &mut |stored| {
+                let prefix_stats = self.stream_read_pipeline(&prefix, &mut |stored| {
                         let row = ExecutionRow::from_stored(stored);
-                        let key = self
-                            .runtime
-                            .distinct_key(fields, row.document())
-                            .map_err(EngineError::execution)?;
-                        let estimated = key
-                            .len()
-                            .saturating_add(execution_row_working_bytes(&row).map_err(EngineError::execution)?);
+                        let key = self.runtime.distinct_key(fields, row.document()).map_err(EngineError::execution)?;
+                        let estimated = key.len().saturating_add(execution_row_working_bytes(&row).map_err(EngineError::execution)?);
                         if !stage.holds(estimated) {
-                            return Err(EngineError::execution(ExecutionError::evaluation(
-                                "one distinct row exceeds the governed query working set",
-                            )));
+                            return Err(EngineError::execution(ExecutionError::evaluation("one distinct row exceeds the governed query working set")));
                         }
-                        if !chunk.is_empty()
-                            && stage.spills(chunk_bytes.saturating_add(estimated))
-                        {
-                            flush_keyed_run(&spill, &mut chunk, &mut runs)?;
-                            chunk_bytes = 0;
-                        }
+                        if !chunk.is_empty() && stage.spills(chunk_bytes.saturating_add(estimated))
+                        { flush_keyed_run(&spill, &mut chunk, &mut runs)?; chunk_bytes = 0; }
                         chunk_bytes = chunk_bytes.saturating_add(estimated);
                         chunk.push(KeyedRow { key, row });
                         Ok(())
-                    })?
-                    .expect("validated streaming prefix");
+                    })?.expect("validated streaming prefix");
                 // Rows that fit the working set are deduplicated in memory,
                 // exactly as one spilled run would be.
                 let (returned, strategy) = if runs.is_empty() {
@@ -6608,38 +5445,26 @@ impl Engine {
                     stage.release();
                     (visit_all(visitor, rows)?, ExecutionStrategy::InMemoryDistinct)
                 } else {
-                    if !chunk.is_empty() {
-                        flush_keyed_run(&spill, &mut chunk, &mut runs)?;
-                    }
+                    if !chunk.is_empty() { flush_keyed_run(&spill, &mut chunk, &mut runs)?; }
                     stage.release();
                     (merge_distinct_runs(&runs, output_limit, visitor)?, ExecutionStrategy::ExternalDistinct)
                 };
                 drop(stage);
-                let strategies = ExecutionStrategies::default()
-                    .with(source_strategy)
-                    .with(strategy);
+                let strategies = ExecutionStrategies::default().with(source_strategy).with(strategy);
                 return Ok(Some(ExecutionStatistics::streamed_with_strategies(
                     prefix_stats.scanned(),
-                    prefix_stats
-                        .filtered()
-                        .saturating_add(prefix_stats.returned().saturating_sub(returned)),
+                    prefix_stats.filtered().saturating_add(prefix_stats.returned().saturating_sub(returned)),
                     returned,
                     strategies,
                 )));
             }
             PhysicalOperator::Group { keys, .. } => {
                 if output_limit == Some(0) {
-                    let strategies = ExecutionStrategies::default()
-                        .with(source_strategy)
-                        .with(ExecutionStrategy::InMemoryGroup);
-                    return Ok(Some(ExecutionStatistics::streamed_with_strategies(
-                        0, 0, 0, strategies,
-                    )));
+                    let strategies = ExecutionStrategies::default().with(source_strategy).with(ExecutionStrategy::InMemoryGroup);
+                    return Ok(Some(ExecutionStatistics::streamed_with_strategies(0, 0, 0, strategies)));
                 }
                 if after.is_none() {
-                    if let Some(statistics) = self.try_extremes_from_statistics(&prefix, keys, source_strategy, visitor)? {
-                        return Ok(Some(statistics));
-                    }
+                    if let Some(statistics) = self.try_extremes_from_statistics(&prefix, keys, source_strategy, visitor)? { return Ok(Some(statistics)); }
                 }
                 let stage = memory.stage();
                 // Groups handed whole to stages that read them in any order are left out of key order.
@@ -6668,16 +5493,8 @@ impl Engine {
                 let spill = SpillEngine::default();
                 let (runs, prefix_stats) = self.external_group_runs(&prefix, keys, &stage, &spill)?;
                 drop(stage);
-                let returned = merge_group_runs(
-                    self.runtime.as_ref(),
-                    keys,
-                    &runs,
-                    output_limit,
-                    visitor,
-                )?;
-                let strategies = ExecutionStrategies::default()
-                    .with(source_strategy)
-                    .with(ExecutionStrategy::ExternalGroup);
+                let returned = merge_group_runs(self.runtime.as_ref(), keys, &runs, output_limit, visitor)?;
+                let strategies = ExecutionStrategies::default().with(source_strategy).with(ExecutionStrategy::ExternalGroup);
                 return Ok(Some(streamed_after(&prefix_stats, returned, strategies)));
             }
             _ => {}
@@ -6692,11 +5509,9 @@ impl Engine {
     }
 
     /// The storage holding the system collection `physical` reads, built now.
-    fn system_collection_storage( &self, physical: &PhysicalPlan, ) -> EngineResult<Option<MemoryStorage>> {
+    fn system_collection_storage(&self, physical: &PhysicalPlan) -> EngineResult<Option<MemoryStorage>> {
         let collection = &physical.source.collection;
-        if !self.is_virtual(collection) {
-            return Ok(None);
-        }
+        if !self.is_virtual(collection) { return Ok(None); }
         let storage = match collection.as_str() {
             vcollections::INDEX_OBSERVATIONS => self.index_observations_storage()?,
             vcollections::MEMORY => self.memory_storage()?,
@@ -6708,10 +5523,7 @@ impl Engine {
 
         if physical.is_write() {
             return Err(EngineError::execution(
-                ExecutionError::unsupported_operator(
-                    "system-collection-write",
-                    format!("{} is read-only", collection.as_str()),
-                ),
+                ExecutionError::unsupported_operator("system-collection-write", format!("{} is read-only", collection.as_str())),
             ));
         }
 
@@ -6812,9 +5624,7 @@ impl Engine {
         let collection = CollectionId::parse(vcollections::QUERY_MEMORY).map_err(storage_engine_error)?;
         let snapshot = self.memory_governor.query_memory_snapshot();
         let mut transaction = storage.begin().map_err(storage_engine_error)?;
-        let profile = if snapshot.profile_scaled {
-            format!("custom (base: {})", snapshot.base_profile.as_str())
-        } else {
+        let profile = if snapshot.profile_scaled { format!("custom (base: {})", snapshot.base_profile.as_str()) } else {
             snapshot.base_profile.as_str().to_owned()
         };
         let global = Document::from_fields([
@@ -6839,11 +5649,7 @@ impl Engine {
         insert_virtual_document(transaction.as_mut(), &collection, DocumentId::synthetic(0x7175_6572_796d, 0), global)?;
         for record in snapshot.records {
             let mut document = operation_template.clone();
-            document.extend([
-                ("scope", Value::from("operation")),
-                ("operation_id", Value::from(record.id)),
-                ("class", Value::from(record.class.as_str())),
-            ]);
+            document.extend([("scope", Value::from("operation")), ("operation_id", Value::from(record.id)), ("class", Value::from(record.class.as_str()))]);
             insert_virtual_document(transaction.as_mut(), &collection, DocumentId::synthetic(0x7175_6572_796f, record.id), document)?;
         }
         transaction.commit().map_err(storage_engine_error)?;
@@ -6859,9 +5665,7 @@ impl Engine {
         let collection = CollectionId::parse(vcollections::COMMITS).map_err(storage_engine_error)?;
         let read = || self.storage.read().and_then(|read| read.scan(&collection, ScanOptions::default())).map_err(storage_engine_error);
         let mut rows = read()?;
-        if !self.commits_whole.load(std::sync::atomic::Ordering::Acquire) && self.complete_commits(&collection, &rows)? {
-            rows = read()?;
-        }
+        if !self.commits_whole.load(std::sync::atomic::Ordering::Acquire) && self.complete_commits(&collection, &rows)? { rows = read()?; }
         let storage = MemoryStorage::new();
         let mut transaction = storage.begin().map_err(storage_engine_error)?;
         for row in rows {
@@ -6869,9 +5673,7 @@ impl Engine {
             let Some(generation) = unsigned(document.get(HISTORY_GENERATION_FIELD)) else { continue };
             let millis = document.get(HISTORY_AT_FIELD).and_then(Value::as_str).and_then(|at| crate::query::dates::parse_iso(at).ok());
             let told = document.get("collection").and_then(Value::as_str).is_some_and(crate::storage::history::summarized);
-            if told && kept_by_floor(generation, millis) {
-                insert_virtual_document(transaction.as_mut(), &collection, *row.id(), document.clone())?;
-            }
+            if told && kept_by_floor(generation, millis) { insert_virtual_document(transaction.as_mut(), &collection, *row.id(), document.clone())?; }
         }
         transaction.commit().map_err(storage_engine_error)?;
         Ok(storage)
@@ -6900,17 +5702,11 @@ impl Engine {
         let covered = |rows: &[StoredDocument]| rows.iter().filter_map(|row| unsigned(row.document().get(COVERED_FIELD))).min();
         let (_, source) = self.storage.history().map_err(storage_engine_error)?;
         let floor = source.floor();
-        if covered(rows).is_some_and(|covered| covered <= floor) {
-            self.commits_whole.store(true, std::sync::atomic::Ordering::Release);
-            return Ok(false);
-        }
+        if covered(rows).is_some_and(|covered| covered <= floor) { self.commits_whole.store(true, std::sync::atomic::Ordering::Release); return Ok(false); }
         let _one = ONE.lock().map_err(|_| EngineError::execution(ExecutionError::unsupported_operator("commits", "lock poisoned")))?;
         let (_, source) = self.storage.history().map_err(storage_engine_error)?;
         let rows = self.storage.read().and_then(|read| read.scan(collection, ScanOptions::default())).map_err(storage_engine_error)?;
-        if covered(&rows).is_some_and(|covered| covered <= floor) {
-            self.commits_whole.store(true, std::sync::atomic::Ordering::Release);
-            return Ok(true);
-        }
+        if covered(&rows).is_some_and(|covered| covered <= floor) { self.commits_whole.store(true, std::sync::atomic::Ordering::Release); return Ok(true); }
         let known = rows.iter().filter_map(|row| unsigned(row.document().get(HISTORY_GENERATION_FIELD))).collect::<std::collections::HashSet<_>>();
         let end = covered(&rows).unwrap_or_else(|| source.generation()).min(source.generation());
         let timeline = source.timeline().map_err(storage_engine_error)?;
@@ -6924,9 +5720,7 @@ impl Engine {
         }).collect::<Vec<_>>();
         documents.extend(commit_documents(&CommitRecord { generation: floor, millis: 0, author: None }, Vec::new(), Some(floor)));
         let mut transaction = self.storage.begin().map_err(storage_engine_error)?;
-        for (id, document) in documents {
-            transaction.insert(collection, id, Arc::new(document)).map_err(storage_engine_error)?;
-        }
+        for (id, document) in documents { transaction.insert(collection, id, Arc::new(document)).map_err(storage_engine_error)?; }
         transaction.commit().map_err(storage_engine_error)?;
         self.commits_whole.store(true, std::sync::atomic::Ordering::Release);
         Ok(true)
@@ -6995,71 +5789,50 @@ impl Engine {
 /// A temporal plan may only write through a terminal `into` (a restore into
 /// another collection); every other stage must read.
 fn temporal_plan_writes_allowed(physical: &PhysicalPlan) -> bool {
-    if !physical.is_write() {
-        return true;
-    }
+    if !physical.is_write() { return true; }
     let operators = physical.operators();
-    let Some((PhysicalOperator::Custom { stage: Some(crate::query::Stage::Into), .. }, prefix)) = operators.split_last() else {
-        return false;
-    };
+    let Some((PhysicalOperator::Custom { stage: Some(crate::query::Stage::Into), .. }, prefix)) = operators.split_last() else { return false; };
     PhysicalPlan::new(physical.source.clone(), prefix.iter().cloned()).is_ok_and(|plan| !plan.is_write())
 }
 
-fn usize_value(value: usize) -> Value {
-    Value::from(usize_to_u64_saturating(value))
-}
+fn usize_value(value: usize) -> Value { Value::from(usize_to_u64_saturating(value)) }
 
-fn optional_usize_value(value: Option<usize>) -> Value {
-    value.map_or(Value::Null, usize_value)
-}
+fn optional_usize_value(value: Option<usize>) -> Value { value.map_or(Value::Null, usize_value) }
 
 /// A whole non-negative number.
 fn unsigned(value: Option<&Value>) -> Option<u64> {
     match value?.as_number()? { crate::Number::Unsigned(value) => Some(*value), crate::Number::Signed(value) => u64::try_from(*value).ok(), _ => None }
 }
 
-fn insert_virtual_document( transaction: &mut dyn StorageTransaction, collection: &CollectionId, id: DocumentId, document: Document, ) -> EngineResult<()> {
+fn insert_virtual_document(transaction: &mut dyn StorageTransaction, collection: &CollectionId, id: DocumentId, document: Document) -> EngineResult<()> {
     transaction.insert(collection, id, Arc::new(document)).map(drop).map_err(storage_engine_error)
 }
 
 impl fmt::Debug for Engine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Engine")
-            .field("planner", &self.planner)
-            .finish_non_exhaustive()
+        formatter.debug_struct("Engine").field("planner", &self.planner).finish_non_exhaustive()
     }
 }
 
 /// One-line, human-readable summary of an operator's arguments for `explain`.
 fn describe_operator(operator: &PhysicalOperator) -> String {
-    let joined = |fields: &[crate::query::ExpressionFieldPath]| {
-        fields.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
-    };
+    let joined = |fields: &[crate::query::ExpressionFieldPath]| { fields.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ") };
     match operator {
         PhysicalOperator::Filter { predicate } => predicate.to_string(),
-        PhysicalOperator::Set { assignments } => assignments
-            .iter()
+        PhysicalOperator::Set { assignments } => assignments.iter()
             .map(|assignment| assignment.value().map_or_else(|| format!("unset {}", assignment.field), |value| format!("{} = {value}", assignment.field)))
-            .collect::<Vec<_>>()
-            .join(", "),
+            .collect::<Vec<_>>().join(", "),
         PhysicalOperator::Lookup { collection, alias, into, pipeline, .. } => format!(
             "{}{} into {into} ({} nested stage(s))",
             collection.as_str(),
             alias.as_ref().map(|alias| format!(" as {alias}")).unwrap_or_default(),
             pipeline.operators().len(),
         ),
-        PhysicalOperator::Union { collection, pipeline, .. } => {
-            format!("{} ({} nested stage(s))", collection.as_str(), pipeline.operators().len())
-        }
+        PhysicalOperator::Union { collection, pipeline, .. } => { format!("{} ({} nested stage(s))", collection.as_str(), pipeline.operators().len()) }
         PhysicalOperator::Load { target } => target.to_string(),
         PhysicalOperator::StreamingLoad { mode, chunks, .. } => format!("{mode}, {} chunk(s)", chunks.len()),
         PhysicalOperator::Limit { count } | PhysicalOperator::Skip { count } => count.to_string(),
-        PhysicalOperator::Sort { keys } => keys
-            .iter()
-            .map(|key| format!("{} {}", key.field, key.direction.as_str()))
-            .collect::<Vec<_>>()
-            .join(", "),
+        PhysicalOperator::Sort { keys } => keys.iter().map(|key| format!("{} {}", key.field, key.direction.as_str())).collect::<Vec<_>>().join(", "),
         PhysicalOperator::Select { fields } | PhysicalOperator::Distinct { fields } => joined(fields),
         PhysicalOperator::Group { keys, .. } => crate::query::describe_group_fields(keys),
         PhysicalOperator::Count { alias } => alias.to_string(),
@@ -7070,30 +5843,21 @@ fn describe_operator(operator: &PhysicalOperator) -> String {
 
 /// One planned query.
 #[derive(Clone, Debug)]
-pub struct PlannedQuery {
-    physical: PhysicalPlan,
-}
+pub struct PlannedQuery { physical: PhysicalPlan }
 
 impl PlannedQuery {
     #[must_use]
     #[inline]
-    pub const fn new(physical: PhysicalPlan) -> Self {
-        Self { physical }
-    }
+    pub const fn new(physical: PhysicalPlan) -> Self { Self { physical } }
 
     /// Returns the executable plan.
     #[must_use]
-    pub const fn physical(&self) -> &PhysicalPlan {
-        &self.physical
-    }
+    pub const fn physical(&self) -> &PhysicalPlan { &self.physical }
 }
 
 /// Full result of planning and executing a query.
 #[derive(Clone, Debug)]
-pub struct QueryOutput {
-    planned: PlannedQuery,
-    output: ExecutionOutput,
-}
+pub struct QueryOutput { planned: PlannedQuery, output: ExecutionOutput }
 
 impl QueryOutput {
     /// Returns both query plans.
@@ -7125,35 +5889,21 @@ fn streamed_after(prefix: &ExecutionStatistics, returned: u64, strategies: Execu
     ExecutionStatistics::streamed_with_strategies(prefix.scanned(), prefix.filtered(), returned, strategies)
 }
 
-fn emit_streaming_count( visitor: &mut dyn FnMut(StoredDocument) -> EngineResult<()>, alias: &str, count: u64, ) -> EngineResult<()> {
+fn emit_streaming_count(visitor: &mut dyn FnMut(StoredDocument) -> EngineResult<()>, alias: &str, count: u64) -> EngineResult<()> {
     let document = Arc::new(Document::from_fields([(alias, Value::from(count))]));
-    let stored = StoredDocument::new(
-        DocumentId::synthetic(0x0063_6f75_6e74, 1),
-        DocumentVersion::INITIAL,
-        document,
-    )
-    .map_err(storage_engine_error)?;
+    let stored = StoredDocument::new(DocumentId::synthetic(0x0063_6f75_6e74, 1), DocumentVersion::INITIAL, document).map_err(storage_engine_error)?;
     visitor(stored)
 }
 
 #[derive(Debug)]
-struct KeyedRow {
-    key: Arc<[u8]>,
-    row: ExecutionRow,
-}
+struct KeyedRow { key: Arc<[u8]>, row: ExecutionRow }
 
-enum GroupSpillPartial {
-    Compact(Vec<u8>),
-    Document(ExecutionRow),
-}
+enum GroupSpillPartial { Compact(Vec<u8>), Document(ExecutionRow) }
 
-struct GroupSpillRecord {
-    key: Arc<[u8]>,
-    partial: GroupSpillPartial,
-}
+struct GroupSpillRecord { key: Arc<[u8]>, partial: GroupSpillPartial }
 
 #[inline]
-fn push_bounded_sort_row( runtime: &QueryRuntime, keys: &[SortKey], spill: &SpillEngine, row: ExecutionRow, memory: &StageMemory<'_>, chunk: &mut Vec<ExecutionRow>, chunk_bytes: &mut usize, runs: &mut Vec<SpillRun>, oversized_message: &'static str, ) -> EngineResult<()> {
+fn push_bounded_sort_row(runtime: &QueryRuntime, keys: &[SortKey], spill: &SpillEngine, row: ExecutionRow, memory: &StageMemory<'_>, chunk: &mut Vec<ExecutionRow>, chunk_bytes: &mut usize, runs: &mut Vec<SpillRun>, oversized_message: &'static str) -> EngineResult<()> {
     // As much again is kept for the scratch buffer of the stable sort: every
     // run is sorted within the stage's memory.
     let estimated = execution_row_working_bytes(&row).map_err(EngineError::execution)?;
@@ -7161,11 +5911,7 @@ fn push_bounded_sort_row( runtime: &QueryRuntime, keys: &[SortKey], spill: &Spil
         flush_sorted_run(runtime, keys, spill, chunk, runs).map_err(EngineError::execution)?;
         *chunk_bytes = 0;
     }
-    if memory.spills(estimated.saturating_mul(2)) {
-        return Err(EngineError::execution(ExecutionError::evaluation(
-            oversized_message,
-        )));
-    }
+    if memory.spills(estimated.saturating_mul(2)) { return Err(EngineError::execution(ExecutionError::evaluation(oversized_message))); }
     *chunk_bytes = chunk_bytes.saturating_add(estimated);
     chunk.push(row);
     Ok(())
@@ -7181,10 +5927,7 @@ fn flush_sorted_run(
     stable_sort(runtime, keys, chunk)?;
     let mut writer = spill.create_run().map_err(spill_engine_error)?;
     let mut encoded = Vec::new();
-    for row in chunk.iter() {
-        encode_execution_row_into(row, &mut encoded)?;
-        writer.append(&encoded).map_err(spill_engine_error)?;
-    }
+    for row in chunk.iter() { encode_execution_row_into(row, &mut encoded)?; writer.append(&encoded).map_err(spill_engine_error)?; }
     runs.push(writer.finish().map_err(spill_engine_error)?);
     chunk.clear();
     Ok(())
@@ -7198,43 +5941,27 @@ fn distinct_statistics(statistics: &ExecutionStatistics, returned: u64) -> Execu
 }
 
 /// The first `limit` rows of `rows` with distinct `fields`, handed to `visitor` in their order.
-fn emit_distinct_limited_rows( runtime: &QueryRuntime, fields: &[crate::query::ExpressionFieldPath], limit: usize, rows: impl IntoIterator<Item = EngineResult<ExecutionRow>>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<u64> {
-    if limit == 0 {
-        return Ok(0);
-    }
+fn emit_distinct_limited_rows(runtime: &QueryRuntime, fields: &[crate::query::ExpressionFieldPath], limit: usize, rows: impl IntoIterator<Item = EngineResult<ExecutionRow>>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<u64> {
+    if limit == 0 { return Ok(0); }
     let mut seen = Vec::<Arc<[u8]>>::with_capacity(limit);
     let mut returned = 0u64;
     for row in rows {
         let row = row?;
-        let key = runtime
-            .distinct_key(fields, row.document())
-            .map_err(EngineError::execution)?;
-        if seen
-            .iter()
-            .any(|existing| existing.as_ref() == key.as_ref())
-        {
-            continue;
-        }
+        let key = runtime.distinct_key(fields, row.document()).map_err(EngineError::execution)?;
+        if seen.iter().any(|existing| existing.as_ref() == key.as_ref()) { continue; }
         seen.push(key);
         visitor(row)?;
         returned = returned.saturating_add(1);
-        if returned as usize >= limit {
-            break;
-        }
+        if returned as usize >= limit { break; }
     }
     Ok(returned)
 }
 
-fn merge_sorted_runs( runtime: &QueryRuntime, keys: &[crate::query::SortKey], runs: &[SpillRun], limit: Option<usize>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<u64> {
+fn merge_sorted_runs(runtime: &QueryRuntime, keys: &[crate::query::SortKey], runs: &[SpillRun], limit: Option<usize>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<u64> {
     let mut merge = merge_runs(runs, SpillRun::reader, read_spilled_row)?;
     let mut returned = 0u64;
     while limit.is_none_or(|limit| (returned as usize) < limit) {
-        let Some(row) = merge
-            .pop_min(|left, right| row_before(runtime, keys, left, right))
-            .map_err(EngineError::execution)?
-        else {
-            break;
-        };
+        let Some(row) = merge.pop_min(|left, right| row_before(runtime, keys, left, right)).map_err(EngineError::execution)? else { break; };
         visitor(row)?;
         returned = returned.saturating_add(1);
     }
@@ -7244,41 +5971,28 @@ fn merge_sorted_runs( runtime: &QueryRuntime, keys: &[crate::query::SortKey], ru
 /// A merge of spill runs whose records are read with a plain function.
 type SpillMerge<R, T> = RunMerge<R, T, fn(&mut R) -> Result<Option<T>, ExecutionError>>;
 
-fn merge_runs<R, T>( runs: &[SpillRun], open: fn(&SpillRun) -> io::Result<R>, next: fn(&mut R) -> Result<Option<T>, ExecutionError>, ) -> EngineResult<SpillMerge<R, T>> {
-    let readers = runs
-        .iter()
-        .map(open)
-        .collect::<io::Result<Vec<_>>>()
-        .map_err(engine_spill_error)?;
+fn merge_runs<R, T>(runs: &[SpillRun], open: fn(&SpillRun) -> io::Result<R>, next: fn(&mut R) -> Result<Option<T>, ExecutionError>) -> EngineResult<SpillMerge<R, T>> {
+    let readers = runs.iter().map(open).collect::<io::Result<Vec<_>>>().map_err(engine_spill_error)?;
     RunMerge::new(readers, next).map_err(EngineError::execution)
 }
 
 /// Whether `left` sorts strictly before `right` on `keys`.
-fn row_before( runtime: &QueryRuntime, keys: &[crate::query::SortKey], left: &ExecutionRow, right: &ExecutionRow, ) -> Result<bool, ExecutionError> {
+fn row_before(runtime: &QueryRuntime, keys: &[crate::query::SortKey], left: &ExecutionRow, right: &ExecutionRow) -> Result<bool, ExecutionError> {
     Ok(runtime.compare_documents(keys, left.document(), right.document())? == Ordering::Less)
 }
 
 fn read_spilled_row(reader: &mut SpillRunReader) -> Result<Option<ExecutionRow>, ExecutionError> {
-    reader
-        .next_record()
-        .map_err(spill_engine_error)?
-        .map(|bytes| decode_execution_row(&bytes))
-        .transpose()
+    reader.next_record().map_err(spill_engine_error)?.map(|bytes| decode_execution_row(&bytes)).transpose()
 }
 
-fn flush_partial_group_run( _runtime: &QueryRuntime, _keys: &[crate::query::ExpressionFieldPath], spill: &SpillEngine, groups: &mut HashMap<Arc<[u8]>, Box<dyn crate::query::IncrementalGroupAccumulator>>, runs: &mut Vec<SpillRun>, ) -> EngineResult<()> {
+fn flush_partial_group_run(_runtime: &QueryRuntime, _keys: &[crate::query::ExpressionFieldPath], spill: &SpillEngine, groups: &mut HashMap<Arc<[u8]>, Box<dyn crate::query::IncrementalGroupAccumulator>>, runs: &mut Vec<SpillRun>) -> EngineResult<()> {
     let mut chunk = groups.drain().collect::<Vec<_>>();
     chunk.sort_by(|left, right| left.0.cmp(&right.0));
     let mut writer = GroupRunWriter::new(spill)?;
     let mut payload = Vec::new();
     for (ordinal, (key, accumulator)) in chunk.into_iter().enumerate() {
-        if let Some(compact) = accumulator.compact_partial().map_err(EngineError::execution)? {
-            writer.push(&key, 1, &compact)?;
-            continue;
-        }
-        let partial = accumulator
-            .finish_partial(usize_to_u64_saturating(ordinal).saturating_add(1))
-            .map_err(EngineError::execution)?
+        if let Some(compact) = accumulator.compact_partial().map_err(EngineError::execution)? { writer.push(&key, 1, &compact)?; continue; }
+        let partial = accumulator.finish_partial(usize_to_u64_saturating(ordinal).saturating_add(1)).map_err(EngineError::execution)?
             .ok_or_else(|| EngineError::execution(ExecutionError::evaluation("external group runtime cannot serialize mergeable partial state")))?;
         encode_execution_row_into(&ExecutionRow::synthetic(partial), &mut payload).map_err(EngineError::execution)?;
         writer.push(&key, 0, &payload)?;
@@ -7301,9 +6015,7 @@ impl GroupRunWriter {
     /// Appends the partial of the group of encoded key `key`, after every
     /// smaller key: compact (`tag` 1) or a partial row (0).
     fn push(&mut self, key: &[u8], tag: u8, payload: &[u8]) -> EngineResult<()> {
-        if self.block.is_empty() {
-            self.block.push(GROUP_SPILL_BLOCK_TAG);
-        }
+        if self.block.is_empty() { self.block.push(GROUP_SPILL_BLOCK_TAG); }
         let common = crate::helpers::common_prefix_len(&self.previous_key, key);
         encode_varint(&mut self.block, common as u64);
         encode_varint(&mut self.block, (key.len() - common) as u64);
@@ -7322,9 +6034,7 @@ impl GroupRunWriter {
     }
 
     fn finish(mut self) -> EngineResult<SpillRun> {
-        if !self.block.is_empty() {
-            self.writer.append(&self.block).map_err(engine_spill_error)?;
-        }
+        if !self.block.is_empty() { self.writer.append(&self.block).map_err(engine_spill_error)?; }
         self.writer.finish().map_err(engine_spill_error)
     }
 }
@@ -7332,59 +6042,40 @@ impl GroupRunWriter {
 const GROUP_SPILL_BLOCK_TAG: u8 = 0xB2;
 const GROUP_SPILL_BLOCK_BYTES: usize = 64 * 1024;
 
-fn decode_group_spill_partial( tag: u8, payload: &[u8], ) -> Result<GroupSpillPartial, ExecutionError> {
+fn decode_group_spill_partial(tag: u8, payload: &[u8]) -> Result<GroupSpillPartial, ExecutionError> {
     match tag {
         0 => Ok(GroupSpillPartial::Document(decode_execution_row(payload)?)),
         1 => Ok(GroupSpillPartial::Compact(payload.to_vec())),
-        tag => Err(ExecutionError::evaluation(format!(
-            "invalid group spill tag {tag}"
-        ))),
+        tag => Err(ExecutionError::evaluation(format!("invalid group spill tag {tag}"))),
     }
 }
 
-struct GroupSpillRunReader {
-    reader: SpillRunReader,
-    pending: VecDeque<GroupSpillRecord>,
-}
+struct GroupSpillRunReader { reader: SpillRunReader, pending: VecDeque<GroupSpillRecord> }
 
 impl GroupSpillRunReader {
-    fn new(run: &SpillRun) -> io::Result<Self> {
-        Ok(Self {
-            reader: run.reader()?,
-            pending: VecDeque::new(),
-        })
-    }
+    fn new(run: &SpillRun) -> io::Result<Self> { Ok(Self { reader: run.reader()?, pending: VecDeque::new() }) }
 
     fn next_record(&mut self) -> Result<Option<GroupSpillRecord>, ExecutionError> {
-        if let Some(record) = self.pending.pop_front() {
-            return Ok(Some(record));
-        }
-        let Some(bytes) = self.reader.next_record().map_err(spill_engine_error)? else {
-            return Ok(None);
-        };
+        if let Some(record) = self.pending.pop_front() { return Ok(Some(record)); }
+        let Some(bytes) = self.reader.next_record().map_err(spill_engine_error)? else { return Ok(None); };
         let pending = &mut self.pending;
         group_block_records(&bytes, &mut Vec::new(), &mut |key, tag, payload| {
             pending.push_back(GroupSpillRecord { key: Arc::from(key), partial: decode_group_spill_partial(tag, payload)? });
             Ok(())
         })?;
-        self.pending
-            .pop_front()
-            .map_or(Ok(None), |record| Ok(Some(record)))
+        self.pending.pop_front().map_or(Ok(None), |record| Ok(Some(record)))
     }
 }
 
-fn read_group_spill_record( reader: &mut GroupSpillRunReader, ) -> Result<Option<GroupSpillRecord>, ExecutionError> {
-    reader.next_record()
-}
+fn read_group_spill_record(reader: &mut GroupSpillRunReader) -> Result<Option<GroupSpillRecord>, ExecutionError> { reader.next_record() }
 
-fn flush_keyed_run( spill: &SpillEngine, chunk: &mut Vec<KeyedRow>, runs: &mut Vec<SpillRun>, ) -> EngineResult<u64> {
+fn flush_keyed_run(spill: &SpillEngine, chunk: &mut Vec<KeyedRow>, runs: &mut Vec<SpillRun>) -> EngineResult<u64> {
     chunk.sort_by(|left, right| left.key.cmp(&right.key));
     let mut writer = spill.create_run().map_err(engine_spill_error)?;
     let mut encoded = Vec::new();
     let mut row_encoded = Vec::new();
     for keyed in chunk.iter() {
-        encode_keyed_row_into(keyed, &mut encoded, &mut row_encoded)
-            .map_err(EngineError::execution)?;
+        encode_keyed_row_into(keyed, &mut encoded, &mut row_encoded).map_err(EngineError::execution)?;
         writer.append(&encoded).map_err(engine_spill_error)?;
     }
     let run = writer.finish().map_err(engine_spill_error)?;
@@ -7394,7 +6085,7 @@ fn flush_keyed_run( spill: &SpillEngine, chunk: &mut Vec<KeyedRow>, runs: &mut V
     Ok(bytes)
 }
 
-fn encode_keyed_row_into( keyed: &KeyedRow, output: &mut Vec<u8>, row_output: &mut Vec<u8>, ) -> Result<(), ExecutionError> {
+fn encode_keyed_row_into(keyed: &KeyedRow, output: &mut Vec<u8>, row_output: &mut Vec<u8>) -> Result<(), ExecutionError> {
     encode_execution_row_into(&keyed.row, row_output)?;
     output.clear();
     encode_bytes(output, &keyed.key);
@@ -7410,34 +6101,21 @@ fn decode_keyed_row(bytes: &[u8]) -> Result<KeyedRow, ExecutionError> {
 }
 
 fn read_keyed_row(reader: &mut SpillRunReader) -> Result<Option<KeyedRow>, ExecutionError> {
-    reader
-        .next_record()
-        .map_err(spill_engine_error)?
-        .map(|bytes| decode_keyed_row(&bytes))
-        .transpose()
+    reader.next_record().map_err(spill_engine_error)?.map(|bytes| decode_keyed_row(&bytes)).transpose()
 }
 
-fn merge_distinct_runs( runs: &[SpillRun], limit: Option<usize>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<u64> {
+fn merge_distinct_runs(runs: &[SpillRun], limit: Option<usize>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<u64> {
     let mut merge = merge_runs(runs, SpillRun::reader, read_keyed_row)?;
     let mut previous: Option<Arc<[u8]>> = None;
     let mut returned = 0u64;
     while limit.is_none_or(|limit| (returned as usize) < limit) {
-        let Some(keyed) = merge
-            .pop_min(|left, right| Ok(left.key < right.key))
-            .map_err(EngineError::execution)?
-        else {
-            break;
-        };
-        if previous.as_deref() != Some(keyed.key.as_ref()) {
-            previous = Some(keyed.key.clone());
-            visitor(keyed.row)?;
-            returned = returned.saturating_add(1);
-        }
+        let Some(keyed) = merge.pop_min(|left, right| Ok(left.key < right.key)).map_err(EngineError::execution)? else { break; };
+        if previous.as_deref() != Some(keyed.key.as_ref()) { previous = Some(keyed.key.clone()); visitor(keyed.row)?; returned = returned.saturating_add(1); }
     }
     Ok(returned)
 }
 
-fn merge_group_runs( runtime: &QueryRuntime, keys: &[crate::query::ExpressionFieldPath], runs: &[SpillRun], limit: Option<usize>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>, ) -> EngineResult<u64> {
+fn merge_group_runs(runtime: &QueryRuntime, keys: &[crate::query::ExpressionFieldPath], runs: &[SpillRun], limit: Option<usize>, visitor: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<u64> {
     // One group retains only its keys, counters and aggregate states; source
     // rows are never materialized regardless of group cardinality.
     let template = runtime.incremental_group_accumulator(keys).map_err(EngineError::execution)?;
@@ -7493,9 +6171,7 @@ impl GroupRunMerge {
                 (false, GroupSpillPartial::Document(row)) => group.push(row.document()).map_err(EngineError::execution)?,
                 (false, GroupSpillPartial::Compact(_)) => return Err(EngineError::execution(ExecutionError::evaluation("external group runtime cannot merge compact spilled state"))),
             }
-            if let Some((_, done)) = done {
-                return self.finish(done).map(Some);
-            }
+            if let Some((_, done)) = done { return self.finish(done).map(Some); }
         }
     }
 
@@ -7529,13 +6205,9 @@ fn narrow_text(column: &crate::query::Column, frontier: &[u8], selection: &[u32]
 
 /// Moves the cells of a pivot to a run on disk once they outgrow `stage`.
 fn spill_pivot(stage: &StageMemory<'_>, accumulator: &mut dyn crate::query::IncrementalPivotAccumulator, runs: &mut Vec<SpillRun>) -> EngineResult<()> {
-    if !stage.spills(accumulator.retained_bytes()) {
-        return Ok(());
-    }
+    if !stage.spills(accumulator.retained_bytes()) { return Ok(()); }
     let mut writer = SpillEngine::default().create_run().map_err(engine_spill_error)?;
-    for record in accumulator.spill().map_err(EngineError::execution)? {
-        writer.append(&record).map_err(engine_spill_error)?;
-    }
+    for record in accumulator.spill().map_err(EngineError::execution)? { writer.append(&record).map_err(engine_spill_error)?; }
     runs.push(writer.finish().map_err(engine_spill_error)?);
     stage.release();
     Ok(())
@@ -7553,38 +6225,25 @@ fn finish_pivot(accumulator: Box<dyn crate::query::IncrementalPivotAccumulator>,
         returned += 1;
         emit(ExecutionRow::synthetic(row)).map_err(|error| ExecutionError::evaluation(failure.insert(error).to_string()))
     });
-    match failure {
-        Some(error) => Err(error),
-        None => finished.map(|()| returned).map_err(EngineError::execution),
-    }
+    match failure { Some(error) => Err(error), None => finished.map(|()| returned).map_err(EngineError::execution) }
 }
 
-fn spill_engine_error(error: io::Error) -> ExecutionError {
-    ExecutionError::evaluation(format!("spill I/O failed: {error}"))
-}
+fn spill_engine_error(error: io::Error) -> ExecutionError { ExecutionError::evaluation(format!("spill I/O failed: {error}")) }
 
 /// High-level engine error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EngineError {
-    kind: EngineErrorKind,
-}
+pub struct EngineError { kind: EngineErrorKind }
 
 impl EngineError {
     #[must_use]
     #[inline]
-    pub const fn new(kind: EngineErrorKind) -> Self {
-        Self { kind }
-    }
+    pub const fn new(kind: EngineErrorKind) -> Self { Self { kind } }
 
     #[must_use]
-    pub const fn planning(error: PlannerError) -> Self {
-        Self::new(EngineErrorKind::Planning(error))
-    }
+    pub const fn planning(error: PlannerError) -> Self { Self::new(EngineErrorKind::Planning(error)) }
 
     #[must_use]
-    pub const fn physical_planning(error: PhysicalPlanError) -> Self {
-        Self::new(EngineErrorKind::PhysicalPlanning(error))
-    }
+    pub const fn physical_planning(error: PhysicalPlanError) -> Self { Self::new(EngineErrorKind::PhysicalPlanning(error)) }
 
     /// Whether the storage refused the write because another commit changed what it read or wrote first: run
     /// again, it reads the new state.
@@ -7595,27 +6254,19 @@ impl EngineError {
     }
 
     #[must_use]
-    pub const fn execution(error: ExecutionError) -> Self {
-        Self::new(EngineErrorKind::Execution(error))
-    }
+    pub const fn execution(error: ExecutionError) -> Self { Self::new(EngineErrorKind::Execution(error)) }
 
     #[must_use]
     #[inline]
-    pub const fn kind(&self) -> &EngineErrorKind {
-        &self.kind
-    }
+    pub const fn kind(&self) -> &EngineErrorKind { &self.kind }
 }
 
 impl From<ExecutionError> for EngineError {
-    fn from(error: ExecutionError) -> Self {
-        Self::execution(error)
-    }
+    fn from(error: ExecutionError) -> Self { Self::execution(error) }
 }
 
 impl fmt::Display for EngineError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(formatter)
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { self.kind.fmt(formatter) }
 }
 
 impl StdError for EngineError {
@@ -7648,19 +6299,16 @@ mod tests {
     impl super::Engine { pub(crate) fn planner_cache_stats(&self) -> PlannerCacheStats { self.planner_cache.stats() } }
     use crate::query::PlannerCacheStats;
     use super::*;
-    use crate::{
-        query::PhysicalSource,
-        storage::{memory::MemoryStorage, CollectionId},
-    };
+    use crate::{ query::PhysicalSource, storage::{memory::MemoryStorage, CollectionId} };
 
-    #[test] fn engine_executes_an_existing_empty_physical_plan() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let physical = PhysicalPlan::new( PhysicalSource::collection_scan(CollectionId::parse("users").unwrap()), [], ) .unwrap(); let output = engine.execute_physical(&physical).unwrap(); assert!(output.is_empty()); assert!(!output.committed()); }
-    #[test] fn governed_streaming_accepts_group_followed_by_sort_and_limit() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let group_field = crate::query::ExpressionFieldPath::new(["Article_Code"]).expect("valid group field"); let sort_field = crate::query::ExpressionFieldPath::new(["CA"]).expect("valid sort field"); let plan = PhysicalPlan::new( PhysicalSource::collection_scan(CollectionId::parse("data").unwrap()), [ PhysicalOperator::group([group_field]).unwrap(), PhysicalOperator::sort([crate::query::SortKey::descending(sort_field)]).unwrap(), PhysicalOperator::limit(10), ], ) .unwrap(); assert!(engine.supports_governed_blocking_streaming(&plan)); }
+    #[test] fn engine_executes_an_existing_empty_physical_plan() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let physical = PhysicalPlan::new(PhysicalSource::collection_scan(CollectionId::parse("users").unwrap()), []).unwrap(); let output = engine.execute_physical(&physical).unwrap(); assert!(output.is_empty()); assert!(!output.committed()); }
+    #[test] fn governed_streaming_accepts_group_followed_by_sort_and_limit() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let group_field = crate::query::ExpressionFieldPath::new(["Article_Code"]).expect("valid group field"); let sort_field = crate::query::ExpressionFieldPath::new(["CA"]).expect("valid sort field"); let plan = PhysicalPlan::new(PhysicalSource::collection_scan(CollectionId::parse("data").unwrap()), [PhysicalOperator::group([group_field]).unwrap(), PhysicalOperator::sort([crate::query::SortKey::descending(sort_field)]).unwrap(), PhysicalOperator::limit(10)]).unwrap(); assert!(engine.supports_governed_blocking_streaming(&plan)); }
     #[test] fn the_scan_workers_of_a_query_see_its_token() { let directory = std::env::temp_dir().join(format!("og-parts-cancel-{}", std::process::id())); let _ = std::fs::remove_dir_all(&directory); std::fs::create_dir_all(&directory).unwrap(); let storage = crate::storage::GlacierStorage::open(directory.join("store.glacier")).unwrap(); let read = storage.read().unwrap(); let shared = read.shared().unwrap(); let cancel = crate::cancel::Cancel::default(); cancel.raise(); let seen = crate::cancel::with(Some(cancel), || on_parts(&*shared, &CollectionId::parse("t").unwrap(), 4, &|_, _| Ok(Some(crate::cancel::raised())))).unwrap(); assert_eq!(seen, Some(vec![true; 4])); drop(shared); drop(read); drop(storage); let _ = std::fs::remove_dir_all(&directory); }
 
     #[test] fn engine_debug_does_not_require_trait_objects_to_be_debug() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let debug = format!("{:?}", Engine::new(storage)); assert!(debug.starts_with("Engine")); }
-    #[test] fn plan_cached_records_a_miss_then_a_hit() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let source = "from users"; let ast = crate::query::parse(source).expect("query parses"); let pipeline = PlannerPipeline::from_ast(source, &ast).expect("pipeline lowers"); engine.plan_cached(source, &pipeline).expect("first plan"); assert_eq!( engine.planner_cache_stats(), PlannerCacheStats { hits: 0, misses: 1, evictions: 0, } ); engine.plan_cached(source, &pipeline).expect("cached plan"); assert_eq!( engine.planner_cache_stats(), PlannerCacheStats { hits: 1, misses: 1, evictions: 0, } ); }
+    #[test] fn plan_cached_records_a_miss_then_a_hit() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let source = "from users"; let ast = crate::query::parse(source).expect("query parses"); let pipeline = PlannerPipeline::from_ast(source, &ast).expect("pipeline lowers"); engine.plan_cached(source, &pipeline).expect("first plan"); assert_eq!(engine.planner_cache_stats(), PlannerCacheStats { hits: 0, misses: 1, evictions: 0 }); engine.plan_cached(source, &pipeline).expect("cached plan"); assert_eq!(engine.planner_cache_stats(), PlannerCacheStats { hits: 1, misses: 1, evictions: 0 }); }
     #[test] fn engine_public_types_are_send_and_sync() { fn assert_send_and_sync<T: Send + Sync>() {} assert_send_and_sync::<Engine>(); assert_send_and_sync::<PlannedQuery>(); assert_send_and_sync::<QueryOutput>(); assert_send_and_sync::<EngineError>(); }
-    #[test] fn memory_system_collection_exposes_global_and_class_rows() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let governor = MemoryGovernor::with_limit(1_024); let _held = governor .reserve(crate::memory::MemoryClass::Query, 128) .unwrap(); let engine = Engine::new(storage).with_memory_governor(governor); let physical = PhysicalPlan::new( PhysicalSource::collection_scan(CollectionId::parse(vcollections::MEMORY).unwrap()), [], ) .unwrap(); let output = engine.execute_physical(&physical).unwrap(); assert_eq!(output.len(), 8); assert!(output.rows().iter().any(|row| { row.document().get("scope") == Some(&Value::from("global")) && row.document().get("current_bytes") == Some(&Value::from(128_u64)) })); assert!(output.rows().iter().any(|row| { row.document().get("class") == Some(&Value::from("query")) && row.document().get("current_bytes") == Some(&Value::from(128_u64)) })); }
-    #[test] fn memory_events_system_collection_exposes_bounded_journal() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let governor = MemoryGovernor::with_limit_and_event_capacity(8 * 1024 * 1024, 8); let reservation = governor .reserve( crate::memory::MemoryClass::Import, crate::memory::MEMORY_EVENT_MIN_BYTES, ) .unwrap(); drop(reservation); let engine = Engine::new(storage).with_memory_governor(governor); let physical = PhysicalPlan::new( PhysicalSource::collection_scan(CollectionId::parse(vcollections::MEMORY_EVENTS).unwrap()), [], ) .unwrap(); let output = engine.execute_physical(&physical).unwrap(); assert_eq!(output.len(), 2); let kinds = output .rows() .iter() .filter_map(|row| row.document().get("kind")) .cloned() .collect::<Vec<_>>(); assert!(kinds.contains(&Value::from("reserved"))); assert!(kinds.contains(&Value::from("released"))); }
-    #[test] fn sort_distinct_limit_has_a_bounded_streaming_executor() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let operators = vec![ PhysicalOperator::sort([crate::query::SortKey::ascending( crate::query::ExpressionFieldPath::new(["value"]).unwrap(), )]) .unwrap(), PhysicalOperator::distinct([]).unwrap(), PhysicalOperator::limit(10), ]; let plan = PhysicalPlan::new( PhysicalSource::collection_scan(CollectionId::parse("data").unwrap()), operators, ) .unwrap(); assert!(engine.supports_governed_blocking_streaming(&plan)); }
+    #[test] fn memory_system_collection_exposes_global_and_class_rows() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let governor = MemoryGovernor::with_limit(1_024); let _held = governor.reserve(crate::memory::MemoryClass::Query, 128).unwrap(); let engine = Engine::new(storage).with_memory_governor(governor); let physical = PhysicalPlan::new(PhysicalSource::collection_scan(CollectionId::parse(vcollections::MEMORY).unwrap()), []).unwrap(); let output = engine.execute_physical(&physical).unwrap(); assert_eq!(output.len(), 8); assert!(output.rows().iter().any(|row| { row.document().get("scope") == Some(&Value::from("global")) && row.document().get("current_bytes") == Some(&Value::from(128_u64)) })); assert!(output.rows().iter().any(|row| { row.document().get("class") == Some(&Value::from("query")) && row.document().get("current_bytes") == Some(&Value::from(128_u64)) })); }
+    #[test] fn memory_events_system_collection_exposes_bounded_journal() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let governor = MemoryGovernor::with_limit_and_event_capacity(8 * 1024 * 1024, 8); let reservation = governor.reserve(crate::memory::MemoryClass::Import, crate::memory::MEMORY_EVENT_MIN_BYTES).unwrap(); drop(reservation); let engine = Engine::new(storage).with_memory_governor(governor); let physical = PhysicalPlan::new(PhysicalSource::collection_scan(CollectionId::parse(vcollections::MEMORY_EVENTS).unwrap()), []).unwrap(); let output = engine.execute_physical(&physical).unwrap(); assert_eq!(output.len(), 2); let kinds = output.rows().iter().filter_map(|row| row.document().get("kind")).cloned().collect::<Vec<_>>(); assert!(kinds.contains(&Value::from("reserved"))); assert!(kinds.contains(&Value::from("released"))); }
+    #[test] fn sort_distinct_limit_has_a_bounded_streaming_executor() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let operators = vec![PhysicalOperator::sort([crate::query::SortKey::ascending(crate::query::ExpressionFieldPath::new(["value"]).unwrap())]).unwrap(), PhysicalOperator::distinct([]).unwrap(), PhysicalOperator::limit(10)]; let plan = PhysicalPlan::new(PhysicalSource::collection_scan(CollectionId::parse("data").unwrap()), operators).unwrap(); assert!(engine.supports_governed_blocking_streaming(&plan)); }
 }

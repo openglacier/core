@@ -127,7 +127,8 @@ across restarts, until `hist/` is removed. It serves `on c as of …` and `on c 
 
 ```text
 <store>/hist/
-  BASE                       generation at which recording started (its presence turns recording on)
+  BASE                       generation at which recording started (its presence turns recording on), then `zstd` and
+                             where files were moved: an ogd that does not read them refuses the store
   JOURNAL                    instead of BASE, a backup journal: the generation after which commits are kept
   TIMELINE                   time and author of each commit, appended without sync
   CHAIN                      the chain of the commits and purges (chain.rs), appended without sync
@@ -141,6 +142,16 @@ across restarts, until `hist/` is removed. It serves `on c as of …` and `on c 
   commits, imports). Recording keeps those files: a flush renames the log it retires into `hist/` instead of
   deleting it; a large commit or an import hard links its segments there. With history on, a large commit
   writes its puts to their own segments rather than merging them with the delta in the same flush.
+- Logs are compressed whole by zstd 3 once archived (`w-` and `d-`, from 4 KB, under the same name): every minute by
+  the daemon (`og-history`) and by `storage.compact`. A damaged one is an error.
+- `OGD_HISTORY_PATH=/other/disk/history` (`GlacierBackend::place_history`, `away.rs`) keeps the history in a directory
+  of its own: an absolute path, empty at first. Commits still write to `hist/`; the daemon moves the files there
+  every minute, once they no longer change, each copied, synced and compared before it leaves `hist/`. The segments
+  the live state still shares stay (they take no room), as do `BASE`, `TIMELINE` and `CHAIN`. `BASE` remembers the
+  directory, so the store refuses to open without it, whether or not the variable is set. To move that directory: stop
+  ogd, move it, set the new path. `OGD_HISTORY_PATH=off` brings everything back at the next start.
+  `hist/` itself must stay a plain directory of the store: a link, a mount or a Btrfs subvolume there fails its hard
+  links. The directory is read by queries: a disk of the machine, not a share that may drop.
 - `OGD_HISTORY=journal` (`GlacierBackend::record_journal`) keeps a backup journal instead: the same files without
   baseline nor timeline, enough for the commits after its generation, which is what a backup diff reads. A full
   backup releases the files holding only commits up to its generation and moves `JOURNAL` there; `as of` and

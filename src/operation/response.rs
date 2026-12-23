@@ -9,24 +9,12 @@ use crate::protocol::{RequestId, PROTOCOL_VERSION};
 /// Generic response for future non-query operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OperationResponse {
-    pub kind: String,
-    pub version: u16,
-    pub id: RequestId,
-    pub status: String,
-    pub data: Value,
-}
+pub struct OperationResponse { pub kind: String, pub version: u16, pub id: RequestId, pub status: String, pub data: Value }
 
 impl OperationResponse {
     #[must_use]
     pub fn new(id: impl Into<RequestId>, data: Value) -> Self {
-        Self {
-            kind: "response".to_owned(),
-            version: PROTOCOL_VERSION,
-            id: id.into(),
-            status: "ok".to_owned(),
-            data,
-        }
+        Self { kind: "response".to_owned(), version: PROTOCOL_VERSION, id: id.into(), status: "ok".to_owned(), data }
     }
 }
 

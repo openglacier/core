@@ -117,30 +117,15 @@ pub enum PlaceAccess {
 impl PlaceAccess {
     /// The scope role, when access comes from membership.
     #[must_use]
-    pub const fn role(self) -> Option<PlaceRole> {
-        match self {
-            Self::Role(role) => Some(role),
-            Self::Public(_) => None,
-        }
-    }
+    pub const fn role(self) -> Option<PlaceRole> { match self { Self::Role(role) => Some(role), Self::Public(_) => None } }
 
     /// The public policy, when access comes from it.
     #[must_use]
-    pub const fn public_access(self) -> Option<PublicAccess> {
-        match self {
-            Self::Role(_) => None,
-            Self::Public(access) => Some(access),
-        }
-    }
+    pub const fn public_access(self) -> Option<PublicAccess> { match self { Self::Role(_) => None, Self::Public(access) => Some(access) } }
 
     /// Whether the write action is granted.
     #[must_use]
-    pub const fn can_write(self) -> bool {
-        match self {
-            Self::Role(role) => role.can_write(),
-            Self::Public(access) => access.can_write(),
-        }
-    }
+    pub const fn can_write(self) -> bool { match self { Self::Role(role) => role.can_write(), Self::Public(access) => access.can_write() } }
 
     /// Stable label for diagnostics.
     #[must_use]
@@ -168,18 +153,10 @@ pub enum PublicAccess {
 impl PublicAccess {
     /// Parses the stable textual representation.
     #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "readonly" => Some(Self::Readonly),
-            "readwrite" => Some(Self::Readwrite),
-            _ => None,
-        }
-    }
+    pub fn parse(value: &str) -> Option<Self> { match value { "readonly" => Some(Self::Readonly), "readwrite" => Some(Self::Readwrite), _ => None } }
 
     #[must_use]
-    pub const fn can_write(self) -> bool {
-        matches!(self, Self::Readwrite)
-    }
+    pub const fn can_write(self) -> bool { matches!(self, Self::Readwrite) }
 }
 
 crate::helpers::named! {
@@ -200,12 +177,7 @@ impl PlaceRole {
     /// Parses the stable textual representation used by Place access records.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "owner" => Some(Self::Owner),
-            "resident" => Some(Self::Resident),
-            "member" => Some(Self::Member),
-            _ => None,
-        }
+        match value { "owner" => Some(Self::Owner), "resident" => Some(Self::Resident), "member" => Some(Self::Member), _ => None }
     }
 
     /// The stronger of two roles.
@@ -220,42 +192,34 @@ impl PlaceRole {
 
     /// Returns whether this role permits writes inside the Place.
     #[must_use]
-    pub const fn can_write(self) -> bool {
-        matches!(self, Self::Owner | Self::Resident)
-    }
+    pub const fn can_write(self) -> bool { matches!(self, Self::Owner | Self::Resident) }
 
     /// Returns whether this role permits Place administration.
     #[must_use]
-    pub const fn can_manage(self) -> bool {
-        matches!(self, Self::Owner)
-    }
+    pub const fn can_manage(self) -> bool { matches!(self, Self::Owner) }
 }
 
 /// Stable sharing token used to grant one role on one Place.
 #[must_use]
-pub fn sharing_permission(place_id: &str, role: PlaceRole) -> String {
-    format!("place:{place_id}:{}", role.as_str())
-}
+pub fn sharing_permission(place_id: &str, role: PlaceRole) -> String { format!("place:{place_id}:{}", role.as_str()) }
 
 /// Parses one stable Place sharing token.
 #[must_use]
 pub fn parse_sharing_permission(value: &str) -> Option<(&str, PlaceRole)> {
     let rest = value.strip_prefix("place:")?;
     let (place_id, role) = rest.rsplit_once(':')?;
-    if place_id.is_empty() {
-        return None;
-    }
+    if place_id.is_empty() { return None; }
     let role = PlaceRole::parse(role)?;
     Some((place_id, role))
 }
 
 #[cfg(test)]
 mod tests {
-    impl super::PlaceAccess { pub(crate) const fn can_manage(self) -> bool { match self { Self::Role(role) => role.can_manage(), Self::Public(_) => false, } } }
+    impl super::PlaceAccess { pub(crate) const fn can_manage(self) -> bool { match self { Self::Role(role) => role.can_manage(), Self::Public(_) => false } } }
     use super::*;
 
     #[test] fn place_role_rights_are_monotonic() { assert!(PlaceRole::Owner.can_manage()); assert!(PlaceRole::Owner.can_write()); assert!(!PlaceRole::Resident.can_manage()); assert!(PlaceRole::Resident.can_write()); assert!(!PlaceRole::Member.can_manage()); assert!(!PlaceRole::Member.can_write()); }
     #[test] fn public_access_maps_to_place_capabilities() { assert!(!PublicAccess::Readonly.can_write()); assert!(PublicAccess::Readwrite.can_write()); }
     #[test] fn place_access_keeps_role_and_public_policy_distinct() { let public_rw = PlaceAccess::Public(PublicAccess::Readwrite); assert!(public_rw.can_write()); assert!(!public_rw.can_manage()); assert_eq!(public_rw.role(), None); assert_eq!(public_rw.public_access(), Some(PublicAccess::Readwrite)); let public_ro = PlaceAccess::Public(PublicAccess::Readonly); assert!(!public_ro.can_write()); let member = PlaceAccess::Role(PlaceRole::Member); assert!(!member.can_write()); assert_eq!(member.public_access(), None); assert!(PlaceAccess::Role(PlaceRole::Owner).can_manage()); assert_eq!(public_ro.as_str(), "public:readonly"); }
-    #[test] fn sharing_tokens_round_trip() { let token = sharing_permission("workshop", PlaceRole::Resident); assert_eq!(token, "place:workshop:resident"); assert_eq!( parse_sharing_permission(&token), Some(("workshop", PlaceRole::Resident)) ); let owner_token = sharing_permission("workshop", PlaceRole::Owner); assert_eq!(owner_token, "place:workshop:owner"); assert_eq!( parse_sharing_permission(&owner_token), Some(("workshop", PlaceRole::Owner)) ); assert!(parse_sharing_permission("files.read").is_none()); }
+    #[test] fn sharing_tokens_round_trip() { let token = sharing_permission("workshop", PlaceRole::Resident); assert_eq!(token, "place:workshop:resident"); assert_eq!(parse_sharing_permission(&token), Some(("workshop", PlaceRole::Resident))); let owner_token = sharing_permission("workshop", PlaceRole::Owner); assert_eq!(owner_token, "place:workshop:owner"); assert_eq!(parse_sharing_permission(&owner_token), Some(("workshop", PlaceRole::Owner))); assert!(parse_sharing_permission("files.read").is_none()); }
 }

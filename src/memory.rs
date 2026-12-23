@@ -2,7 +2,7 @@
 //! To not be confused with the memory backend.
 //! It provides a shared governor, RAII reservations and diagnostics that later patches can wire into caches and physical operators.
 #![cfg_attr(rustfmt, rustfmt_skip)]
-use std::{ cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, hash::BuildHasher, sync::{ atomic::{AtomicU64, AtomicUsize, Ordering}, Arc, Mutex, OnceLock, }, time::{Duration, Instant}, };
+use std::{ cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, hash::BuildHasher, sync::{ atomic::{AtomicU64, AtomicUsize, Ordering}, Arc, Mutex, OnceLock }, time::{Duration, Instant} };
 
 pub use crate::error::{MemoryReservationError, ProcessMemoryPressureError, QueryAdmissionError};
 
@@ -30,9 +30,7 @@ pub enum MemoryClass {
 
 impl MemoryClass {
     /// Its slot in per-class tables: its declaration order.
-    const fn index(self) -> usize {
-        self as usize
-    }
+    const fn index(self) -> usize { self as usize }
 }
 
 use crate::helpers::{lock_unpoisoned, u128_to_usize_saturating};
@@ -53,7 +51,7 @@ const MEMORY_CLASSES: [MemoryClass; MEMORY_CLASS_COUNT] = [
 crate::helpers::named! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
-pub enum MemoryEventKind { Reserved => "reserved", Released => "released", Rejected => "rejected", }
+pub enum MemoryEventKind { Reserved => "reserved", Released => "released", Rejected => "rejected" }
 }
 
 /// One bounded diagnostic event emitted by the governor.
@@ -74,30 +72,14 @@ pub struct MemoryEvent {
 }
 
 #[derive(Debug)]
-struct MemoryEventLog {
-    capacity: usize,
-    dropped: u64,
-    events: VecDeque<MemoryEvent>,
-}
+struct MemoryEventLog { capacity: usize, dropped: u64, events: VecDeque<MemoryEvent> }
 
 impl MemoryEventLog {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity,
-            dropped: 0,
-            events: VecDeque::with_capacity(capacity),
-        }
-    }
+    fn new(capacity: usize) -> Self { Self { capacity, dropped: 0, events: VecDeque::with_capacity(capacity) } }
 
     fn push(&mut self, event: MemoryEvent) {
-        if self.capacity == 0 {
-            self.dropped = self.dropped.saturating_add(1);
-            return;
-        }
-        if self.events.len() == self.capacity {
-            self.events.pop_front();
-            self.dropped = self.dropped.saturating_add(1);
-        }
+        if self.capacity == 0 { self.dropped = self.dropped.saturating_add(1); return; }
+        if self.events.len() == self.capacity { self.events.pop_front(); self.dropped = self.dropped.saturating_add(1); }
         self.events.push_back(event);
     }
 }
@@ -114,12 +96,7 @@ pub struct MemoryEventSnapshot {
 }
 
 #[derive(Debug, Default)]
-struct ClassCounters {
-    current_bytes: AtomicUsize,
-    peak_bytes: AtomicUsize,
-    active_reservations: AtomicUsize,
-    failed_reservations: AtomicU64,
-}
+struct ClassCounters { current_bytes: AtomicUsize, peak_bytes: AtomicUsize, active_reservations: AtomicUsize, failed_reservations: AtomicU64 }
 
 /// Immutable diagnostics for one memory class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,9 +149,7 @@ impl ProcessMemorySnapshot {
     /// Resident bytes that are not anonymous. Clean file-backed mmap pages
     /// are included here.
     #[must_use]
-    pub const fn non_anonymous_rss_bytes(self) -> usize {
-        self.rss_bytes.saturating_sub(self.anonymous_bytes)
-    }
+    pub const fn non_anonymous_rss_bytes(self) -> usize { self.rss_bytes.saturating_sub(self.anonymous_bytes) }
 
     /// Effective process pressure used for soft/hard-limit decisions.
     ///
@@ -182,26 +157,14 @@ impl ProcessMemorySnapshot {
     /// while never dropping below active governor reservations.
     #[must_use]
     pub const fn pressure_bytes(self, governed_bytes: usize) -> usize {
-        if self.anonymous_bytes > governed_bytes {
-            self.anonymous_bytes
-        } else {
-            governed_bytes
-        }
+        if self.anonymous_bytes > governed_bytes { self.anonymous_bytes } else { governed_bytes }
     }
 }
 
 crate::helpers::named! {
 /// Automatically selected memory operating profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MemoryProfile {
-    Mib256 => "256m",
-    Gib1 => "1g",
-    Gib8 => "8g",
-    Gib16 => "16g",
-    Gib32 => "32g",
-    Custom => "custom",
-    Unlimited => "unlimited",
-}
+pub enum MemoryProfile { Mib256 => "256m", Gib1 => "1g", Gib8 => "8g", Gib16 => "16g", Gib32 => "32g", Custom => "custom", Unlimited => "unlimited" }
 }
 
 impl MemoryProfile {
@@ -256,16 +219,7 @@ impl MemoryProfileConfig {
         // and only convert the scaled result back to usize. This lets armhf
         // compile while leaving the runtime accounting API in usize.
         #[derive(Clone, Copy)]
-        struct Template {
-            profile: MemoryProfile,
-            limit: u64,
-            runtime: u64,
-            planner: u64,
-            results: u64,
-            operations: u64,
-            query: u64,
-            import: u64,
-        }
+        struct Template { profile: MemoryProfile, limit: u64, runtime: u64, planner: u64, results: u64, operations: u64, query: u64, import: u64 }
 
         const TEMPLATES: [Template; 5] = [
             Template { profile: MemoryProfile::Mib256, limit: 256 * MIB64, runtime: 48 * MIB64, planner: 4 * MIB64, results: 8 * MIB64, operations: 112 * MIB64, query: 80 * MIB64, import: 32 * MIB64 },
@@ -276,16 +230,10 @@ impl MemoryProfileConfig {
         ];
 
         let limit_u64 = limit_bytes as u64;
-        let template = TEMPLATES
-            .into_iter()
-            .min_by_key(|candidate| candidate.limit.abs_diff(limit_u64))
-            .expect("memory profile templates cannot be empty");
+        let template = TEMPLATES.into_iter().min_by_key(|candidate| candidate.limit.abs_diff(limit_u64)).expect("memory profile templates cannot be empty");
 
         let scale = |value: u64| -> usize {
-            let scaled = u128::from(value)
-                .saturating_mul(limit_bytes as u128)
-                .checked_div(u128::from(template.limit))
-                .unwrap_or(0);
+            let scaled = u128::from(value).saturating_mul(limit_bytes as u128).checked_div(u128::from(template.limit)).unwrap_or(0);
             u128_to_usize_saturating(scaled)
         };
 
@@ -309,22 +257,12 @@ impl MemoryProfileConfig {
 
     #[must_use]
     pub const fn is_scaled(self) -> bool {
-        match (
-            self.process_limit_bytes,
-            self.profile.canonical_limit_bytes(),
-        ) {
-            (Some(effective), Some(base)) => effective != base,
-            _ => false,
-        }
+        match (self.process_limit_bytes, self.profile.canonical_limit_bytes()) { (Some(effective), Some(base)) => effective != base, _ => false }
     }
 
     #[must_use]
     pub fn effective_profile_label(self) -> String {
-        if self.is_scaled() {
-            format!("custom (base: {})", self.profile.as_str())
-        } else {
-            self.profile.as_str().to_owned()
-        }
+        if self.is_scaled() { format!("custom (base: {})", self.profile.as_str()) } else { self.profile.as_str().to_owned() }
     }
 
     #[must_use]
@@ -356,18 +294,11 @@ impl MemoryProfileConfig {
 crate::helpers::named! {
 /// Kind of concurrently admitted operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WorkloadClass {
-    Streaming => "streaming",
-    Query => "query",
-    Import => "import",
-}
+pub enum WorkloadClass { Streaming => "streaming", Query => "query", Import => "import" }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueryMemoryRecord {
-    pub id: u64,
-    pub class: WorkloadClass,
-}
+pub struct QueryMemoryRecord { pub id: u64, pub class: WorkloadClass }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryMemorySnapshot {
@@ -436,10 +367,7 @@ fn dispatch(inner: &MemoryGovernorInner, state: &mut AdmissionState) {
     while index < state.waiting.len() {
         let (light, bytes) = (state.waiting[index].class == WorkloadClass::Streaming, state.waiting[index].bytes);
         let used = query_bytes.max(state.committed);
-        if if light { state.light >= light_slots } else { heavy_waits || state.records.len() >= slots } {
-            index += 1;
-            continue;
-        }
+        if if light { state.light >= light_slots } else { heavy_waits || state.records.len() >= slots } { index += 1; continue; }
         if !light && (used.saturating_add(ADMISSION_ROOM_BYTES) > inner.profile.operation_budget_bytes || !state.records.is_empty() && used.saturating_add(bytes) > inner.profile.operation_budget_bytes) {
             heavy_waits = true;
             index += 1;
@@ -477,25 +405,16 @@ struct MemoryGovernorInner {
 
 /// Shared hard memory budget with lock-free accounting.
 #[derive(Debug, Clone)]
-pub struct MemoryGovernor {
-    inner: Arc<MemoryGovernorInner>,
-}
+pub struct MemoryGovernor { inner: Arc<MemoryGovernorInner> }
 
 impl MemoryGovernor {
     /// Creates a governor with no hard limit.
     #[must_use]
-    pub fn unlimited() -> Self {
-        Self::new_inner(None, DEFAULT_MEMORY_EVENT_CAPACITY)
-    }
+    pub fn unlimited() -> Self { Self::new_inner(None, DEFAULT_MEMORY_EVENT_CAPACITY) }
 
     /// Creates a process governor with an automatically calibrated profile.
     #[must_use]
-    pub fn with_process_limit(limit_bytes: usize) -> Self {
-        Self::new_with_profile(
-            MemoryProfileConfig::for_limit(limit_bytes),
-            DEFAULT_MEMORY_EVENT_CAPACITY,
-        )
-    }
+    pub fn with_process_limit(limit_bytes: usize) -> Self { Self::new_with_profile(MemoryProfileConfig::for_limit(limit_bytes), DEFAULT_MEMORY_EVENT_CAPACITY) }
 
     fn new_inner(limit_bytes: Option<usize>, event_capacity: usize) -> Self {
         let profile = match limit_bytes {
@@ -522,10 +441,7 @@ impl MemoryGovernor {
                 limit_bytes: profile.managed_budget_bytes,
                 process_limit_bytes: profile.process_limit_bytes,
                 profile,
-                admission: Mutex::new(AdmissionState {
-                    next_id: 1,
-                    ..AdmissionState::default()
-                }),
+                admission: Mutex::new(AdmissionState { next_id: 1, ..AdmissionState::default() }),
                 slots: AtomicUsize::new(usize::MAX),
                 light_slots: AtomicUsize::new(usize::MAX),
                 queue_wait_ms: AtomicU64::new(0),
@@ -543,41 +459,28 @@ impl MemoryGovernor {
     }
 
     #[must_use]
-    pub fn profile(&self) -> MemoryProfileConfig {
-        self.inner.profile
-    }
+    pub fn profile(&self) -> MemoryProfileConfig { self.inner.profile }
 
     /// Bytes currently held by live reservations. Unlike [`Self::snapshot`],
     /// this never reads process metrics and is cheap enough to poll.
     #[must_use]
-    pub fn reserved_bytes(&self) -> usize {
-        self.inner.current_bytes.load(Ordering::Acquire)
-    }
+    pub fn reserved_bytes(&self) -> usize { self.inner.current_bytes.load(Ordering::Acquire) }
 
     /// Attempts to reserve bytes for one logical class.
     ///
     /// Successful reservations are released automatically when the returned
     /// [`MemoryReservation`] is dropped.
-    pub fn reserve( &self, class: MemoryClass, bytes: usize, ) -> Result<MemoryReservation, MemoryReservationError> {
-        if bytes == 0 {
-            return Ok(MemoryReservation::empty(Arc::clone(&self.inner), class));
-        }
+    pub fn reserve(&self, class: MemoryClass, bytes: usize) -> Result<MemoryReservation, MemoryReservationError> {
+        if bytes == 0 { return Ok(MemoryReservation::empty(Arc::clone(&self.inner), class)); }
         acquire(&self.inner, class, bytes, true)?;
-        Ok(MemoryReservation {
-            inner: Arc::clone(&self.inner),
-            class,
-            bytes,
-            released: false,
-        })
+        Ok(MemoryReservation { inner: Arc::clone(&self.inner), class, bytes, released: false })
     }
 
     /// Returns current global and per-class counters.
     #[must_use]
     pub fn snapshot(&self) -> MemorySnapshot {
         let current_bytes = self.inner.current_bytes.load(Ordering::Acquire);
-        let classes = MEMORY_CLASSES
-            .into_iter()
-            .map(|class| {
+        let classes = MEMORY_CLASSES.into_iter().map(|class| {
                 let counters = &self.inner.classes[class.index()];
                 MemoryClassSnapshot {
                     class,
@@ -586,8 +489,7 @@ impl MemoryGovernor {
                     active_reservations: counters.active_reservations.load(Ordering::Acquire),
                     failed_reservations: counters.failed_reservations.load(Ordering::Acquire),
                 }
-            })
-            .collect();
+            }).collect();
 
         let process = process_memory_snapshot(current_bytes);
         MemorySnapshot {
@@ -595,10 +497,7 @@ impl MemoryGovernor {
             limit_bytes: self.inner.process_limit_bytes,
             current_bytes,
             peak_bytes: self.inner.peak_bytes.load(Ordering::Acquire),
-            available_bytes: self
-                .inner
-                .limit_bytes
-                .map(|limit| limit.saturating_sub(current_bytes)),
+            available_bytes: self.inner.limit_bytes.map(|limit| limit.saturating_sub(current_bytes)),
             active_reservations: self.inner.active_reservations.load(Ordering::Acquire),
             failed_reservations: self.inner.failed_reservations.load(Ordering::Acquire),
             classes,
@@ -613,9 +512,7 @@ impl MemoryGovernor {
     /// pages) remains observable but does not by itself trigger memory pressure.
     #[must_use]
     pub fn process_pressure(&self) -> ProcessMemoryPressure {
-        let Some(limit_bytes) = self.inner.process_limit_bytes else {
-            return ProcessMemoryPressure::Unlimited;
-        };
+        let Some(limit_bytes) = self.inner.process_limit_bytes else { return ProcessMemoryPressure::Unlimited; };
         let governed_bytes = self.inner.current_bytes.load(Ordering::Acquire);
         let classify = || process_memory_snapshot(governed_bytes).map_or(ProcessMemoryPressure::Unavailable { limit_bytes }, |process| classify_process_pressure(limit_bytes, process, governed_bytes));
         match classify() {
@@ -629,13 +526,9 @@ impl MemoryGovernor {
     /// separate from
     /// [`Self::reserve`]: zero-byte reservations and pure accounting operations
     /// must never fail because of process pressure.
-    pub fn ensure_process_capacity( &self, class: MemoryClass, requested_bytes: usize, ) -> Result<(), ProcessMemoryPressureError> {
+    pub fn ensure_process_capacity(&self, class: MemoryClass, requested_bytes: usize) -> Result<(), ProcessMemoryPressureError> {
         match self.process_pressure() {
-            ProcessMemoryPressure::Hard {
-                rss_bytes,
-                soft_limit_bytes,
-                hard_limit_bytes,
-            } => Err(ProcessMemoryPressureError {
+            ProcessMemoryPressure::Hard { rss_bytes, soft_limit_bytes, hard_limit_bytes } => Err(ProcessMemoryPressureError {
                 class,
                 requested_bytes,
                 rss_bytes,
@@ -690,18 +583,13 @@ impl MemoryGovernor {
         self.inner.slots.store(slots.max(1), Ordering::Relaxed);
         self.inner.light_slots.store(light_slots.max(1), Ordering::Relaxed);
         if let Some(allocator) = ALLOCATOR.get() { (allocator.limit_arenas)(slots.max(1).saturating_add(light_slots.max(1))); }
-        self.inner.queue_wait_ms.store(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.inner.queue_wait_ms.store(crate::helpers::u128_to_u64_saturating(wait.as_millis()), Ordering::Relaxed);
     }
 
     /// [`Self::reserve`] that waits for other operations to release memory
     /// while the governor lacks it, unless all of them wait as well.
     pub fn reserve_waiting(&self, class: MemoryClass, bytes: usize) -> Result<MemoryReservation, MemoryReservationError> {
-        loop {
-            match self.reserve(class, bytes) {
-                Err(_) if self.wait_for_release() => {}
-                result => return result,
-            }
-        }
+        loop { match self.reserve(class, bytes) { Err(_) if self.wait_for_release() => {} result => return result } }
     }
 
     /// Waits a little for memory to be released, unless every other running
@@ -710,10 +598,7 @@ impl MemoryGovernor {
     fn wait_for_release(&self) -> bool {
         let running = self.running_operations();
         let waiters = &self.inner.release_waiters;
-        if waiters.fetch_add(1, Ordering::AcqRel) + 1 >= running {
-            waiters.fetch_sub(1, Ordering::AcqRel);
-            return false;
-        }
+        if waiters.fetch_add(1, Ordering::AcqRel) + 1 >= running { waiters.fetch_sub(1, Ordering::AcqRel); return false; }
         let released = lock_unpoisoned(&self.inner.released.0);
         drop(self.inner.released.1.wait_timeout(released, ADMISSION_RECHECK));
         waiters.fetch_sub(1, Ordering::AcqRel);
@@ -722,10 +607,7 @@ impl MemoryGovernor {
 
     /// Operations holding a query slot.
     #[must_use]
-    pub fn running_operations(&self) -> usize {
-        let state = lock_unpoisoned(&self.inner.admission);
-        state.light + state.records.len()
-    }
+    pub fn running_operations(&self) -> usize { let state = lock_unpoisoned(&self.inner.admission); state.light + state.records.len() }
 
     #[must_use]
     pub fn query_memory_snapshot(&self) -> QueryMemorySnapshot {
@@ -750,37 +632,27 @@ impl MemoryGovernor {
     #[must_use]
     pub fn event_snapshot(&self) -> MemoryEventSnapshot {
         let events = lock_unpoisoned(&self.inner.events);
-        MemoryEventSnapshot {
-            events: events.events.iter().copied().collect(),
-            dropped_events: events.dropped,
-            capacity: events.capacity,
-        }
+        MemoryEventSnapshot { events: events.events.iter().copied().collect(), dropped_events: events.dropped, capacity: events.capacity }
     }
 
     /// Returns current Linux process memory metrics when `/proc` is available.
     #[must_use]
-    pub fn process_memory_snapshot(&self) -> Option<ProcessMemorySnapshot> {
-        process_memory_snapshot(self.inner.current_bytes.load(Ordering::Acquire))
-    }
+    pub fn process_memory_snapshot(&self) -> Option<ProcessMemorySnapshot> { process_memory_snapshot(self.inner.current_bytes.load(Ordering::Acquire)) }
 
     /// Creates a governor with a strict byte limit.
     ///
     /// A zero-byte governor is valid and rejects every non-empty reservation.
     #[must_use]
-    pub fn with_limit(limit_bytes: usize) -> Self {
-        Self::new_inner(Some(limit_bytes), DEFAULT_MEMORY_EVENT_CAPACITY)
-    }
+    pub fn with_limit(limit_bytes: usize) -> Self { Self::new_inner(Some(limit_bytes), DEFAULT_MEMORY_EVENT_CAPACITY) }
 }
 
 impl Default for MemoryGovernor {
-    fn default() -> Self {
-        Self::unlimited()
-    }
+    fn default() -> Self { Self::unlimited() }
 }
 
 /// Counts `bytes` more in `class`, or rejects them when they would exceed the
 /// governor limit or, for query operators, the profile's operation envelope.
-fn acquire( inner: &Arc<MemoryGovernorInner>, class: MemoryClass, bytes: usize, new_reservation: bool, ) -> Result<(), MemoryReservationError> {
+fn acquire(inner: &Arc<MemoryGovernorInner>, class: MemoryClass, bytes: usize, new_reservation: bool) -> Result<(), MemoryReservationError> {
     let counters = &inner.classes[class.index()];
     // Query operators reserve as their state grows: together they stay within
     // the envelope that admission used to split between them upfront.
@@ -789,17 +661,11 @@ fn acquire( inner: &Arc<MemoryGovernorInner>, class: MemoryClass, bytes: usize, 
         .map_err(|_| reject(inner, class, bytes, inner.current_bytes.load(Ordering::Acquire)))?;
     let next = match add_within(&inner.current_bytes, bytes, inner.limit_bytes) {
         Ok(next) => next,
-        Err(current) => {
-            counters.current_bytes.fetch_sub(bytes, Ordering::AcqRel);
-            return Err(reject(inner, class, bytes, current));
-        }
+        Err(current) => { counters.current_bytes.fetch_sub(bytes, Ordering::AcqRel); return Err(reject(inner, class, bytes, current)); }
     };
     crate::helpers::raise_peak_usize(&inner.peak_bytes, next);
     crate::helpers::raise_peak_usize(&counters.peak_bytes, class_current);
-    if new_reservation {
-        inner.active_reservations.fetch_add(1, Ordering::Relaxed);
-        counters.active_reservations.fetch_add(1, Ordering::Relaxed);
-    }
+    if new_reservation { inner.active_reservations.fetch_add(1, Ordering::Relaxed); counters.active_reservations.fetch_add(1, Ordering::Relaxed); }
     record_event(inner, MemoryEventKind::Reserved, class, bytes, next);
     Ok(())
 }
@@ -817,33 +683,18 @@ fn add_within(counter: &AtomicUsize, bytes: usize, limit: Option<usize>) -> Resu
     }
 }
 
-fn reject( inner: &MemoryGovernorInner, class: MemoryClass, requested_bytes: usize, current_bytes: usize, ) -> MemoryReservationError {
+fn reject(inner: &MemoryGovernorInner, class: MemoryClass, requested_bytes: usize, current_bytes: usize) -> MemoryReservationError {
     inner.failed_reservations.fetch_add(1, Ordering::Relaxed);
     inner.classes[class.index()].failed_reservations.fetch_add(1, Ordering::Relaxed);
     record_event(inner, MemoryEventKind::Rejected, class, requested_bytes, current_bytes);
-    MemoryReservationError {
-        class,
-        requested_bytes,
-        current_bytes,
-        limit_bytes: inner.process_limit_bytes,
-    }
+    MemoryReservationError { class, requested_bytes, current_bytes, limit_bytes: inner.process_limit_bytes }
 }
 
-fn record_event( inner: &MemoryGovernorInner, kind: MemoryEventKind, class: MemoryClass, bytes: usize, current_bytes: usize, ) {
-    if kind != MemoryEventKind::Rejected && bytes < MEMORY_EVENT_MIN_BYTES {
-        return;
-    }
+fn record_event(inner: &MemoryGovernorInner, kind: MemoryEventKind, class: MemoryClass, bytes: usize, current_bytes: usize) {
+    if kind != MemoryEventKind::Rejected && bytes < MEMORY_EVENT_MIN_BYTES { return; }
     let sequence = inner.next_event_sequence.fetch_add(1, Ordering::Relaxed);
-    let event = MemoryEvent {
-        sequence,
-        class,
-        kind,
-        bytes,
-        current_bytes,
-        limit_bytes: inner.limit_bytes,
-    };
-    lock_unpoisoned(&inner.events)
-        .push(event);
+    let event = MemoryEvent { sequence, class, kind, bytes, current_bytes, limit_bytes: inner.limit_bytes };
+    lock_unpoisoned(&inner.events).push(event);
 }
 
 /// Current process-memory pressure relative to the configured limit.
@@ -854,23 +705,11 @@ pub enum ProcessMemoryPressure {
     /// Linux process metrics are unavailable.
     Unavailable { limit_bytes: usize },
     /// Effective process pressure is below the soft threshold.
-    Normal {
-        rss_bytes: usize,
-        soft_limit_bytes: usize,
-        hard_limit_bytes: usize,
-    },
+    Normal { rss_bytes: usize, soft_limit_bytes: usize, hard_limit_bytes: usize },
     /// Effective process pressure is above the soft threshold but not the hard limit.
-    Soft {
-        rss_bytes: usize,
-        soft_limit_bytes: usize,
-        hard_limit_bytes: usize,
-    },
+    Soft { rss_bytes: usize, soft_limit_bytes: usize, hard_limit_bytes: usize },
     /// Effective process pressure is above the configured hard limit.
-    Hard {
-        rss_bytes: usize,
-        soft_limit_bytes: usize,
-        hard_limit_bytes: usize,
-    },
+    Hard { rss_bytes: usize, soft_limit_bytes: usize, hard_limit_bytes: usize },
 }
 
 #[derive(Debug)]
@@ -897,9 +736,7 @@ pub fn without_slot<T>(wait: impl FnOnce() -> T) -> T {
         let mut state = lock_unpoisoned(&inner.admission);
         if class == WorkloadClass::Streaming {
             state.light = state.light.saturating_sub(1);
-        } else if let Some(index) = state.records.iter().position(|record| record.id == id) {
-            state.records.swap_remove(index);
-        }
+        } else if let Some(index) = state.records.iter().position(|record| record.id == id) { state.records.swap_remove(index); }
         dispatch(&inner, &mut state);
     }
     let _lent = Lent(inner, id, class);
@@ -930,28 +767,14 @@ impl Drop for QueryMemoryPermit {
 
 /// RAII token representing one successful memory reservation.
 #[derive(Debug)]
-pub struct MemoryReservation {
-    inner: Arc<MemoryGovernorInner>,
-    class: MemoryClass,
-    bytes: usize,
-    released: bool,
-}
+pub struct MemoryReservation { inner: Arc<MemoryGovernorInner>, class: MemoryClass, bytes: usize, released: bool }
 
 impl MemoryReservation {
-    const fn empty(inner: Arc<MemoryGovernorInner>, class: MemoryClass) -> Self {
-        Self {
-            inner,
-            class,
-            bytes: 0,
-            released: true,
-        }
-    }
+    const fn empty(inner: Arc<MemoryGovernorInner>, class: MemoryClass) -> Self { Self { inner, class, bytes: 0, released: true } }
 
     /// Number of bytes represented by this reservation.
     #[must_use]
-    pub const fn bytes(&self) -> usize {
-        self.bytes
-    }
+    pub const fn bytes(&self) -> usize { self.bytes }
 
     /// Reserves `bytes` more for the same class.
     ///
@@ -960,9 +783,7 @@ impl MemoryReservation {
     /// Returns the rejection when the governor cannot grant them; the
     /// reservation then keeps its current size.
     pub fn try_grow(&mut self, bytes: usize) -> Result<(), MemoryReservationError> {
-        if bytes == 0 {
-            return Ok(());
-        }
+        if bytes == 0 { return Ok(()); }
         acquire(&self.inner, self.class, bytes, self.released)?;
         self.bytes += bytes;
         self.released = false;
@@ -972,50 +793,28 @@ impl MemoryReservation {
     /// Returns part of this reservation to the governor while keeping the
     /// remainder live. This is primarily used by revocable caches.
     pub fn shrink_by(&mut self, bytes: usize) -> usize {
-        if self.released || self.bytes == 0 || bytes == 0 {
-            return 0;
-        }
+        if self.released || self.bytes == 0 || bytes == 0 { return 0; }
         let released = bytes.min(self.bytes);
-        let previous = self
-            .inner
-            .current_bytes
-            .fetch_sub(released, Ordering::AcqRel);
+        let previous = self.inner.current_bytes.fetch_sub(released, Ordering::AcqRel);
         let current = previous.saturating_sub(released);
         let counters = &self.inner.classes[self.class.index()];
-        counters
-            .current_bytes
-            .fetch_sub(released, Ordering::AcqRel);
+        counters.current_bytes.fetch_sub(released, Ordering::AcqRel);
         self.bytes = self.bytes.saturating_sub(released);
-        if self.inner.release_waiters.load(Ordering::Acquire) > 0 {
-            self.inner.released.1.notify_all();
-        }
-        record_event(
-            &self.inner,
-            MemoryEventKind::Released,
-            self.class,
-            released,
-            current,
-        );
+        if self.inner.release_waiters.load(Ordering::Acquire) > 0 { self.inner.released.1.notify_all(); }
+        record_event(&self.inner, MemoryEventKind::Released, self.class, released, current);
         if self.bytes == 0 {
-            self.inner
-                .active_reservations
-                .fetch_sub(1, Ordering::Relaxed);
+            self.inner.active_reservations.fetch_sub(1, Ordering::Relaxed);
             counters.active_reservations.fetch_sub(1, Ordering::Relaxed);
             self.released = true;
         }
         released
     }
 
-    fn release_inner(&mut self) {
-        let remaining = self.bytes;
-        let _ = self.shrink_by(remaining);
-    }
+    fn release_inner(&mut self) { let remaining = self.bytes; let _ = self.shrink_by(remaining); }
 }
 
 impl Drop for MemoryReservation {
-    fn drop(&mut self) {
-        self.release_inner();
-    }
+    fn drop(&mut self) { self.release_inner(); }
 }
 
 /// Memory of the blocking stages of one query.
@@ -1027,22 +826,14 @@ impl Drop for MemoryReservation {
 /// reservation only while the operations together stay under it. The stages
 /// of a scan's workers share the query's.
 #[derive(Debug)]
-pub struct QueryMemory {
-    governor: MemoryGovernor,
-    pub(crate) limit: usize,
-    held: AtomicUsize,
-}
+pub struct QueryMemory { governor: MemoryGovernor, pub(crate) limit: usize, held: AtomicUsize }
 
 impl QueryMemory {
     #[must_use]
-    pub fn new(governor: &MemoryGovernor) -> Self {
-        Self::with_limit(governor, governor.profile().operation_budget_bytes)
-    }
+    pub fn new(governor: &MemoryGovernor) -> Self { Self::with_limit(governor, governor.profile().operation_budget_bytes) }
 
     #[must_use]
-    pub fn with_limit(governor: &MemoryGovernor, limit: usize) -> Self {
-        Self { governor: governor.clone(), limit, held: AtomicUsize::new(0) }
-    }
+    pub fn with_limit(governor: &MemoryGovernor, limit: usize) -> Self { Self { governor: governor.clone(), limit, held: AtomicUsize::new(0) } }
 
     /// Memory of one more stage, holding nothing yet.
     #[must_use]
@@ -1052,9 +843,7 @@ impl QueryMemory {
 
     /// Bytes reserved by the stages alive.
     #[must_use]
-    pub fn held_bytes(&self) -> usize {
-        self.held.load(Ordering::Relaxed)
-    }
+    pub fn held_bytes(&self) -> usize { self.held.load(Ordering::Relaxed) }
 }
 
 /// Memory of one blocking stage of a query, see [`QueryMemory`].
@@ -1080,27 +869,19 @@ impl<'q> StageMemory<'q> {
     /// its floor, so a stage starved by the stages beside it (a `group` after
     /// a `distinct` whose keys fill the query) spills runs of that size rather
     /// than one per row.
-    pub fn spills(&self, bytes: usize) -> bool {
-        bytes > Self::FLOOR_BYTES.min(self.query.limit / 16) && !self.fits(bytes)
-    }
+    pub fn spills(&self, bytes: usize) -> bool { bytes > Self::FLOOR_BYTES.min(self.query.limit / 16) && !self.fits(bytes) }
 
     /// Whether the stage may hold `bytes` in all, reserving them when it holds
     /// less. Growth doubles the reservation (at least [`Self::STEP_BYTES`]),
     /// or takes only what is needed when the governor cannot grant more.
     pub fn fits(&self, bytes: usize) -> bool {
-        if bytes <= self.reserved.load(Ordering::Relaxed) {
-            return true;
-        }
+        if bytes <= self.reserved.load(Ordering::Relaxed) { return true; }
         let mut reservation = lock_unpoisoned(&self.reservation);
         let held = reservation.bytes();
-        if bytes <= held {
-            return true;
-        }
+        if bytes <= held { return true; }
         let others = self.query.held.load(Ordering::Relaxed).saturating_sub(held);
         let room = self.query.limit.saturating_sub(others);
-        if bytes > room {
-            return false;
-        }
+        if bytes > room { return false; }
         let wanted = bytes.max(held.saturating_mul(2)).max(Self::STEP_BYTES).min(room);
         let grown = reservation.try_grow(wanted - held).is_ok() || reservation.try_grow(bytes - held).is_ok();
         let total = self.query.held.fetch_add(reservation.bytes() - held, Ordering::Relaxed) + reservation.bytes() - held;
@@ -1113,26 +894,17 @@ impl<'q> StageMemory<'q> {
     /// the bytes, waits for other operations to release theirs instead of
     /// failing, unless all of them wait as well.
     pub fn holds(&self, bytes: usize) -> bool {
-        while !self.fits(bytes) {
-            if bytes > self.limit() || !self.query.governor.wait_for_release() {
-                return false;
-            }
-        }
+        while !self.fits(bytes) { if bytes > self.limit() || !self.query.governor.wait_for_release() { return false; } }
         true
     }
 
     /// Most the stage could hold, if the governor grants it.
     #[must_use]
-    pub fn limit(&self) -> usize {
-        let held = self.held_bytes();
-        self.query.limit.saturating_sub(self.query.held.load(Ordering::Relaxed).saturating_sub(held))
-    }
+    pub fn limit(&self) -> usize { let held = self.held_bytes(); self.query.limit.saturating_sub(self.query.held.load(Ordering::Relaxed).saturating_sub(held)) }
 
     /// Bytes reserved by the stage.
     #[must_use]
-    pub fn held_bytes(&self) -> usize {
-        self.reserved.load(Ordering::Relaxed)
-    }
+    pub fn held_bytes(&self) -> usize { self.reserved.load(Ordering::Relaxed) }
 
     /// Returns what the stage holds beyond `bytes`, once it no longer grows: the room its growth took by
     /// doubling ([`Self::fits`]).
@@ -1182,20 +954,12 @@ fn system_available_memory_bytes() -> Option<usize> {
         let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
         for line in contents.lines() {
             let mut parts = line.split_whitespace();
-            if parts.next()? == "MemAvailable:" {
-                return parts
-                    .next()?
-                    .parse::<usize>()
-                    .ok()
-                    .map(|kib| kib.saturating_mul(1024));
-            }
+            if parts.next()? == "MemAvailable:" { return parts.next()?.parse::<usize>().ok().map(|kib| kib.saturating_mul(1024)); }
         }
         None
     }
     #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    { None }
 }
 
 fn process_memory_snapshot(governed_bytes: usize) -> Option<ProcessMemorySnapshot> {
@@ -1206,9 +970,7 @@ fn process_memory_snapshot(governed_bytes: usize) -> Option<ProcessMemorySnapsho
         let mut anonymous_kib = None;
         for line in contents.lines() {
             let mut parts = line.split_whitespace();
-            let Some(label) = parts.next() else {
-                continue;
-            };
+            let Some(label) = parts.next() else { continue; };
             match label {
                 "Rss:" => rss_kib = parts.next()?.parse::<usize>().ok(),
                 "Anonymous:" => anonymous_kib = parts.next()?.parse::<usize>().ok(),
@@ -1218,17 +980,10 @@ fn process_memory_snapshot(governed_bytes: usize) -> Option<ProcessMemorySnapsho
         let rss_kib = rss_kib?;
         let rss_bytes = rss_kib.saturating_mul(1024);
         let anonymous_bytes = anonymous_kib.unwrap_or(rss_kib).saturating_mul(1024);
-        Some(process_memory_snapshot_from_parts(
-            rss_bytes,
-            anonymous_bytes,
-            governed_bytes,
-        ))
+        Some(process_memory_snapshot_from_parts(rss_bytes, anonymous_bytes, governed_bytes))
     }
     #[cfg(not(target_os = "linux"))]
-    {
-        let _ = governed_bytes;
-        None
-    }
+    { let _ = governed_bytes; None }
 }
 
 static ALLOCATOR: OnceLock<Allocator> = OnceLock::new();
@@ -1236,9 +991,7 @@ static ALLOCATOR: OnceLock<Allocator> = OnceLock::new();
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// The operations admitted and running now (none outside a daemon): they share the threads ([`crate::helpers::threads_now`]).
 #[must_use]
-pub fn running_operations() -> usize {
-    RUNNING.load(Ordering::Relaxed)
-}
+pub fn running_operations() -> usize { RUNNING.load(Ordering::Relaxed) }
 static FREE_MEMORY_RELEASED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// How the binary steers its allocator (glibc keeps what each thread freed
@@ -1252,54 +1005,32 @@ pub struct Allocator {
 }
 
 /// Installs the allocator hooks; the query slots then bound the arenas.
-pub fn set_allocator(allocator: Allocator) {
-    let _ = ALLOCATOR.set(allocator);
-}
+pub fn set_allocator(allocator: Allocator) { let _ = ALLOCATOR.set(allocator); }
 
 /// Releases the allocator's free memory (under process pressure, after a large operation), at most once
 /// a second; whether it did.
 fn release_free_memory() -> bool {
     let Some(allocator) = ALLOCATOR.get() else { return false };
     let mut released_at = lock_unpoisoned(&FREE_MEMORY_RELEASED_AT);
-    if released_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
-        return false;
-    }
+    if released_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { return false; }
     (allocator.release)();
     *released_at = Some(Instant::now());
     true
 }
 
 #[cfg(any(target_os = "linux", test))]
-const fn process_memory_snapshot_from_parts( rss_bytes: usize, anonymous_bytes: usize, governed_bytes: usize, ) -> ProcessMemorySnapshot {
-    ProcessMemorySnapshot {
-        rss_bytes,
-        anonymous_bytes,
-        unmanaged_bytes: rss_bytes.saturating_sub(governed_bytes),
-    }
+const fn process_memory_snapshot_from_parts(rss_bytes: usize, anonymous_bytes: usize, governed_bytes: usize) -> ProcessMemorySnapshot {
+    ProcessMemorySnapshot { rss_bytes, anonymous_bytes, unmanaged_bytes: rss_bytes.saturating_sub(governed_bytes) }
 }
 
-const fn classify_process_pressure( limit_bytes: usize, process: ProcessMemorySnapshot, governed_bytes: usize, ) -> ProcessMemoryPressure {
+const fn classify_process_pressure(limit_bytes: usize, process: ProcessMemorySnapshot, governed_bytes: usize) -> ProcessMemoryPressure {
     let soft_limit_bytes = limit_bytes.saturating_mul(9) / 10;
     let pressure_bytes = process.pressure_bytes(governed_bytes);
     if pressure_bytes > limit_bytes {
-        ProcessMemoryPressure::Hard {
-            rss_bytes: process.rss_bytes,
-            soft_limit_bytes,
-            hard_limit_bytes: limit_bytes,
-        }
+        ProcessMemoryPressure::Hard { rss_bytes: process.rss_bytes, soft_limit_bytes, hard_limit_bytes: limit_bytes }
     } else if pressure_bytes > soft_limit_bytes {
-        ProcessMemoryPressure::Soft {
-            rss_bytes: process.rss_bytes,
-            soft_limit_bytes,
-            hard_limit_bytes: limit_bytes,
-        }
-    } else {
-        ProcessMemoryPressure::Normal {
-            rss_bytes: process.rss_bytes,
-            soft_limit_bytes,
-            hard_limit_bytes: limit_bytes,
-        }
-    }
+        ProcessMemoryPressure::Soft { rss_bytes: process.rss_bytes, soft_limit_bytes, hard_limit_bytes: limit_bytes }
+    } else { ProcessMemoryPressure::Normal { rss_bytes: process.rss_bytes, soft_limit_bytes, hard_limit_bytes: limit_bytes } }
 }
 
 #[cfg(test)]
@@ -1316,18 +1047,18 @@ mod tests {
     #[test] fn query_reservations_stay_within_the_operation_envelope() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_process_limit(256 * mib); let envelope = governor.profile().operation_budget_bytes; let _held = governor.reserve(MemoryClass::Query, envelope - mib).unwrap(); assert!(governor.reserve(MemoryClass::Query, 2 * mib).is_err()); assert!(governor.reserve(MemoryClass::Planner, 2 * mib).is_ok()); let mut grown = governor.reserve(MemoryClass::Query, mib / 2).unwrap(); assert!(grown.try_grow(mib).is_err()); assert_eq!(grown.bytes(), mib / 2); assert!(governor.admit(WorkloadClass::Query, "").is_err()); }
 
     #[test] fn reservation_is_released_on_drop() { let governor = MemoryGovernor::with_limit(128); { let reservation = governor.reserve(MemoryClass::Query, 64).unwrap(); assert_eq!(reservation.bytes(), 64); assert_eq!(governor.snapshot().current_bytes, 64); } let snapshot = governor.snapshot(); assert_eq!(snapshot.current_bytes, 0); assert_eq!(snapshot.active_reservations, 0); assert_eq!(snapshot.peak_bytes, 64); }
-    #[test] fn hard_limit_rejects_without_changing_current_usage() { let governor = MemoryGovernor::with_limit(100); let _held = governor.reserve(MemoryClass::PageCache, 80).unwrap(); let error = governor .reserve(MemoryClass::Query, 21) .expect_err("reservation must exceed the limit"); assert_eq!(error.class, MemoryClass::Query); assert_eq!(error.requested_bytes, 21); let snapshot = governor.snapshot(); assert_eq!(snapshot.current_bytes, 80); assert_eq!(snapshot.failed_reservations, 1); }
-    #[test] fn classes_are_accounted_independently() { let governor = MemoryGovernor::with_limit(1_000); let _cache = governor.reserve(MemoryClass::PageCache, 300).unwrap(); let _query = governor.reserve(MemoryClass::Query, 200).unwrap(); let snapshot = governor.snapshot(); assert_eq!(snapshot.current_bytes, 500); assert_eq!( snapshot.classes[MemoryClass::PageCache.index()].current_bytes, 300 ); assert_eq!( snapshot.classes[MemoryClass::Query.index()].current_bytes, 200 ); }
+    #[test] fn hard_limit_rejects_without_changing_current_usage() { let governor = MemoryGovernor::with_limit(100); let _held = governor.reserve(MemoryClass::PageCache, 80).unwrap(); let error = governor.reserve(MemoryClass::Query, 21).expect_err("reservation must exceed the limit"); assert_eq!(error.class, MemoryClass::Query); assert_eq!(error.requested_bytes, 21); let snapshot = governor.snapshot(); assert_eq!(snapshot.current_bytes, 80); assert_eq!(snapshot.failed_reservations, 1); }
+    #[test] fn classes_are_accounted_independently() { let governor = MemoryGovernor::with_limit(1_000); let _cache = governor.reserve(MemoryClass::PageCache, 300).unwrap(); let _query = governor.reserve(MemoryClass::Query, 200).unwrap(); let snapshot = governor.snapshot(); assert_eq!(snapshot.current_bytes, 500); assert_eq!(snapshot.classes[MemoryClass::PageCache.index()].current_bytes, 300); assert_eq!(snapshot.classes[MemoryClass::Query.index()].current_bytes, 200); }
     #[test] fn zero_byte_reservation_has_no_accounting_effect() { let governor = MemoryGovernor::with_limit(0); let reservation = governor.reserve(MemoryClass::Network, 0).unwrap(); assert_eq!(reservation.bytes(), 0); assert_eq!(governor.snapshot().current_bytes, 0); }
     #[test] fn zero_byte_reservation_is_independent_from_process_pressure() { let governor = MemoryGovernor::with_limit(0); assert!(governor.reserve(MemoryClass::Network, 0).is_ok()); }
-    #[test] fn process_pressure_error_uses_rss_wording_not_reserved_wording() { let error = ProcessMemoryPressureError { class: MemoryClass::Network, requested_bytes: 1024, rss_bytes: 300, soft_limit_bytes: 225, hard_limit_bytes: 250, }; let rendered = error.to_string(); assert!(rendered.contains("RSS is 300 bytes")); assert!(!rendered.contains("already reserved")); }
-    #[test] fn file_backed_rss_does_not_trigger_process_pressure() { let process = process_memory_snapshot_from_parts(7000, 768, 512); assert_eq!(process.non_anonymous_rss_bytes(), 6232); assert_eq!(process.pressure_bytes(512), 768); assert!(matches!( classify_process_pressure(1024, process, 512), ProcessMemoryPressure::Normal { .. } )); }
-    #[test] fn anonymous_rss_still_triggers_hard_process_pressure() { let process = process_memory_snapshot_from_parts(1200, 1100, 512); assert!(matches!( classify_process_pressure(1024, process, 512), ProcessMemoryPressure::Hard { .. } )); }
-    #[test] fn governed_reservations_are_a_floor_for_process_pressure() { let process = process_memory_snapshot_from_parts(900, 400, 950); assert_eq!(process.pressure_bytes(950), 950); assert!(matches!( classify_process_pressure(1024, process, 950), ProcessMemoryPressure::Soft { .. } )); }
+    #[test] fn process_pressure_error_uses_rss_wording_not_reserved_wording() { let error = ProcessMemoryPressureError { class: MemoryClass::Network, requested_bytes: 1024, rss_bytes: 300, soft_limit_bytes: 225, hard_limit_bytes: 250 }; let rendered = error.to_string(); assert!(rendered.contains("RSS is 300 bytes")); assert!(!rendered.contains("already reserved")); }
+    #[test] fn file_backed_rss_does_not_trigger_process_pressure() { let process = process_memory_snapshot_from_parts(7000, 768, 512); assert_eq!(process.non_anonymous_rss_bytes(), 6232); assert_eq!(process.pressure_bytes(512), 768); assert!(matches!(classify_process_pressure(1024, process, 512), ProcessMemoryPressure::Normal { .. })); }
+    #[test] fn anonymous_rss_still_triggers_hard_process_pressure() { let process = process_memory_snapshot_from_parts(1200, 1100, 512); assert!(matches!(classify_process_pressure(1024, process, 512), ProcessMemoryPressure::Hard { .. })); }
+    #[test] fn governed_reservations_are_a_floor_for_process_pressure() { let process = process_memory_snapshot_from_parts(900, 400, 950); assert_eq!(process.pressure_bytes(950), 950); assert!(matches!(classify_process_pressure(1024, process, 950), ProcessMemoryPressure::Soft { .. })); }
     #[test] fn cloned_governors_share_the_same_budget() { let governor = MemoryGovernor::with_limit(100); let clone = governor.clone(); let _held = governor.reserve(MemoryClass::Import, 70).unwrap(); assert!(clone.reserve(MemoryClass::Query, 31).is_err()); assert_eq!(clone.snapshot().current_bytes, 70); }
-    #[test] fn event_log_records_reserve_release_and_reject() { let governor = MemoryGovernor::with_limit_and_event_capacity(5 * 1024 * 1024, 8); let reservation = governor .reserve(MemoryClass::Query, MEMORY_EVENT_MIN_BYTES) .unwrap(); assert!(governor .reserve(MemoryClass::Import, 4 * 1024 * 1024) .is_err()); drop(reservation); let snapshot = governor.event_snapshot(); assert_eq!(snapshot.events.len(), 3); assert_eq!(snapshot.events[0].kind, MemoryEventKind::Reserved); assert_eq!(snapshot.events[1].kind, MemoryEventKind::Rejected); assert_eq!(snapshot.events[2].kind, MemoryEventKind::Released); assert_eq!(snapshot.events[2].current_bytes, 0); }
-    #[test] fn event_log_is_bounded_and_counts_dropped_events() { let governor = MemoryGovernor::unlimited_with_event_capacity(2); for _ in 0..2 { let reservation = governor .reserve(MemoryClass::Planner, MEMORY_EVENT_MIN_BYTES) .unwrap(); drop(reservation); } let snapshot = governor.event_snapshot(); assert_eq!(snapshot.capacity, 2); assert_eq!(snapshot.events.len(), 2); assert_eq!(snapshot.dropped_events, 2); assert!(snapshot.events[0].sequence < snapshot.events[1].sequence); }
-    #[test] fn automatic_profiles_calibrate_known_limits() { let mib = 1024 * 1024; let profile = MemoryProfileConfig::for_limit(256 * mib); assert_eq!(profile.profile, MemoryProfile::Mib256); assert_eq!(profile.runtime_reserve_bytes, 48 * mib); assert!(profile.managed_budget_bytes.unwrap() < 256 * mib); assert_eq!( MemoryProfileConfig::for_limit(1024 * mib).profile, MemoryProfile::Gib1 ); #[cfg(target_pointer_width = "64")] { assert_eq!( MemoryProfileConfig::for_limit(8 * 1024 * mib).profile, MemoryProfile::Gib8 ); assert_eq!( MemoryProfileConfig::for_limit(16 * 1024 * mib).profile, MemoryProfile::Gib16 ); assert_eq!( MemoryProfileConfig::for_limit(32 * 1024 * mib).profile, MemoryProfile::Gib32 ); } }
+    #[test] fn event_log_records_reserve_release_and_reject() { let governor = MemoryGovernor::with_limit_and_event_capacity(5 * 1024 * 1024, 8); let reservation = governor.reserve(MemoryClass::Query, MEMORY_EVENT_MIN_BYTES).unwrap(); assert!(governor.reserve(MemoryClass::Import, 4 * 1024 * 1024).is_err()); drop(reservation); let snapshot = governor.event_snapshot(); assert_eq!(snapshot.events.len(), 3); assert_eq!(snapshot.events[0].kind, MemoryEventKind::Reserved); assert_eq!(snapshot.events[1].kind, MemoryEventKind::Rejected); assert_eq!(snapshot.events[2].kind, MemoryEventKind::Released); assert_eq!(snapshot.events[2].current_bytes, 0); }
+    #[test] fn event_log_is_bounded_and_counts_dropped_events() { let governor = MemoryGovernor::unlimited_with_event_capacity(2); for _ in 0..2 { let reservation = governor.reserve(MemoryClass::Planner, MEMORY_EVENT_MIN_BYTES).unwrap(); drop(reservation); } let snapshot = governor.event_snapshot(); assert_eq!(snapshot.capacity, 2); assert_eq!(snapshot.events.len(), 2); assert_eq!(snapshot.dropped_events, 2); assert!(snapshot.events[0].sequence < snapshot.events[1].sequence); }
+    #[test] fn automatic_profiles_calibrate_known_limits() { let mib = 1024 * 1024; let profile = MemoryProfileConfig::for_limit(256 * mib); assert_eq!(profile.profile, MemoryProfile::Mib256); assert_eq!(profile.runtime_reserve_bytes, 48 * mib); assert!(profile.managed_budget_bytes.unwrap() < 256 * mib); assert_eq!(MemoryProfileConfig::for_limit(1024 * mib).profile, MemoryProfile::Gib1); #[cfg(target_pointer_width = "64")] { assert_eq!(MemoryProfileConfig::for_limit(8 * 1024 * mib).profile, MemoryProfile::Gib8); assert_eq!(MemoryProfileConfig::for_limit(16 * 1024 * mib).profile, MemoryProfile::Gib16); assert_eq!(MemoryProfileConfig::for_limit(32 * 1024 * mib).profile, MemoryProfile::Gib32); } }
     #[cfg(target_pointer_width = "32")] #[test] fn large_canonical_profiles_are_unrepresentable_on_32_bit() { assert_eq!(MemoryProfile::Gib8.canonical_limit_bytes(), None); assert_eq!(MemoryProfile::Gib16.canonical_limit_bytes(), None); assert_eq!(MemoryProfile::Gib32.canonical_limit_bytes(), None); }
     #[test] fn arbitrary_limits_use_the_nearest_profile_and_keep_the_exact_limit() { let mib = 1024 * 1024; let gib = 1024 * mib; let profile_512m = MemoryProfileConfig::for_limit(512 * mib); assert_eq!(profile_512m.profile, MemoryProfile::Mib256); assert_eq!(profile_512m.process_limit_bytes, Some(512 * mib)); assert_eq!(profile_512m.runtime_reserve_bytes, 96 * mib); let profile_850m = MemoryProfileConfig::for_limit(850 * mib); assert_eq!(profile_850m.profile, MemoryProfile::Gib1); assert_eq!(profile_850m.process_limit_bytes, Some(850 * mib)); let profile_1500m = MemoryProfileConfig::for_limit(1536 * mib); assert_eq!(profile_1500m.profile, MemoryProfile::Gib1); assert_eq!(profile_1500m.process_limit_bytes, Some(1536 * mib)); let profile_2g = MemoryProfileConfig::for_limit(2 * gib); assert_eq!(profile_2g.profile, MemoryProfile::Gib1); assert_eq!(profile_2g.process_limit_bytes, Some(2 * gib)); }
     #[test] fn a_heavy_operation_waits_for_the_bytes_its_past_runs_held() { let mib = 1024 * 1024; let governor = MemoryGovernor::with_process_limit(256 * mib); let query = QueryMemory::new(&governor); let run = |text| { let _permit = governor.admit(WorkloadClass::Query, text).unwrap(); let stage = query.stage(); assert!(stage.fits(60 * mib)); }; run("big"); let _held = governor.admit(WorkloadClass::Query, "other").unwrap(); let stage = query.stage(); assert!(stage.fits(60 * mib)); assert!(governor.admit(WorkloadClass::Query, "big").is_err()); assert!(governor.admit(WorkloadClass::Import, "").is_ok()); assert_eq!(governor.query_memory_snapshot().rejected_operations, 1); }

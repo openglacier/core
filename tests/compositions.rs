@@ -14,17 +14,13 @@ use og_core::{
 
 const ROWS: u64 = 30_000;
 
-fn storage() -> Arc<MemoryStorage> {
-    let storage = Arc::new(MemoryStorage::new());
-    load(storage.as_ref(), &|| {});
-    storage
-}
+fn storage() -> Arc<MemoryStorage> { let storage = Arc::new(MemoryStorage::new()); load(storage.as_ref(), &|| {}); storage }
 
 /// The same rows on Glacier, a checkpoint after each eighth: rows come from
 /// segments, read as partial documents, and from the delta; the workers of a
 /// parallel scan each read several parts.
 fn glacier() -> (Engine, std::path::PathBuf) {
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let nonce = og_core::helpers::unix_time_nanos();
     let directory = std::env::temp_dir().join(format!("og-compositions-{}-{nonce}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let storage = Arc::new(GlacierStorage::open(directory.join("compositions.glacier")).unwrap());
@@ -36,19 +32,13 @@ fn load(storage: &dyn StorageEngine, between: &dyn Fn()) {
     let sales = CollectionId::parse("sales").unwrap();
     let mut transaction = storage.begin().unwrap();
     for n in 0..ROWS {
-        if n > 0 && n % (ROWS / 8) == 0 {
-            transaction.commit().unwrap();
-            between();
-            transaction = storage.begin().unwrap();
-        }
+        if n > 0 && n % (ROWS / 8) == 0 { transaction.commit().unwrap(); between(); transaction = storage.begin().unwrap(); }
         let mut document = Document::new();
         document.insert("n", n);
         document.insert("code", format!("A-{:05}", (n * 7919) % 9_000));
         document.insert("qty", n % 7);
         document.insert("period", format!("{:02}-2025", 1 + n % 12));
-        if n % 5 == 0 {
-            document.insert("note", format!("promo{}", n % 3));
-        }
+        if n % 5 == 0 { document.insert("note", format!("promo{}", n % 3)); }
         let id = DocumentId::parse(format!("018bcfe5-6800-7000-8000-{n:012x}")).unwrap();
         transaction.insert(&sales, id, Arc::new(document)).unwrap();
         // Long texts repeated, in a collection of their own: a dictionary whose entries are compressed.
@@ -59,9 +49,7 @@ fn load(storage: &dyn StorageEngine, between: &dyn Fn()) {
         let id = DocumentId::parse(format!("018bcfe5-6800-7000-a000-{n:012x}")).unwrap();
         transaction.insert(&CollectionId::parse("logs").unwrap(), id, Arc::new(log)).unwrap();
         // Articles spread over the segments too.
-        if n % (ROWS / 40) == 0 {
-            article(&mut *transaction, n / (ROWS / 40));
-        }
+        if n % (ROWS / 40) == 0 { article(&mut *transaction, n / (ROWS / 40)); }
     }
     transaction.commit().unwrap();
 }
@@ -88,22 +76,17 @@ fn render(document: &Document) -> String {
 fn governed(engine: &Engine, text: &str) -> Result<Vec<String>, String> {
     let physical = plan(engine, text);
     let mut rows = Vec::new();
-    engine
-        .stream_governed_blocking_pipeline(&physical, &mut |row| {
+    engine.stream_governed_blocking_pipeline(&physical, &mut |row| {
             rows.push(render(row.document()));
             Ok(())
-        })
-        .map_err(|error| error.to_string())?
-        .unwrap_or_else(|| panic!("{text}: a governed streaming shape"));
+        }).map_err(|error| error.to_string())?.unwrap_or_else(|| panic!("{text}: a governed streaming shape"));
     Ok(rows)
 }
 
 /// The rows of any query, governed or streamed, in no defined order (sorted).
 fn streamed(engine: &Engine, text: &str) -> Result<Vec<String>, String> {
     let physical = plan(engine, text);
-    if engine.supports_governed_blocking_streaming(&physical) {
-        return governed(engine, text).map(|mut rows| { rows.sort(); rows });
-    }
+    if engine.supports_governed_blocking_streaming(&physical) { return governed(engine, text).map(|mut rows| { rows.sort(); rows }); }
     let mut rows = Vec::new();
     engine.stream_read_pipeline(&physical, &mut |stored| { rows.push(render(stored.document())); Ok(()) }).map_err(|error| error.to_string())?.unwrap_or_else(|| panic!("{text}: a streaming shape"));
     rows.sort();
@@ -152,9 +135,7 @@ fn check(engine: &Engine) {
     for (list, ordered) in [(ORDERED, true), (UNORDERED, false)] {
         for (text, expected) in list {
             let mut rows = governed(engine, text).unwrap_or_else(|error| panic!("{text}: {error}"));
-            if !ordered {
-                rows.sort();
-            }
+            if !ordered { rows.sort(); }
             assert_eq!(digest(&rows), *expected, "{text}");
         }
     }

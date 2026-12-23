@@ -8,8 +8,7 @@ use super::serve::{diverged, failed, failure, reply, reply_then_raw, request_err
 #[cfg(feature = "files")]
 fn ensure_file_access(cx: Cx<'_>, delegation: Option<&GatewayDelegation>, principal: &Principal, place_id: &str, instance_id: &str, write: bool) -> Handled {
     let delegated = delegation.filter(|value| {
-        value.capability == "files"
-            && value.place_id.as_deref() == Some(place_id)
+        value.capability == "files" && value.place_id.as_deref() == Some(place_id)
             && value.app_instance_id.as_deref().is_none_or(|delegated_instance| delegated_instance == instance_id)
     });
     match delegated {
@@ -27,18 +26,14 @@ fn ensure_file_access(cx: Cx<'_>, delegation: Option<&GatewayDelegation>, princi
 /// The local Files sync state, reachable only on the node itself.
 #[cfg(feature = "files")]
 fn local_sync_runtime<'a>(settings: &'a ConnectionSettings, delegation: Option<&GatewayDelegation>, id: RequestId, what: &str) -> Result<std::sync::MutexGuard<'a, FileSyncRuntime>, Stop> {
-    if delegation.is_some() {
-        reject!(id, "file.sync.local_only", format!("Files sync {what} is local to this node"));
-    }
+    if delegation.is_some() { reject!(id, "file.sync.local_only", format!("Files sync {what} is local to this node")); }
     settings.file_sync.lock().map_err(|_| request_error(id, "file.sync.state_poisoned", "Files sync local state is unavailable"))
 }
 
 /// The Identity and Device running Files sync: the node Identity configured for this ogd.
 #[cfg(feature = "files")]
 fn sync_node_device(settings: &ConnectionSettings, principal: &Principal, id: RequestId, anonymous: &str, other_identity: &str) -> Result<(String, String), Stop> {
-    let Principal::Identity { identity_id, device_id } = principal else {
-        reject!(id, "authorization.denied", anonymous);
-    };
+    let Principal::Identity { identity_id, device_id } = principal else { reject!(id, "authorization.denied", anonymous); };
     if settings.upstream_identity.as_ref().is_some_and(|credential| &credential.identity_id != identity_id || &credential.device_id != device_id) {
         reject!(id, "file.sync.node_identity_required", other_identity);
     }
@@ -63,9 +58,7 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
         #[cfg(feature = "data-import")]
         RoutedOperation::DataWorkerRun(Routed { id, input: DataWorkerRunInput { place_id, file_name, size, operation, mapping } }) => {
             let delegated = delegation.is_some_and(|value| value.capability == "data.import" && value.place_id.as_deref() == Some(place_id.as_str()));
-            if !delegated {
-                reject!(id, "authorization.denied", "data.worker.run requires a delegated data.import channel");
-            }
+            if !delegated { reject!(id, "authorization.denied", "data.worker.run requires a delegated data.import channel"); }
             reply(writer, id, serde_json::json!({"ready":true,"bytes":size,"stream":"raw"}))?;
             writer.flush().map_err(ConnectionError::Write)?;
             let extension=Path::new(&file_name).extension().and_then(|v|v.to_str()).unwrap_or("dat");
@@ -83,9 +76,7 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             // batches as they come instead of receiving the whole file in one response.
             let result=if operation=="import" {
                 run_data_worker_import(id,&temp,mapping.as_ref(),&mut |documents| Ok(write_stream_response(writer,&StreamResponse::partial(id,serde_json::json!({"documents":documents})))?))
-            } else {
-                run_data_worker_for_path(id,&temp,&operation,mapping.as_ref()).map_err(Stop::from)
-            };
+            } else { run_data_worker_for_path(id,&temp,&operation,mapping.as_ref()).map_err(Stop::from) };
             let _=fs::remove_file(&temp);
             reply(writer, id, result?)?;
         }
@@ -120,9 +111,7 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             let parent_remote=parent.as_deref().map(|value|load_file_entry(cx,&place_id,&instance_id,value)).transpose()?.map(|entry|entry.remote_id);
             let target_name=existing.as_ref().map(|entry|entry.name.as_str()).or(name.as_deref()).expect("router validates create name");
             let remote_id=existing.as_ref().map(|entry|entry.remote_id.as_str());
-            if let Some(previous)=existing.as_ref(){
-                archive_current_file(cx,settings,previous)?;
-            }
+            if let Some(previous)=existing.as_ref(){ archive_current_file(cx,settings,previous)?; }
             reply(writer, id, serde_json::json!({"ready":true,"bytes":size,"stream":"raw"}))?;
             writer.flush().map_err(ConnectionError::Write)?;
             let mut limited=reader.by_ref().take(size);
@@ -193,17 +182,12 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             reply(writer, id, serde_json::json!({
                 "configured": runtime.config.is_some(),
                 "config": runtime.config.as_ref(),
-                "projection": {
-                    "appsDirectory": APP_FILES_DIRECTORY,
-                    "primaryAppsCollisionDirectory": PRIMARY_APPS_COLLISION_NAME,
-                }
+                "projection": { "appsDirectory": APP_FILES_DIRECTORY, "primaryAppsCollisionDirectory": PRIMARY_APPS_COLLISION_NAME }
             }))?;
         }
         #[cfg(feature = "files")]
         RoutedOperation::FileSyncConfigSet(Routed { id, input: FileSyncConfigSetInput { root } }) => {
-            if delegation.is_some() {
-                reject!(id, "file.sync.local_only", "Files sync configuration is local to this node");
-            }
+            if delegation.is_some() { reject!(id, "file.sync.local_only", "Files sync configuration is local to this node"); }
             let root = PathBuf::from(root);
             if let Err(error) = fs::create_dir_all(&root) {
                 reject!(id, "file.sync.root_unavailable", format!("cannot prepare Files sync root {}: {error}", root.display()));
@@ -212,19 +196,13 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             let mut config = runtime.config.clone().unwrap_or_else(|| FileSyncConfig::new(root.clone()));
             let changed = config.root != root;
             config.root = root;
-            if changed {
-                config.local_baseline_required = true;
-            }
+            if changed { config.local_baseline_required = true; }
             if let Err(error) = config.save(&runtime.config_path) {
                 reject!(id, "file.sync.config_write_failed", format!("cannot persist Files sync configuration: {error}"));
             }
             runtime.config = Some(config.clone());
             file_sync_signal(&runtime, "config.changed");
-            reply(writer, id, serde_json::json!({
-                "configured": true,
-                "rootChanged": changed,
-                "config": config,
-            }))?;
+            reply(writer, id, serde_json::json!({ "configured": true, "rootChanged": changed, "config": config }))?;
         }
         #[cfg(feature = "files")]
         RoutedOperation::FileSyncSelectionSet(Routed { id, input: FileSyncSelectionSetInput { place_id, instance_id, all, folder_ids } }) => {
@@ -240,18 +218,12 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             let selection = config.selection(&place_id, &instance_id).cloned();
             runtime.config = Some(config);
             file_sync_signal(&runtime, "selection.changed");
-            reply(writer, id, serde_json::json!({
-                "placeId": place_id,
-                "instanceId": instance_id,
-                "selection": selection,
-            }))?;
+            reply(writer, id, serde_json::json!({ "placeId": place_id, "instanceId": instance_id, "selection": selection }))?;
         }
         #[cfg(feature = "files")]
         RoutedOperation::FileSyncSelectionRemove(Routed { id, input: FileSyncSelectionRemoveInput { place_id, instance_id } }) => {
             let mut runtime = local_sync_runtime(settings, delegation, id, "selection")?;
-            let Some(mut config) = runtime.config.clone() else {
-                reject!(id, "file.sync.not_configured", "Files sync is not configured");
-            };
+            let Some(mut config) = runtime.config.clone() else { reject!(id, "file.sync.not_configured", "Files sync is not configured"); };
             let existed = config.selection(&place_id, &instance_id).is_some();
             config.remove_selection(&place_id, &instance_id);
             if let Err(error) = config.save(&runtime.config_path) {
@@ -259,11 +231,7 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             }
             runtime.config = Some(config);
             file_sync_signal(&runtime, "selection.removed");
-            reply(writer, id, serde_json::json!({
-                "placeId": place_id,
-                "instanceId": instance_id,
-                "removed": existed,
-            }))?;
+            reply(writer, id, serde_json::json!({ "placeId": place_id, "instanceId": instance_id, "removed": existed }))?;
         }
         #[cfg(feature = "files")]
         RoutedOperation::FileSyncStatus(Routed { id, .. }) => {
@@ -284,16 +252,12 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
         }
         #[cfg(feature = "files")]
         RoutedOperation::FileSyncFolders(Routed { id, input: FileListInput { place_id, instance_id, parent_id } }) => {
-            if delegation.is_some() {
-                reject!(id, "file.sync.local_only", "Files sync folder discovery is local to this node");
-            }
+            if delegation.is_some() { reject!(id, "file.sync.local_only", "Files sync folder discovery is local to this node"); }
             sync_node_device(settings, principal, id, "Files sync folder discovery requires an authenticated device", "Files sync folder discovery must use the node Identity configured for this ogd")?;
             let mut source = FileSyncSource::connect(settings, engine).map_err(failed(id, "file.sync.source_unavailable"))?;
             let entries = source.file_children(&place_id, &instance_id, parent_id.as_deref()).map_err(failed(id, "file.sync.folder_list_failed"))?;
-            let folders = entries.into_iter()
-                .filter(|entry| entry.kind == crate::files::FileKind::Directory)
-                .map(|entry| file_entry_json(&entry))
-                .collect::<Vec<_>>();
+            let folders = entries.into_iter().filter(|entry| entry.kind == crate::files::FileKind::Directory)
+                .map(|entry| file_entry_json(&entry)).collect::<Vec<_>>();
             reply(writer, id, JsonValue::Array(folders))?;
         }
         #[cfg(feature = "files")]
@@ -332,9 +296,7 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             let stored=file_store.move_entry(&entry.remote_id,parent_remote.as_deref(),&name).map_err(store_failed(id))?;
             let updated=FileEntry{file_id:entry.file_id.clone(),store_id:entry.store_id.clone(),remote_id:stored.remote_id,parent_id:parent_id.as_deref().map(FileId::from),name:stored.name,kind:stored.kind,metadata:stored.metadata,place_id:place_id.clone(),app_instance_id:instance_id.clone()};
             let json=replace_file_entry(cx,&updated)?;
-            if updated.kind == crate::files::FileKind::Directory {
-                sync_moved_children(cx,&file_store,&place_id,&instance_id,&updated)?;
-            }
+            if updated.kind == crate::files::FileKind::Directory { sync_moved_children(cx,&file_store,&place_id,&instance_id,&updated)?; }
             publish_file_event(cx, "file.moved", &updated);
             reply(writer, id, json)?;
         }
@@ -350,9 +312,7 @@ pub(super) fn handle_file_operation(connection: &mut Connection, settings: &Conn
             let stored=file_store.copy(&entry.remote_id,parent_remote.as_deref(),&name).map_err(store_failed(id))?;
             let copied=file_entry_from_store(&place_id,&instance_id,parent_id.as_deref(),stored);
             let persisted=persist_file_entry(cx,&copied).and_then(|json| {
-                if copied.kind == crate::files::FileKind::Directory {
-                    persist_copied_children(cx,&file_store,&place_id,&instance_id,&copied)?;
-                }
+                if copied.kind == crate::files::FileKind::Directory { persist_copied_children(cx,&file_store,&place_id,&instance_id,&copied)?; }
                 Ok(json)
             });
             let json=persisted.inspect_err(|_| { let _=file_store.delete(&copied.remote_id); })?;
@@ -436,15 +396,9 @@ fn file_sync_status(settings: &ConnectionSettings, runtime: &FileSyncRuntime) ->
             let local = local_path.as_ref().map(|path| {
                 match fs::symlink_metadata(path) {
                     Ok(metadata) => {
-                        let kind = if metadata.file_type().is_symlink() {
-                            "symlink"
-                        } else if metadata.is_dir() {
+                        let kind = if metadata.file_type().is_symlink() { "symlink" } else if metadata.is_dir() {
                             "directory"
-                        } else if metadata.is_file() {
-                            "file"
-                        } else {
-                            "other"
-                        };
+                        } else if metadata.is_file() { "file" } else { "other" };
                         let observed_modified_at = metadata.modified().ok().and_then(system_time_millis);
                         let observed_size = metadata.is_file().then_some(metadata.len());
                         serde_json::json!({
@@ -455,15 +409,8 @@ fn file_sync_status(settings: &ConnectionSettings, runtime: &FileSyncRuntime) ->
                             "matchesIndex": file_sync_local_matches(path, entry),
                         })
                     }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::json!({
-                        "exists": false,
-                        "matchesIndex": false,
-                    }),
-                    Err(error) => serde_json::json!({
-                        "exists": null,
-                        "matchesIndex": false,
-                        "statError": error.to_string(),
-                    }),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::json!({ "exists": false, "matchesIndex": false }),
+                    Err(error) => serde_json::json!({ "exists": null, "matchesIndex": false, "statError": error.to_string() }),
                 }
             }).unwrap_or_else(|| serde_json::json!({"exists": null, "matchesIndex": false}));
 
@@ -488,9 +435,7 @@ fn file_sync_status(settings: &ConnectionSettings, runtime: &FileSyncRuntime) ->
     }
     // Errors of the last pass that no Error entry of the index records: a Place or
     // an instance that could not be read, a local creation, move or deletion refused.
-    let recorded: HashSet<&str> = index.entries.iter()
-        .filter(|entry| entry.state == FileSyncEntryState::Error)
-        .map(|entry| entry.file_id.as_str()).collect();
+    let recorded: HashSet<&str> = index.entries.iter().filter(|entry| entry.state == FileSyncEntryState::Error).map(|entry| entry.file_id.as_str()).collect();
     for error in runtime.last_run_errors.iter().filter(|error| error.str_field("fileId").is_none_or(|file_id| !recorded.contains(file_id))) {
         errors += 1;
         let reason = error.str_field("error").unwrap_or("the last pass reported an error without a reason").to_owned();
@@ -504,18 +449,11 @@ fn file_sync_status(settings: &ConnectionSettings, runtime: &FileSyncRuntime) ->
             "path": error.get("path"),
         }));
     }
-    diagnostics.sort_by(|left, right| {
-        left.str_field("path").unwrap_or_default()
-            .cmp(right.str_field("path").unwrap_or_default())
-    });
-    let mut reason_counts = reasons.into_iter()
-        .map(|(reason, count)| serde_json::json!({"reason": reason, "count": count}))
-        .collect::<Vec<_>>();
+    diagnostics.sort_by(|left, right| { left.str_field("path").unwrap_or_default().cmp(right.str_field("path").unwrap_or_default()) });
+    let mut reason_counts = reasons.into_iter().map(|(reason, count)| serde_json::json!({"reason": reason, "count": count})).collect::<Vec<_>>();
     reason_counts.sort_by(|left, right| {
-        std::cmp::Reverse(left.u64_field("count").unwrap_or_default())
-            .cmp(&std::cmp::Reverse(right.u64_field("count").unwrap_or_default()))
-            .then_with(|| left.str_field("reason").unwrap_or_default()
-                .cmp(right.str_field("reason").unwrap_or_default()))
+        std::cmp::Reverse(left.u64_field("count").unwrap_or_default()).cmp(&std::cmp::Reverse(right.u64_field("count").unwrap_or_default()))
+            .then_with(|| left.str_field("reason").unwrap_or_default().cmp(right.str_field("reason").unwrap_or_default()))
     });
     Ok(serde_json::json!({
         "configured": runtime.config.is_some(),
@@ -544,16 +482,11 @@ fn file_sync_status(settings: &ConnectionSettings, runtime: &FileSyncRuntime) ->
             "ignored": ignored,
             "errors": errors,
         },
-        "diagnostics": {
-            "reasonCounts": reason_counts,
-            "problemEntries": diagnostics,
-        }
+        "diagnostics": { "reasonCounts": reason_counts, "problemEntries": diagnostics }
     }))
 }
 
-pub(super) fn file_scope_component(value:&str)->String{
-    crate::helpers::hex(value.as_bytes())
-}
+pub(super) fn file_scope_component(value:&str)->String{ crate::helpers::hex(value.as_bytes()) }
 
 pub(super) fn resolve_app_table_collection(app:&JsonValue, table:&str)->Option<String>{
     let definition=app.get("definition")?; let model=definition.get("model")?; let table_def=model.get("tables")?.get(table)?; let collection_alias=table_def.get("collection")?.as_str()?; let declaration=model.get("collections")?.get(collection_alias)?;
@@ -659,26 +592,19 @@ pub(super) fn run_data_worker_for_file(settings:&ConnectionSettings,cx:Cx<'_>,pl
     with_worker_copy(settings,cx,place_id,files_instance_id,file_id,|path|Ok(run_data_worker_for_path(cx.id,path,operation,mapping)?))
 }
 
-pub(super) fn scoped_native_file_store( settings:&ConnectionSettings, id:RequestId, place_id:&str, instance_id:&str, )->Result<NativeFileStore,QueryResponse>{
-    let root=settings.files_path
-        .join(file_scope_component(place_id))
-        .join(file_scope_component(instance_id));
-    NativeFileStore::new(root)
-        .map_err(failure(id, "file.store_error"))
+pub(super) fn scoped_native_file_store(settings:&ConnectionSettings, id:RequestId, place_id:&str, instance_id:&str)->Result<NativeFileStore,QueryResponse>{
+    let root=settings.files_path.join(file_scope_component(place_id)).join(file_scope_component(instance_id));
+    NativeFileStore::new(root).map_err(failure(id, "file.store_error"))
 }
 
-pub(super) fn scoped_native_version_store( settings:&ConnectionSettings, id:RequestId, place_id:&str, instance_id:&str, )->Result<NativeFileStore,QueryResponse>{
-    let root=settings.files_path
-        .join(".versions")
-        .join(file_scope_component(place_id))
-        .join(file_scope_component(instance_id));
-    NativeFileStore::new(root)
-        .map_err(failure(id, "file.store_error"))
+pub(super) fn scoped_native_version_store(settings:&ConnectionSettings, id:RequestId, place_id:&str, instance_id:&str)->Result<NativeFileStore,QueryResponse>{
+    let root=settings.files_path.join(".versions").join(file_scope_component(place_id)).join(file_scope_component(instance_id));
+    NativeFileStore::new(root).map_err(failure(id, "file.store_error"))
 }
 
 pub(super) static NEXT_FILE_VERSION_ID: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn file_version_json( version_id:&str,file:&FileEntry,remote_id:&str,metadata:&crate::files::FileMetadata,created_at:u64 )->JsonValue{
+pub(super) fn file_version_json(version_id:&str,file:&FileEntry,remote_id:&str,metadata:&crate::files::FileMetadata,created_at:u64)->JsonValue{
     serde_json::json!({
         "versionId":version_id,
         "fileId":file.file_id.as_str(),
@@ -695,24 +621,24 @@ pub(super) fn file_version_json( version_id:&str,file:&FileEntry,remote_id:&str,
 }
 
 #[cfg(feature = "files")]
-pub(super) fn list_file_versions( cx: Cx<'_>,place_id:&str,instance_id:&str,file_id:&str )->Result<Vec<JsonValue>,QueryResponse>{
+pub(super) fn list_file_versions(cx: Cx<'_>,place_id:&str,instance_id:&str,file_id:&str)->Result<Vec<JsonValue>,QueryResponse>{
     let query=quoted!("on _file_versions | where _place == {} and _app_instance == {} and fileId == {} | sort createdAt desc", place_id, instance_id, file_id);
     cx.documents(query)
 }
 
 #[cfg(feature = "files")]
-pub(super) fn load_file_version( cx: Cx<'_>,place_id:&str,instance_id:&str,file_id:&str,version_id:&str )->Result<JsonValue,QueryResponse>{
+pub(super) fn load_file_version(cx: Cx<'_>,place_id:&str,instance_id:&str,file_id:&str,version_id:&str)->Result<JsonValue,QueryResponse>{
     let query=quoted!("on _file_versions | where _place == {} and _app_instance == {} and fileId == {} and versionId == {} | limit 1", place_id, instance_id, file_id, version_id);
     cx.first(query)?.ok_or_else(||QueryResponse::request_error(cx.id,"file.version_not_found","File version was not found"))
 }
 
 #[cfg(feature = "files")]
-pub(super) fn delete_file_version_metadata( cx: Cx<'_>,place_id:&str,instance_id:&str,file_id:&str,version_id:&str )->Result<(),QueryResponse>{
+pub(super) fn delete_file_version_metadata(cx: Cx<'_>,place_id:&str,instance_id:&str,file_id:&str,version_id:&str)->Result<(),QueryResponse>{
     let query=quoted!("on _file_versions | where _place == {} and _app_instance == {} and fileId == {} and versionId == {} | delete", place_id, instance_id, file_id, version_id);
     cx.run(query)
 }
 
-pub(super) fn archive_current_file( cx: Cx<'_>,settings:&ConnectionSettings,file:&FileEntry )->Result<JsonValue,QueryResponse>{
+pub(super) fn archive_current_file(cx: Cx<'_>,settings:&ConnectionSettings,file:&FileEntry)->Result<JsonValue,QueryResponse>{
     let source=scoped_native_file_store(settings,cx.id,&file.place_id,&file.app_instance_id)?;
     let versions=scoped_native_version_store(settings,cx.id,&file.place_id,&file.app_instance_id)?;
     let created_at=unix_time_millis();
@@ -732,11 +658,9 @@ pub(super) fn archive_current_file( cx: Cx<'_>,settings:&ConnectionSettings,file
 
 pub(super) static NEXT_FILE_ID: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn resolve_file_context( cx: Cx<'_>, principal:&Principal, place_id:&str, instance_id:&str, write:bool )->Result<ExecutionContext,QueryResponse>{
+pub(super) fn resolve_file_context(cx: Cx<'_>, principal:&Principal, place_id:&str, instance_id:&str, write:bool)->Result<ExecutionContext,QueryResponse>{
     let context=resolve_query_execution_context(cx,principal,RequestedExecutionContext{place_id:place_id.to_owned(),app_instance_id:Some(instance_id.to_owned()),as_profile:None,as_of:None})?;
-    if write && !context.access.can_write(){
-        return Err(QueryResponse::request_error(cx.id,"authorization.denied","Place access is read-only for Files"));
-    }
+    if write && !context.access.can_write(){ return Err(QueryResponse::request_error(cx.id,"authorization.denied","Place access is read-only for Files")); }
     Ok(context)
 }
 
@@ -785,30 +709,19 @@ pub(super) fn list_file_children_raw(cx:Cx<'_>,place_id:&str,instance_id:&str,pa
 }
 
 pub(super) fn list_file_entries(cx:Cx<'_>,place_id:&str,instance_id:&str,parent_id:Option<&str>)->Result<Vec<JsonValue>,QueryResponse>{
-    Ok(list_file_children_raw(cx,place_id,instance_id,parent_id)?
-        .into_iter()
-        .filter(|document|document.bool_field("trashed")!=Some(true))
-        .collect())
+    Ok(list_file_children_raw(cx,place_id,instance_id,parent_id)?.into_iter().filter(|document|document.bool_field("trashed")!=Some(true)).collect())
 }
 
 #[cfg(feature = "files")]
 pub(super) fn list_trashed_file_entries(cx:Cx<'_>,place_id:&str,instance_id:&str)->Result<Vec<JsonValue>,QueryResponse>{
     let query=quoted!("on _files | where _place == {} and _app_instance == {}", place_id, instance_id);
     let documents=cx.documents(query)?;
-    let trashed_ids=documents.iter()
-        .filter(|document|document.bool_field("trashed")==Some(true))
-        .filter_map(|document|document.str_field("fileId"))
-        .map(str::to_owned)
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut entries=documents.into_iter()
-        .filter(|document|{
+    let trashed_ids=documents.iter().filter(|document|document.bool_field("trashed")==Some(true))
+        .filter_map(|document|document.str_field("fileId")).map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+    let mut entries=documents.into_iter().filter(|document|{
             if document.bool_field("trashed")!=Some(true){return false;}
-            match document.str_field("parentId"){
-                Some(parent)=>!trashed_ids.contains(parent),
-                None=>true,
-            }
-        })
-        .collect::<Vec<_>>();
+            match document.str_field("parentId"){ Some(parent)=>!trashed_ids.contains(parent), None=>true }
+        }).collect::<Vec<_>>();
     entries.sort_by_key(|document|std::cmp::Reverse(document.u64_field("trashedAt").unwrap_or(0)));
     Ok(entries)
 }
@@ -861,9 +774,7 @@ pub(super) fn ensure_file_trash_root(store:&dyn FileStore,id:RequestId)->Result<
         }
         return Ok(entry.remote_id);
     }
-    store.mkdir(None,INTERNAL_TRASH_DIR)
-        .map(|entry|entry.remote_id)
-        .map_err(|error|file_store_query_error(id,error))
+    store.mkdir(None,INTERNAL_TRASH_DIR).map(|entry|entry.remote_id).map_err(|error|file_store_query_error(id,error))
 }
 
 pub(super) fn trash_file_entry(cx:Cx<'_>,settings:&ConnectionSettings,place_id:&str,instance_id:&str,file_id:&str)->Result<JsonValue,QueryResponse>{
@@ -872,8 +783,7 @@ pub(super) fn trash_file_entry(cx:Cx<'_>,settings:&ConnectionSettings,place_id:&
     let entry=json_to_file_entry(&json).map_err(failure(cx.id, "file.invalid_record"))?;
     let store=scoped_native_file_store(settings,cx.id,place_id,instance_id)?;
     let trash_root=ensure_file_trash_root(&store,cx.id)?;
-    let stored=store.move_entry(&entry.remote_id,Some(&trash_root),entry.file_id.as_str())
-        .map_err(|error|file_store_query_error(cx.id,error))?;
+    let stored=store.move_entry(&entry.remote_id,Some(&trash_root),entry.file_id.as_str()).map_err(|error|file_store_query_error(cx.id,error))?;
 
     let parent=json.get("parentId").cloned().unwrap_or(JsonValue::Null);
     let object=json.as_object_mut().ok_or_else(||QueryResponse::request_error(cx.id,"file.invalid_record","File metadata is not an object"))?;
@@ -904,27 +814,21 @@ pub(super) fn file_is_trashed(cx:Cx<'_>,place_id:&str,instance_id:&str,file_id:&
 }
 
 #[cfg(feature = "files")]
-pub(super) fn restore_file_entry( cx: Cx<'_>,settings:&ConnectionSettings,place_id:&str,instance_id:&str,file_id:&str )->Result<JsonValue,QueryResponse>{
+pub(super) fn restore_file_entry(cx: Cx<'_>,settings:&ConnectionSettings,place_id:&str,instance_id:&str,file_id:&str)->Result<JsonValue,QueryResponse>{
     let mut json=load_file_entry_json(cx,place_id,instance_id,file_id)?;
-    if json.bool_field("trashed")!=Some(true){
-        return Err(QueryResponse::request_error(cx.id,"file.not_trashed","File entry is not in the trash"));
-    }
+    if json.bool_field("trashed")!=Some(true){ return Err(QueryResponse::request_error(cx.id,"file.not_trashed","File entry is not in the trash")); }
 
     let entry=json_to_file_entry(&json).map_err(failure(cx.id, "file.invalid_record"))?;
     let old_parent=json.str_field("trashedParentId").map(str::to_owned);
     let parent=match old_parent.as_deref(){
-        Some(parent_id)=>load_file_entry(cx,place_id,instance_id,parent_id)
-            .ok()
-            .filter(|_|load_file_entry_json(cx,place_id,instance_id,parent_id)
-                .ok()
+        Some(parent_id)=>load_file_entry(cx,place_id,instance_id,parent_id).ok().filter(|_|load_file_entry_json(cx,place_id,instance_id,parent_id).ok()
                 .and_then(|parent|parent.bool_field("trashed"))!=Some(true)),
         None=>None,
     };
     let target_parent_id=parent.as_ref().map(|parent|parent.file_id.as_str().to_owned());
     let target_parent_remote=parent.as_ref().map(|parent|parent.remote_id.as_str());
     let store=scoped_native_file_store(settings,cx.id,place_id,instance_id)?;
-    let stored=store.move_entry(&entry.remote_id,target_parent_remote,&entry.name)
-        .map_err(|error|file_store_query_error(cx.id,error))?;
+    let stored=store.move_entry(&entry.remote_id,target_parent_remote,&entry.name).map_err(|error|file_store_query_error(cx.id,error))?;
 
     if let Some(object)=json.as_object_mut(){
         object.insert("parentId".to_owned(),target_parent_id.map(JsonValue::String).unwrap_or(JsonValue::Null));
@@ -941,7 +845,7 @@ pub(super) fn restore_file_entry( cx: Cx<'_>,settings:&ConnectionSettings,place_
 /// counts), and the trashed entries past `trashDays`, removed for good. Tells the versions and entries removed and
 /// their bytes (a trashed directory counts as one entry, its own size).
 #[cfg(all(feature = "files", feature = "auth"))]
-pub(super) fn purge_files( cx: Cx<'_>,settings:&ConnectionSettings,rules:&std::collections::HashMap<String,super::policy_ops::FileRetention> )->Result<JsonValue,QueryResponse>{
+pub(super) fn purge_files(cx: Cx<'_>,settings:&ConnectionSettings,rules:&std::collections::HashMap<String,super::policy_ops::FileRetention>)->Result<JsonValue,QueryResponse>{
     use crate::storage::history::Retention;
     // A time or a size read back as a float (a number past 2^32 can be).
     let number=|document:&JsonValue,key:&str|document.get(key).and_then(|value|value.as_u64().or_else(||value.as_f64().map(|float|float as u64)));
@@ -982,23 +886,19 @@ pub(super) fn purge_files( cx: Cx<'_>,settings:&ConnectionSettings,rules:&std::c
 }
 
 #[cfg(feature = "files")]
-pub(super) fn purge_file_versions( cx: Cx<'_>,settings:&ConnectionSettings,place_id:&str,instance_id:&str,file_id:&str )->Result<(),QueryResponse>{
+pub(super) fn purge_file_versions(cx: Cx<'_>,settings:&ConnectionSettings,place_id:&str,instance_id:&str,file_id:&str)->Result<(),QueryResponse>{
     let versions=list_file_versions(cx,place_id,instance_id,file_id)?;
     if versions.is_empty(){return Ok(());}
     let store=scoped_native_version_store(settings,cx.id,place_id,instance_id)?;
     for version in versions {
-        if let Some(remote_id)=version.str_field("remoteId"){
-            let _=store.delete(remote_id);
-        }
-        if let Some(version_id)=version.str_field("versionId"){
-            delete_file_version_metadata(cx,place_id,instance_id,file_id,version_id)?;
-        }
+        if let Some(remote_id)=version.str_field("remoteId"){ let _=store.delete(remote_id); }
+        if let Some(version_id)=version.str_field("versionId"){ delete_file_version_metadata(cx,place_id,instance_id,file_id,version_id)?; }
     }
     Ok(())
 }
 
 #[cfg(feature = "files")]
-pub(super) fn permanently_delete_file_tree( cx: Cx<'_>,settings:&ConnectionSettings,place_id:&str,instance_id:&str,file_id:&str )->Result<(),QueryResponse>{
+pub(super) fn permanently_delete_file_tree(cx: Cx<'_>,settings:&ConnectionSettings,place_id:&str,instance_id:&str,file_id:&str)->Result<(),QueryResponse>{
     let entry=load_file_entry(cx,place_id,instance_id,file_id)?;
     for child in child_file_entries(cx,place_id,instance_id,file_id)? {
         permanently_delete_file_tree(cx,settings,place_id,instance_id,child.file_id.as_str())?;
@@ -1008,9 +908,7 @@ pub(super) fn permanently_delete_file_tree( cx: Cx<'_>,settings:&ConnectionSetti
     if entry.kind==crate::files::FileKind::Directory {
         // Children were removed first; delete handles the now-empty tree too.
         store.delete(&entry.remote_id).map_err(failure(cx.id, "file.store_error"))?;
-    } else {
-        store.delete(&entry.remote_id).map_err(failure(cx.id, "file.store_error"))?;
-    }
+    } else { store.delete(&entry.remote_id).map_err(failure(cx.id, "file.store_error"))?; }
     delete_file_metadata(cx,place_id,instance_id,file_id)
 }
 
@@ -1023,9 +921,7 @@ pub(super) fn subtree_has_trashed_entries(cx:Cx<'_>,place_id:&str,instance_id:&s
     for child in list_file_children_raw(cx,place_id,instance_id,Some(parent_id))? {
         if child.bool_field("trashed")==Some(true){return Ok(true);}
         if child.str_field("kind")==Some("directory") {
-            if let Some(file_id)=child.str_field("fileId") {
-                if subtree_has_trashed_entries(cx,place_id,instance_id,file_id)?{return Ok(true);}
-            }
+            if let Some(file_id)=child.str_field("fileId") { if subtree_has_trashed_entries(cx,place_id,instance_id,file_id)?{return Ok(true);} }
         }
     }
     Ok(false)

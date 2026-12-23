@@ -27,29 +27,19 @@ pub(crate) fn sql_habit(word: &str) -> &'static str {
 
 pub(super) fn parse_sort_item(text: &str) -> Result<(&str, SortDirection), String> {
     let text = text.trim();
-    if text.is_empty() {
-        return Err("sort key must not be empty".to_owned());
-    }
+    if text.is_empty() { return Err("sort key must not be empty".to_owned()); }
 
     let mut words = text.split_whitespace().collect::<Vec<_>>();
     let direction = match words.last().copied() {
-        Some("asc") => {
-            words.pop();
-            SortDirection::Ascending
-        }
-        Some("desc") => {
-            words.pop();
-            SortDirection::Descending
-        }
+        Some("asc") => { words.pop(); SortDirection::Ascending }
+        Some("desc") => { words.pop(); SortDirection::Descending }
         Some(last) if last.eq_ignore_ascii_case("asc") || last.eq_ignore_ascii_case("desc") => {
             return Err("sort direction must be lowercase `asc` or `desc`".to_owned());
         }
         _ => SortDirection::Ascending,
     };
 
-    if words.len() != 1 {
-        return Err("expected a field path optionally followed by `asc` or `desc`".to_owned());
-    }
+    if words.len() != 1 { return Err("expected a field path optionally followed by `asc` or `desc`".to_owned()); }
 
     Ok((&text[..words[0].len()], direction))
 }
@@ -63,9 +53,7 @@ pub(super) fn split_top_level(text: &str, separator: char) -> Result<Vec<&str>, 
         state.consume(character)?;
         if character == separator && state.is_top_level() {
             let part = text[start..index].trim();
-            if part.is_empty() {
-                return Err("empty item between separators".to_owned());
-            }
+            if part.is_empty() { return Err("empty item between separators".to_owned()); }
             parts.push(part);
             start = index + character.len_utf8();
         }
@@ -73,42 +61,25 @@ pub(super) fn split_top_level(text: &str, separator: char) -> Result<Vec<&str>, 
 
     state.finish()?;
     let final_part = text[start..].trim();
-    if final_part.is_empty() {
-        return Err("trailing separator creates an empty item".to_owned());
-    }
+    if final_part.is_empty() { return Err("trailing separator creates an empty item".to_owned()); }
     parts.push(final_part);
     Ok(parts)
 }
 
 pub(super) fn validate_balanced_text(text: &str) -> Result<(), String> {
     let mut state = ScanState::default();
-    for character in text.chars() {
-        state.consume(character)?;
-    }
+    for character in text.chars() { state.consume(character)?; }
     state.finish()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ScanState {
-    parentheses: usize,
-    brackets: usize,
-    braces: usize,
-    quote: Option<char>,
-    escaped: bool,
-}
+pub(super) struct ScanState { parentheses: usize, brackets: usize, braces: usize, quote: Option<char>, escaped: bool }
 
 impl ScanState {
     pub(super) fn consume(&mut self, character: char) -> Result<(), String> {
         if let Some(quote) = self.quote {
-            if self.escaped {
-                self.escaped = false;
-                return Ok(());
-            }
-            if character == '\\' {
-                self.escaped = true;
-            } else if character == quote {
-                self.quote = None;
-            }
+            if self.escaped { self.escaped = false; return Ok(()); }
+            if character == '\\' { self.escaped = true; } else if character == quote { self.quote = None; }
             return Ok(());
         }
 
@@ -125,34 +96,18 @@ impl ScanState {
         Ok(())
     }
 
-    pub(super) const fn is_top_level(&self) -> bool {
-        self.quote.is_none() && self.parentheses == 0 && self.brackets == 0 && self.braces == 0
-    }
+    pub(super) const fn is_top_level(&self) -> bool { self.quote.is_none() && self.parentheses == 0 && self.brackets == 0 && self.braces == 0 }
 
     pub(super) fn finish(self) -> Result<(), String> {
-        if self.quote.is_some() {
-            return Err("unterminated quoted string".to_owned());
-        }
-        if self.parentheses != 0 {
-            return Err("unclosed parenthesis".to_owned());
-        }
-        if self.brackets != 0 {
-            return Err("unclosed bracket".to_owned());
-        }
-        if self.braces != 0 {
-            return Err("unclosed brace".to_owned());
-        }
+        if self.quote.is_some() { return Err("unterminated quoted string".to_owned()); }
+        if self.parentheses != 0 { return Err("unclosed parenthesis".to_owned()); }
+        if self.brackets != 0 { return Err("unclosed bracket".to_owned()); }
+        if self.braces != 0 { return Err("unclosed brace".to_owned()); }
         Ok(())
     }
 }
 
-fn decrement(value: &mut usize, message: &'static str) -> Result<(), String> {
-    if *value == 0 {
-        return Err(message.to_owned());
-    }
-    *value -= 1;
-    Ok(())
-}
+fn decrement(value: &mut usize, message: &'static str) -> Result<(), String> { if *value == 0 { return Err(message.to_owned()); } *value -= 1; Ok(()) }
 
 /// Decodes the content of a double-quoted string literal (without the quotes).
 ///
@@ -163,10 +118,7 @@ pub(super) fn unescape_string(inner: &str) -> Result<String, char> {
     let mut decoded = String::with_capacity(inner.len());
     let mut characters = inner.chars();
     while let Some(character) = characters.next() {
-        if character != '\\' {
-            decoded.push(character);
-            continue;
-        }
+        if character != '\\' { decoded.push(character); continue; }
         let escaped = characters.next().ok_or('\\')?;
         decoded.push(match escaped {
             '"' | '\\' | '/' => escaped,
@@ -178,17 +130,11 @@ pub(super) fn unescape_string(inner: &str) -> Result<String, char> {
             'u' => {
                 let high = hex_unit(&mut characters)?;
                 let code = if (0xD800..0xDC00).contains(&high) {
-                    if characters.next() != Some('\\') || characters.next() != Some('u') {
-                        return Err('u');
-                    }
+                    if characters.next() != Some('\\') || characters.next() != Some('u') { return Err('u'); }
                     let low = hex_unit(&mut characters)?;
-                    if !(0xDC00..0xE000).contains(&low) {
-                        return Err('u');
-                    }
+                    if !(0xDC00..0xE000).contains(&low) { return Err('u'); }
                     0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
-                } else {
-                    high
-                };
+                } else { high };
                 char::from_u32(code).ok_or('u')?
             }
             other => return Err(other),
@@ -200,9 +146,7 @@ pub(super) fn unescape_string(inner: &str) -> Result<String, char> {
 /// Reads the four hex digits of a `\u` escape.
 fn hex_unit(characters: &mut std::str::Chars<'_>) -> Result<u32, char> {
     let hex = characters.take(4).collect::<String>();
-    if hex.len() != 4 || !hex.chars().all(|digit| digit.is_ascii_hexdigit()) {
-        return Err('u');
-    }
+    if hex.len() != 4 || !hex.chars().all(|digit| digit.is_ascii_hexdigit()) { return Err('u'); }
     u32::from_str_radix(&hex, 16).map_err(|_| 'u')
 }
 
@@ -218,20 +162,14 @@ pub(super) fn split_assignment(text: &str) -> Result<(&str, &str), String> {
             let previous = text[..index].chars().next_back();
             let next = text[index + character.len_utf8()..].chars().next();
 
-            if matches!(previous, Some('=' | '!' | '<' | '>')) || next == Some('=') {
-                continue;
-            }
+            if matches!(previous, Some('=' | '!' | '<' | '>')) || next == Some('=') { continue; }
 
             let field = text[..index].trim();
             let expression = text[index + 1..].trim();
 
-            if field.is_empty() {
-                return Err("assignment field must not be empty".to_owned());
-            }
+            if field.is_empty() { return Err("assignment field must not be empty".to_owned()); }
 
-            if expression.is_empty() {
-                return Err("assignment expression must not be empty".to_owned());
-            }
+            if expression.is_empty() { return Err("assignment expression must not be empty".to_owned()); }
 
             return Ok((field, expression));
         }
@@ -247,14 +185,10 @@ pub(super) fn split_top_level_word<'a>(text: &'a str, word: &str) -> Option<(&'a
     let mut state = ScanState::default();
     let mut previous_is_space = true;
     for (index, character) in text.char_indices() {
-        if state.consume(character).is_err() {
-            return None;
-        }
+        if state.consume(character).is_err() { return None; }
         if previous_is_space && state.is_top_level() && text[index..].starts_with(word) {
             let end = index + word.len();
-            if text[end..].chars().next().is_none_or(char::is_whitespace) {
-                return Some((text[..index].trim(), text[end..].trim()));
-            }
+            if text[end..].chars().next().is_none_or(char::is_whitespace) { return Some((text[..index].trim(), text[end..].trim())); }
         }
         previous_is_space = character.is_whitespace();
     }
@@ -265,11 +199,7 @@ pub(super) fn split_top_level_word<'a>(text: &'a str, word: &str) -> Option<(&'a
 pub(super) fn split_sort_direction(text: &str) -> (&str, SortDirection) {
     let text = text.trim();
     for (suffix, direction) in [("asc", SortDirection::Ascending), ("desc", SortDirection::Descending)] {
-        if let Some(key) = text.strip_suffix(suffix) {
-            if key.ends_with(char::is_whitespace) {
-                return (key.trim_end(), direction);
-            }
-        }
+        if let Some(key) = text.strip_suffix(suffix) { if key.ends_with(char::is_whitespace) { return (key.trim_end(), direction); } }
     }
     (text, SortDirection::Ascending)
 }
@@ -292,9 +222,7 @@ impl<'a> UnwindSpec<'a> {
         let mut spec = Self { field, index: None, keep_empty: false };
         while let Some(word) = words.next() {
             match (word, words.next()) {
-                ("with", Some("index")) if spec.index.is_none() => {
-                    spec.index = Some(words.next().ok_or_else(|| syntax.to_owned())?);
-                }
+                ("with", Some("index")) if spec.index.is_none() => { spec.index = Some(words.next().ok_or_else(|| syntax.to_owned())?); }
                 ("keep", Some("empty")) if !spec.keep_empty => spec.keep_empty = true,
                 _ => return Err(syntax.to_owned()),
             }

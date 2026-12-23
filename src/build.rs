@@ -32,22 +32,16 @@ pub const FEATURE_NAMES: &[&str] = &[
 ];
 
 #[must_use]
-pub const fn feature_names() -> &'static [&'static str] {
-    FEATURE_NAMES
-}
+pub const fn feature_names() -> &'static [&'static str] { FEATURE_NAMES }
 
 #[must_use]
-pub const fn has_db_engine() -> bool {
-    cfg!(feature = "db-engine")
-}
+pub const fn has_db_engine() -> bool { cfg!(feature = "db-engine") }
 
 #[must_use]
-pub const fn has_fabric() -> bool {
-    cfg!(feature = "fabric")
-}
+pub const fn has_fabric() -> bool { cfg!(feature = "fabric") }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn feature_names_do_not_duplicate_entries() { let names = feature_names(); for (index, name) in names.iter().enumerate() { assert!( !names[..index].contains(name), "duplicate feature name: {name}" ); } }
+    #[test] fn feature_names_do_not_duplicate_entries() { let names = feature_names(); for (index, name) in names.iter().enumerate() { assert!(!names[..index].contains(name), "duplicate feature name: {name}"); } }
 }

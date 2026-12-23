@@ -48,14 +48,8 @@ use crate::access::{
     auth::{validate_ed25519_public_key, verify_ed25519, ConnectionAuth, DeviceCredential, DEFAULT_CHALLENGE_TTL},
     bootstrap::BootstrapAdmin,
     identity_file::{self, IdentityCredential},
-    authorization::{
-        AuthorizationAction, AuthorizationMode,
-        AuthorizationRequest, QueryAccess,
-    },
-    place::{
-        parse_sharing_permission, sharing_permission, ExecutionContext, PlaceAccess, PlaceRole, PublicAccess,
-        RequestedExecutionContext,
-    },
+    authorization::{ AuthorizationAction, AuthorizationMode, AuthorizationRequest, QueryAccess },
+    place::{ parse_sharing_permission, sharing_permission, ExecutionContext, PlaceAccess, PlaceRole, PublicAccess, RequestedExecutionContext },
 };
 use crate::{
     build as build_profile,
@@ -78,9 +72,7 @@ use crate::{
         QueryResponse, RequestId, StreamResponse, WireError, LENGTH_PREFIX_BYTES,
         MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PROTOCOL_VERSION,
     },
-    query::{
-        parse as parse_query, vcollections, DocumentScope, PlannerPipeline,
-    },
+    query::{ parse as parse_query, vcollections, DocumentScope, PlannerPipeline },
     storage::{GlacierStorage, MemoryStorage, StorageEngine, StorageError, UuidV7Generator},
     Document, Number, Value,
 };
@@ -109,7 +101,7 @@ use crate::service::agent::{AgentCapabilityInvoker, AgentCapabilityResponse, Age
 use argon2::{Algorithm, Argon2, Params, Version};
 #[cfg(any(feature = "fabric", feature = "identity"))]
 use sha2::{Digest, Sha256};
-use serde::{ ser::{SerializeMap, SerializeSeq}, Deserialize, Serialize, Serializer, };
+use serde::{ ser::{SerializeMap, SerializeSeq}, Deserialize, Serialize, Serializer };
 use serde_json::Value as JsonValue;
 #[cfg(feature = "fabric")]
 use websocket::{connect as websocket_connect, Error as WebSocketError, Message as WebSocketMessage, NodeStream, WebSocket};
@@ -146,73 +138,40 @@ const EVENT_OUTBOX_RETRY_DELAY: Duration = Duration::from_millis(250);
 const EVENT_OUTBOX_MAX_IDLE_RECOVERY: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
-struct EventOutboxWake {
-    generation: Mutex<u64>,
-    changed: Condvar,
-}
+struct EventOutboxWake { generation: Mutex<u64>, changed: Condvar }
 
 impl EventOutboxWake {
-    fn new() -> Self {
-        Self { generation: Mutex::new(0), changed: Condvar::new() }
-    }
+    fn new() -> Self { Self { generation: Mutex::new(0), changed: Condvar::new() } }
 
-    fn notify(&self) {
-        let mut generation = lock_unpoisoned(&self.generation);
-        *generation = (*generation).wrapping_add(1);
-        self.changed.notify_one();
-    }
+    fn notify(&self) { let mut generation = lock_unpoisoned(&self.generation); *generation = (*generation).wrapping_add(1); self.changed.notify_one(); }
 
     fn wait(&self, observed: &mut u64, timeout: Option<Duration>) {
         let mut generation = lock_unpoisoned(&self.generation);
-        if *generation != *observed {
-            *observed = *generation;
-            return;
-        }
+        if *generation != *observed { *observed = *generation; return; }
         generation = match timeout {
-            Some(timeout) => {
-                let (generation, _) = self.changed
-                    .wait_timeout(generation, timeout)
-                    .expect("event outbox wake lock poisoned");
-                generation
-            }
+            Some(timeout) => { let (generation, _) = self.changed.wait_timeout(generation, timeout).expect("event outbox wake lock poisoned"); generation }
             None => self.changed.wait(generation).expect("event outbox wake lock poisoned"),
         };
         *observed = *generation;
     }
 }
 
-fn event_outbox_wake() -> &'static EventOutboxWake {
-    EVENT_OUTBOX_WAKE.get_or_init(EventOutboxWake::new)
-}
+fn event_outbox_wake() -> &'static EventOutboxWake { EVENT_OUTBOX_WAKE.get_or_init(EventOutboxWake::new) }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BuiltinApp {
-    app_id: String,
-    name: String,
-    version: String,
-    definition: JsonValue,
-}
+struct BuiltinApp { app_id: String, name: String, version: String, definition: JsonValue }
 
 pub fn run() -> Result<(), DaemonError> {
     let configuration = Configuration::from_environment()?;
     let version = env!("CARGO_PKG_VERSION");
     let fabric_enabled = !configuration.gateway_endpoints.is_empty();
     if fabric_enabled && !build_profile::has_fabric() {
-        return Err(DaemonError::Runtime(
-            "Gateway mode requires an ogd build with the `fabric` feature".to_owned(),
-        ));
+        return Err(DaemonError::Runtime("Gateway mode requires an ogd build with the `fabric` feature".to_owned()));
     }
-    let listener_bind_address = if fabric_enabled {
-        configuration.local_bind_address.as_deref()
-    } else {
-        Some(configuration.bind_address.as_str())
-    };
+    let listener_bind_address = if fabric_enabled { configuration.local_bind_address.as_deref() } else { Some(configuration.bind_address.as_str()) };
     let listener = match listener_bind_address {
-        Some(address) => Some(TcpListener::bind(address).map_err(|source| DaemonError::Bind {
-            address: address.to_owned(),
-            source,
-        })?),
+        Some(address) => Some(TcpListener::bind(address).map_err(|source| DaemonError::Bind { address: address.to_owned(), source })?),
         None => None,
     };
 
@@ -228,10 +187,7 @@ pub fn run() -> Result<(), DaemonError> {
     };
 
     #[cfg(feature = "db-engine")]
-    let (engine, glacier_storage) = {
-        let (engine_value, glacier_storage) = build_engine(&configuration)?;
-        (Some(Arc::new(engine_value)), glacier_storage)
-    };
+    let (engine, glacier_storage) = { let (engine_value, glacier_storage) = build_engine(&configuration)?; (Some(Arc::new(engine_value)), glacier_storage) };
     #[cfg(not(feature = "db-engine"))]
     let (engine, glacier_storage): (Option<Arc<Engine>>, Option<Arc<GlacierStorage>>) = (None, None);
     if configuration.node_capabilities.contains(ServiceCapability::Files) {
@@ -240,22 +196,13 @@ pub fn run() -> Result<(), DaemonError> {
             source,
         })?;
         if let Some(sync_root) = configuration.files_sync_root.as_ref() {
-            fs::create_dir_all(sync_root).map_err(|source| DaemonError::PrepareStorageDirectory {
-                path: sync_root.clone(),
-                source,
-            })?;
-            debug::log( DebugTopic::Core, None, format!("Files sync root configured at {}", sync_root.display()), );
+            fs::create_dir_all(sync_root).map_err(|source| DaemonError::PrepareStorageDirectory { path: sync_root.clone(), source })?;
+            debug::log(DebugTopic::Core, None, format!("Files sync root configured at {}", sync_root.display()));
         }
     }
-    debug::log(DebugTopic::Core, None, format!( "starting storage={} bind={} enabled={} published={} compiled={}", if build_profile::has_db_engine() { configuration.storage_backend.as_str() } else { "disabled" }, configuration.bind_address, configuration.node_capabilities.names().join(","), configuration.published_capabilities.names().join(","), ServiceCapabilities::compiled().names().join(","), ));
-    if let Some(engine) = engine.as_ref() {
-        start_debug_memory_reporter(Arc::clone(engine));
-    }
-    let node_credential = if fabric_enabled {
-        Some(load_node_identity_credential(&configuration)?)
-    } else {
-        None
-    };
+    debug::log(DebugTopic::Core, None, format!("starting storage={} bind={} enabled={} published={} compiled={}", if build_profile::has_db_engine() { configuration.storage_backend.as_str() } else { "disabled" }, configuration.bind_address, configuration.node_capabilities.names().join(","), configuration.published_capabilities.names().join(","), ServiceCapabilities::compiled().names().join(",")));
+    if let Some(engine) = engine.as_ref() { start_debug_memory_reporter(Arc::clone(engine)); }
+    let node_credential = if fabric_enabled { Some(load_node_identity_credential(&configuration)?) } else { None };
     if configuration.node_capabilities.contains(ServiceCapability::Auth) {
         let engine = engine.as_ref().expect("auth capability requires the db-engine feature");
         // Bootstrap is a local Core concern and must not depend on whether the fabric
@@ -266,15 +213,14 @@ pub fn run() -> Result<(), DaemonError> {
             let credential = node_credential.as_ref().expect("gateway nodes require an identity credential");
             ensure_node_device_credential(engine, credential)?;
             bootstrap_fabric_defaults_if_needed(engine, credential, configuration.published_capabilities)?;
-            if configuration.node_capabilities.contains(ServiceCapability::Events) {
-                ensure_node_events_permission(engine, credential);
-            }
+            if configuration.node_capabilities.contains(ServiceCapability::Events) { ensure_node_events_permission(engine, credential); }
         }
     }
     if configuration.node_capabilities.contains(ServiceCapability::Database) {
         let engine = engine.as_ref().expect("database capability requires the db-engine feature");
         bootstrap_apps_if_needed(engine, &configuration.apps_path)?;
         activity::start(Arc::clone(engine))?;
+        if let Some(storage) = glacier_storage.clone() { tend_history(storage); }
         // The changes of the commits made before `_commits` was written, read once from the history meanwhile.
         let commits = Arc::clone(engine);
         if let Err(error) = std::thread::Builder::new().name("og-commits".to_owned()).spawn(move || if let Err(error) = commits.complete_commits_now() { eprintln!("ogd: _commits not completed: {error}"); }) {
@@ -288,42 +234,28 @@ pub fn run() -> Result<(), DaemonError> {
                 Ok(0) => {}
                 Ok(typed) => eprintln!("ogd: the date texts of {typed} rows of the Apps stored as dates"),
                 Err(error) => eprintln!("ogd: the date texts of the Apps not typed: {error}"),
-            }) {
-                eprintln!("ogd: date worker: {error}");
-            }
+            }) { eprintln!("ogd: date worker: {error}"); }
         }
         #[cfg(feature = "auth")]
-        if configuration.node_capabilities.contains(ServiceCapability::Auth) {
-            usage_ops::start_usage_worker(Arc::clone(engine));
-        }
+        if configuration.node_capabilities.contains(ServiceCapability::Auth) { usage_ops::start_usage_worker(Arc::clone(engine)); }
     }
     let operation_router = Arc::new(OperationRouter::for_capabilities(configuration.node_capabilities));
     let event_engine = Arc::new(EventEngine::default());
     let _heartbeat = if configuration.node_capabilities.contains(ServiceCapability::Events) {
         configuration.heartbeat_interval.map(|interval| event_engine.start_heartbeat(interval))
-    } else {
-        None
-    };
+    } else { None };
     // A redefined view: the materialized views kept in a cache that read it are computed again.
-    if let Some(engine) = engine.as_ref() {
-        crate::view::start_refresher(Arc::clone(engine));
-    }
+    if let Some(engine) = engine.as_ref() { crate::view::start_refresher(Arc::clone(engine)); }
     if configuration.node_capabilities.contains(ServiceCapability::Events) {
-        debug::log( DebugTopic::Events, None, format!( "event engine started capacity=default heartbeat={}", configuration .heartbeat_interval .map(|value| format!("{}ms", value.as_millis())) .unwrap_or_else(|| "disabled".to_owned()) ), );
+        debug::log(DebugTopic::Events, None, format!("event engine started capacity=default heartbeat={}", configuration.heartbeat_interval.map(|value| format!("{}ms", value.as_millis())).unwrap_or_else(|| "disabled".to_owned())));
         event_engine.publish_global("core.started", serde_json::json!({ "daemon": "ogd" }));
         let engine = engine.as_ref().expect("events capability requires the db-engine feature");
         start_event_outbox_worker(Arc::clone(engine), Arc::clone(&event_engine));
-    } else {
-        debug::log(DebugTopic::Events, None, "event service disabled by OGD_NODE_CAPABILITIES");
-    }
+    } else { debug::log(DebugTopic::Events, None, "event service disabled by OGD_NODE_CAPABILITIES"); }
     #[cfg(feature = "llm")]
     let llm_service = if configuration.node_capabilities.contains(ServiceCapability::Llm) {
-        Some(Arc::new(LlmService::from_environment().map_err(|error| {
-            DaemonError::Runtime(format!("unable to initialize llm provider: {error}"))
-        })?))
-    } else {
-        None
-    };
+        Some(Arc::new(LlmService::from_environment().map_err(|error| { DaemonError::Runtime(format!("unable to initialize llm provider: {error}")) })?))
+    } else { None };
     // The start every Agent run shares, its rules and tools, put in the LLM's cache in the background as the node starts.
     #[cfg(all(feature = "llm", feature = "agent"))]
     if let Some(llm) = llm_service.clone().filter(|_| configuration.node_capabilities.contains(ServiceCapability::Agent)) {
@@ -337,20 +269,12 @@ pub fn run() -> Result<(), DaemonError> {
     }
     #[cfg(feature = "agent")]
     let agent_service = if configuration.node_capabilities.contains(ServiceCapability::Agent) {
-        Some(Arc::new(AgentService::from_environment().map_err(|error| {
-            DaemonError::Runtime(format!("unable to initialize agent provider: {error}"))
-        })?))
-    } else {
-        None
-    };
+        Some(Arc::new(AgentService::from_environment().map_err(|error| { DaemonError::Runtime(format!("unable to initialize agent provider: {error}")) })?))
+    } else { None };
     #[cfg(feature = "mailsend")]
     let mail_service = if configuration.node_capabilities.contains(ServiceCapability::Mail) {
-        Some(Arc::new(MailService::from_environment().map_err(|error| {
-            DaemonError::Runtime(format!("unable to initialize mail provider: {error}"))
-        })?))
-    } else {
-        None
-    };
+        Some(Arc::new(MailService::from_environment().map_err(|error| { DaemonError::Runtime(format!("unable to initialize mail provider: {error}")) })?))
+    } else { None };
     let connection_settings = Arc::new(ConnectionSettings {
         read_timeout: configuration.read_timeout,
         write_timeout: configuration.write_timeout,
@@ -362,16 +286,13 @@ pub fn run() -> Result<(), DaemonError> {
         allow_public: configuration.allow_public,
         classic_auth_email: configuration.classic_auth_email,
         classic_auth_attempts: Mutex::new(HashMap::new()),
-        authenticated_keepalive: configuration.authenticated_keepalive
-            && configuration.node_capabilities.contains(ServiceCapability::Events),
+        authenticated_keepalive: configuration.authenticated_keepalive && configuration.node_capabilities.contains(ServiceCapability::Events),
         backup_path: configuration.backup_path.clone(),
         instance_id: configuration.instance_id.clone(),
         storage_backend: configuration.storage_backend,
         glacier_storage,
         files_path: configuration.files_path.clone(),
-        file_sync: Mutex::new(if configuration.node_capabilities.contains(ServiceCapability::Files) {
-            load_file_sync_runtime(&configuration)?
-        } else {
+        file_sync: Mutex::new(if configuration.node_capabilities.contains(ServiceCapability::Files) { load_file_sync_runtime(&configuration)? } else {
             FileSyncRuntime::disabled(&configuration)
         }),
         file_sync_run: Mutex::new(()),
@@ -387,9 +308,7 @@ pub fn run() -> Result<(), DaemonError> {
         mail_service,
         upstream: configuration.gateway_endpoints.first().cloned(),
         upstream_client_endpoints: Mutex::new(
-            configuration.gateway_endpoints.iter()
-                .filter_map(|endpoint| gateway_client_endpoint_from_node(endpoint))
-                .collect()
+            configuration.gateway_endpoints.iter().filter_map(|endpoint| gateway_client_endpoint_from_node(endpoint)).collect()
         ),
         upstream_identity: node_credential.clone(),
         gateway_state: Mutex::new(if fabric_enabled { "connecting" } else { "standalone" }),
@@ -402,9 +321,7 @@ pub fn run() -> Result<(), DaemonError> {
     let _file_sync_worker = if configuration.node_capabilities.contains(ServiceCapability::Files) {
         let engine = engine.as_ref().expect("files capability requires the db-engine feature");
         start_file_sync_worker(Arc::clone(&connection_settings), Arc::clone(engine), Arc::clone(&event_engine))
-    } else {
-        None
-    };
+    } else { None };
     let _upstream_event_relay = start_upstream_event_relay(Arc::clone(&connection_settings), Arc::clone(&event_engine));
     let with_engine = engine.as_ref().map_or("none", |_| configuration.storage_backend.as_str());
     let with_storage_path = if engine.is_some() {
@@ -412,25 +329,11 @@ pub fn run() -> Result<(), DaemonError> {
             StorageBackend::Memory => "virtual".to_owned(),
             StorageBackend::Glacier => configuration.storage_path.display().to_string(),
         }
-    } else {
-        "disabled".to_owned()
-    };
+    } else { "disabled".to_owned() };
     let with_modules = {
-        let metrics = if configuration.import_metrics {
-            ", metrics enabled"
-        } else {
-            ""
-        };
-        let query_debug = if configuration.debug_query {
-            ", query instrumentation enabled"
-        } else {
-            ""
-        };
-        let authorization = format!(
-            ", authorization {}{}",
-            configuration.authorization_mode.as_str(),
-            query_debug
-        );
+        let metrics = if configuration.import_metrics { ", metrics enabled" } else { "" };
+        let query_debug = if configuration.debug_query { ", query instrumentation enabled" } else { "" };
+        let authorization = format!(", authorization {}{}", configuration.authorization_mode.as_str(), query_debug);
 
         format!(
             "memory limit {}, profile {}, runtime reserve {}, managed budget {}, planner cache {}, result cache {}, text cache {}, operation budget {}, query budget {}, import budget {}, query slots {} (light {}), query wait {} ms{}{}",
@@ -455,15 +358,8 @@ pub fn run() -> Result<(), DaemonError> {
 
     let mut module_lines = std::array::from_fn::<String, MODULE_LINE_COUNT, _>(|_| String::new());
 
-    for (index, module) in with_modules
-        .split(',')
-        .map(str::trim)
-        .filter(|module| !module.is_empty())
-        .take(MODULE_LINE_COUNT)
-        .enumerate()
-    {
-        module_lines[index] = format!("+ {:<18}", module);
-    }
+    for (index, module) in with_modules.split(',').map(str::trim).filter(|module| !module.is_empty()).take(MODULE_LINE_COUNT).enumerate()
+    { module_lines[index] = format!("+ {:<18}", module); }
 
     let [with_modules1, with_modules2, with_modules3, with_modules4, with_modules5, with_modules6, with_modules7, with_modules8, with_modules9, with_modules10, with_modules11, with_modules12, with_modules13, with_modules14] =
         module_lines;
@@ -521,7 +417,7 @@ pub fn run() -> Result<(), DaemonError> {
     }
 }
 
-fn spawn_listener_thread( listener: TcpListener, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>, thread_name: &str, ) -> Result<(), DaemonError> {
+fn spawn_listener_thread(listener: TcpListener, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>, thread_name: &str) -> Result<(), DaemonError> {
     let name = thread_name.to_owned();
     thread::Builder::new().name(name.clone()).spawn(move || {
         accept_connections(&listener, &engine, &operation_router, &event_engine, &settings, &name, "ogd-local-client");
@@ -531,7 +427,7 @@ fn spawn_listener_thread( listener: TcpListener, engine: Option<Arc<Engine>>, op
 
 /// Serves a listener forever. Admission happens before `accept`, so clients
 /// that exceed the memory-derived capacity wait in the kernel backlog.
-fn accept_connections( listener: &TcpListener, engine: &Option<Arc<Engine>>, operation_router: &Arc<OperationRouter>, event_engine: &Arc<EventEngine>, settings: &Arc<ConnectionSettings>, listener_name: &str, connection_name: &str, ) {
+fn accept_connections(listener: &TcpListener, engine: &Option<Arc<Engine>>, operation_router: &Arc<OperationRouter>, event_engine: &Arc<EventEngine>, settings: &Arc<ConnectionSettings>, listener_name: &str, connection_name: &str) {
     loop {
         let permit = settings.connection_admission.acquire(1, AdmissionPriority::Local);
         match listener.accept() {
@@ -544,9 +440,7 @@ fn accept_connections( listener: &TcpListener, engine: &Option<Arc<Engine>>, ope
                     Arc::clone(event_engine),
                     Arc::clone(settings),
                     connection_name,
-                ) {
-                    eprintln!("{listener_name}: cannot spawn client connection: {error}");
-                }
+                ) { eprintln!("{listener_name}: cannot spawn client connection: {error}"); }
             }
             Err(error) => {
                 eprintln!("{listener_name} accept error: {error}");
@@ -557,13 +451,13 @@ fn accept_connections( listener: &TcpListener, engine: &Option<Arc<Engine>>, ope
     }
 }
 
-fn spawn_serving_connection( stream: TcpStream, permit: ConnectionPermit, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>, thread_name: &str, ) -> Result<(), DaemonError> {
+fn spawn_serving_connection(stream: TcpStream, permit: ConnectionPermit, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>, thread_name: &str) -> Result<(), DaemonError> {
     let name = thread_name.to_owned();
     thread::Builder::new().name(name).spawn(move || {
         let _permit = permit;
         let peer = stream.peer_addr().ok();
         let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
-        debug::log( DebugTopic::Network, Some(connection_id), format!( "connection peer={}", peer.map_or_else(|| "unknown".to_owned(), |value| value.to_string()) ), );
+        debug::log(DebugTopic::Network, Some(connection_id), format!("connection peer={}", peer.map_or_else(|| "unknown".to_owned(), |value| value.to_string())));
         if let Err(error) = serve_connection(
             connection_id,
             stream,
@@ -572,10 +466,7 @@ fn spawn_serving_connection( stream: TcpStream, permit: ConnectionPermit, engine
             &event_engine,
             &settings,
             None,
-        ) {
-            debug::log( DebugTopic::Network, Some(connection_id), format!("connection error: {error}"), );
-            eprintln!("ogd connection: {error}");
-        }
+        ) { debug::log(DebugTopic::Network, Some(connection_id), format!("connection error: {error}")); eprintln!("ogd connection: {error}"); }
         debug::log(DebugTopic::Network, Some(connection_id), "disconnect");
     }).map_err(DaemonError::SpawnConnectionThread)?;
     Ok(())
@@ -583,8 +474,7 @@ fn spawn_serving_connection( stream: TcpStream, permit: ConnectionPermit, engine
 
 fn load_node_identity_credential(configuration: &Configuration) -> Result<IdentityCredential, DaemonError> {
     match (&configuration.node_identity_file, &configuration.node_identity_password) {
-        (Some(path), Some(password)) => identity_file::load(path, password.as_bytes())
-            .map_err(DaemonError::NodeIdentity),
+        (Some(path), Some(password)) => identity_file::load(path, password.as_bytes()).map_err(DaemonError::NodeIdentity),
         (Some(_), None) => Err(DaemonError::NodeIdentityPasswordMissing),
         (None, _) => Err(DaemonError::NodeIdentityMissing),
     }
@@ -605,22 +495,16 @@ fn ensure_node_device_credential(engine: &Engine, credential: &IdentityCredentia
     // that insert fails, we still surface a real local credential-state error.
     if let Ok(Some(document)) = Cx::node(engine).first(lookup) {
         let expected = document.str_field("identityId") == Some(credential.identity_id.as_str())
-            && document.str_field("publicKey") == Some(credential.public_key.as_str())
-            && document.str_field("algorithm") == Some("ed25519")
-            && document.str_field("encoding") == Some("spki-der")
-            && document.str_field("state") == Some("active");
-        if expected {
-            return Ok(());
-        }
+            && document.str_field("publicKey") == Some(credential.public_key.as_str()) && document.str_field("algorithm") == Some("ed25519")
+            && document.str_field("encoding") == Some("spki-der") && document.str_field("state") == Some("active");
+        if expected { return Ok(()); }
         return Err(DaemonError::NodeDeviceCredentialConflict { device_id: credential.device_id.clone() });
     }
 
     let created_at = unix_time_millis();
     let insert = insert_query("_devices", serde_json::json!({"deviceId": &credential.device_id, "identityId": &credential.identity_id, "publicKey": &credential.public_key, "algorithm": "ed25519", "encoding": "spki-der", "state": "active", "createdAt": created_at}));
-    if !Cx::node(engine).run(insert).is_ok() {
-        return Err(DaemonError::NodeDeviceCredentialState);
-    }
-    debug::log( DebugTopic::Auth, None, format!( "registered local node device credential identity={} device={}", credential.identity_id, credential.device_id, ), );
+    if !Cx::node(engine).run(insert).is_ok() { return Err(DaemonError::NodeDeviceCredentialState); }
+    debug::log(DebugTopic::Auth, None, format!("registered local node device credential identity={} device={}", credential.identity_id, credential.device_id));
     Ok(())
 }
 
@@ -629,32 +513,22 @@ fn ensure_node_events_permission(engine: &Engine, credential: &IdentityCredentia
     let lookup = format!(
         r#"on _permissions | where identityId == {identity} and state == "active" and effect == "allow" and (action == "events.subscribe" or action == "*") and (resource == "*") | limit 1"#
     );
-    if Cx::node(engine).has_rows(lookup) {
-        return;
-    }
+    if Cx::node(engine).has_rows(lookup) { return; }
 
     let query = enrollment_events_permission_query(&credential.identity_id, unix_time_millis());
     if Cx::node(engine).run(query).is_ok() {
-        debug::log( DebugTopic::Auth, None, format!( "grant local node identity={} action=events.subscribe resource=* source=node-bootstrap", credential.identity_id ), );
-    } else {
-        debug::log( DebugTopic::Auth, None, format!( "cannot grant local node identity={} action=events.subscribe resource=*", credential.identity_id ), );
-    }
+        debug::log(DebugTopic::Auth, None, format!("grant local node identity={} action=events.subscribe resource=* source=node-bootstrap", credential.identity_id));
+    } else { debug::log(DebugTopic::Auth, None, format!("cannot grant local node identity={} action=events.subscribe resource=*", credential.identity_id)); }
 }
 
 const FABRIC_DEFAULTS_ID: &str = "defaults";
 
-fn bootstrap_fabric_defaults_if_needed( engine: &Engine, credential: &crate::access::identity_file::IdentityCredential, published: ServiceCapabilities, ) -> Result<(), DaemonError> {
+fn bootstrap_fabric_defaults_if_needed(engine: &Engine, credential: &crate::access::identity_file::IdentityCredential, published: ServiceCapabilities) -> Result<(), DaemonError> {
     let query = quoted!("on _fabric_resources | where fabricId == {} and state == \"active\" | limit 1", FABRIC_DEFAULTS_ID);
-    if Cx::node(engine).has_rows(query) {
-        return Ok(());
-    }
+    if Cx::node(engine).has_rows(query) { return Ok(()); }
 
     let now = unix_time_millis();
-    let assignments: Vec<JsonValue> = published
-        .names()
-        .into_iter()
-        .filter(|capability| *capability != "auth")
-        .map(|capability| {
+    let assignments: Vec<JsonValue> = published.names().into_iter().filter(|capability| *capability != "auth").map(|capability| {
             if capability == "files" {
                 serde_json::json!({
                     "identityId": &credential.identity_id,
@@ -676,31 +550,22 @@ fn bootstrap_fabric_defaults_if_needed( engine: &Engine, credential: &crate::acc
                     "assignedAt": now,
                 })
             }
-        })
-        .collect();
+        }).collect();
     let insert = insert_query("_fabric_resources", serde_json::json!({"fabricId": FABRIC_DEFAULTS_ID, "resourceAssignments": assignments, "state": "active", "createdAt": now, "updatedAt": now}));
-    if !Cx::node(engine).run(insert).is_ok() {
-        return Err(DaemonError::BootstrapFabricResourcesState);
-    }
-    debug::log( DebugTopic::Gateway, None, format!( "seed fabric defaults device={} capabilities={}", credential.device_id, assignments .iter() .filter_map(|assignment| assignment.str_field("capability")) .collect::<Vec<_>>() .join(",") ), );
+    if !Cx::node(engine).run(insert).is_ok() { return Err(DaemonError::BootstrapFabricResourcesState); }
+    debug::log(DebugTopic::Gateway, None, format!("seed fabric defaults device={} capabilities={}", credential.device_id, assignments.iter().filter_map(|assignment| assignment.str_field("capability")).collect::<Vec<_>>().join(",")));
     Ok(())
 }
 
-fn bootstrap_admin_if_needed( engine: &Engine, configuration: &Configuration, ) -> Result<(), DaemonError> {
+fn bootstrap_admin_if_needed(engine: &Engine, configuration: &Configuration) -> Result<(), DaemonError> {
     let count = Cx::node(engine).first("on _identities | count").ok().flatten().and_then(|value| value.u64_field("count"));
     if count.unwrap_or(0) != 0 { return Ok(()); }
 
     let password = configuration.bootstrap_password()?;
     let admin = BootstrapAdmin::generate().map_err(DaemonError::BootstrapIdentity)?;
-    let staged = admin.stage(&configuration.bootstrap_admin_path, &password)
-        .map_err(DaemonError::BootstrapIdentity)?;
-    for query in admin.registration_queries() {
-        if !Cx::node(engine).run(query).is_ok() {
-            return Err(DaemonError::BootstrapAdminState);
-        }
-    }
-    BootstrapAdmin::commit(&staged, &configuration.bootstrap_admin_path)
-        .map_err(DaemonError::BootstrapIdentity)?;
+    let staged = admin.stage(&configuration.bootstrap_admin_path, &password).map_err(DaemonError::BootstrapIdentity)?;
+    for query in admin.registration_queries() { if !Cx::node(engine).run(query).is_ok() { return Err(DaemonError::BootstrapAdminState); } }
+    BootstrapAdmin::commit(&staged, &configuration.bootstrap_admin_path).map_err(DaemonError::BootstrapIdentity)?;
     Ok(())
 }
 
@@ -708,12 +573,7 @@ fn valid_app_model_identifier(value: &str, allow_dots: bool) -> bool {
     let mut chars = value.chars();
     let Some(first) = chars.next() else { return false; };
     if !(first == '_' || first.is_ascii_alphabetic()) { return false; }
-    chars.all(|character| {
-        character == '_'
-            || character == '-'
-            || (allow_dots && character == '.')
-            || character.is_ascii_alphanumeric()
-    })
+    chars.all(|character| { character == '_' || character == '-' || (allow_dots && character == '.') || character.is_ascii_alphanumeric() })
 }
 
 pub(crate) fn validate_app_definition_model(definition: &JsonValue) -> Result<(), String> {
@@ -727,37 +587,23 @@ pub(crate) fn validate_app_definition_model(definition: &JsonValue) -> Result<()
     let collections = model.object_field("collections");
     let tables = model.object_field("tables");
 
-    if model.get("collections").is_some() && collections.is_none() {
-        return Err("definition.model.collections must be an object".to_owned());
-    }
-    if model.get("tables").is_some() && tables.is_none() {
-        return Err("definition.model.tables must be an object".to_owned());
-    }
+    if model.get("collections").is_some() && collections.is_none() { return Err("definition.model.collections must be an object".to_owned()); }
+    if model.get("tables").is_some() && tables.is_none() { return Err("definition.model.tables must be an object".to_owned()); }
 
     let empty = serde_json::Map::new();
     let collections = collections.unwrap_or(&empty);
     for (alias, declaration) in collections {
-        if !valid_app_model_identifier(alias, false) {
-            return Err(format!("invalid collection alias {alias:?}"));
-        }
-        let physical_name = declaration.as_str().or_else(|| declaration.str_field("name"))
-            .ok_or_else(|| format!("collection {alias:?} must declare a name"))?;
-        if !valid_app_model_identifier(physical_name, true) {
-            return Err(format!("collection {alias:?} has invalid Core name {physical_name:?}"));
-        }
+        if !valid_app_model_identifier(alias, false) { return Err(format!("invalid collection alias {alias:?}")); }
+        let physical_name = declaration.as_str().or_else(|| declaration.str_field("name")).ok_or_else(|| format!("collection {alias:?} must declare a name"))?;
+        if !valid_app_model_identifier(physical_name, true) { return Err(format!("collection {alias:?} has invalid Core name {physical_name:?}")); }
     }
 
     let tables = tables.unwrap_or(&empty);
     for (alias, table) in tables {
-        if !valid_app_model_identifier(alias, false) {
-            return Err(format!("invalid table alias {alias:?}"));
-        }
+        if !valid_app_model_identifier(alias, false) { return Err(format!("invalid table alias {alias:?}")); }
         let table = table.as_object().ok_or_else(|| format!("table {alias:?} must be an object"))?;
-        let collection = table.str_field("collection")
-            .ok_or_else(|| format!("table {alias:?} must reference a collection"))?;
-        if !collections.contains_key(collection) {
-            return Err(format!("table {alias:?} references undeclared collection {collection:?}"));
-        }
+        let collection = table.str_field("collection").ok_or_else(|| format!("table {alias:?} must reference a collection"))?;
+        if !collections.contains_key(collection) { return Err(format!("table {alias:?} references undeclared collection {collection:?}")); }
         let owner = format!("table {alias:?}");
         validate_model_fields(&owner, table.get("fields"))?;
         validate_model_measures(&owner, table.get("measures"))?;
@@ -776,12 +622,8 @@ fn validate_model_fields(owner: &str, fields: Option<&JsonValue>) -> Result<std:
     let fields = fields.as_array().ok_or_else(|| format!("{owner}.fields must be an array"))?;
     for field in fields {
         let name = field.str_field("name").ok_or_else(|| format!("{owner} contains a field without a name"))?;
-        if !valid_app_model_identifier(name, false) {
-            return Err(format!("{owner} has invalid field name {name:?}"));
-        }
-        if !names.insert(name.to_owned()) {
-            return Err(format!("{owner} declares field {name:?} more than once"));
-        }
+        if !valid_app_model_identifier(name, false) { return Err(format!("{owner} has invalid field name {name:?}")); }
+        if !names.insert(name.to_owned()) { return Err(format!("{owner} declares field {name:?} more than once")); }
     }
     for field in fields {
         let owner = format!("{owner} field {:?}", field.string_field("name"));
@@ -825,9 +667,7 @@ fn validate_model_measures(owner: &str, measures: Option<&JsonValue>) -> Result<
 
 /// Semantic keys checked on every field: `unit` (text), `good` (`up` or `down`), `vocabulary` (`{"fr": ["…"], …}`).
 fn validate_model_semantics(owner: &str, item: &JsonValue) -> Result<(), String> {
-    if item.get("unit").is_some_and(|unit| !unit.is_string()) {
-        return Err(format!("{owner} has an invalid unit"));
-    }
+    if item.get("unit").is_some_and(|unit| !unit.is_string()) { return Err(format!("{owner} has an invalid unit")); }
     if item.get("good").is_some_and(|good| !matches!(good.as_str(), Some("up" | "down"))) {
         return Err(format!("{owner} has an invalid good (expected up or down)"));
     }
@@ -917,9 +757,7 @@ pub(crate) fn place_schema(installed: &[(JsonValue, JsonValue)]) -> JsonValue {
     serde_json::json!({"instances": instances, "tables": tables, "views": views, "referentials": referentials, "collections": collections, "templates": templates})
 }
 
-fn bootstrap_apps_if_needed(engine: &Engine, apps_path: &Path) -> Result<(), DaemonError> {
-    bootstrap_apps(engine, &base_apps(apps_path))
-}
+fn bootstrap_apps_if_needed(engine: &Engine, apps_path: &Path) -> Result<(), DaemonError> { bootstrap_apps(engine, &base_apps(apps_path)) }
 
 /// The base Apps of this node: the set installed at `path`, or the public ones built in when that set is missing,
 /// is not valid JSON or holds an invalid App (the node says so and starts).
@@ -933,9 +771,7 @@ fn base_apps(path: &Path) -> Vec<BuiltinApp> {
 fn read_base_apps(path: &Path) -> Result<Vec<BuiltinApp>, String> {
     let text = fs::read_to_string(path).map_err(|error| if error.kind() == std::io::ErrorKind::NotFound { "not found".to_owned() } else { error.to_string() })?;
     let apps: Vec<BuiltinApp> = serde_json::from_str(&text).map_err(|error| format!("not a valid App list: {error}"))?;
-    for app in &apps {
-        validate_app_definition_model(&app.definition).map_err(|message| format!("invalid App {}: {message}", app.app_id))?;
-    }
+    for app in &apps { validate_app_definition_model(&app.definition).map_err(|message| format!("invalid App {}: {message}", app.app_id))?; }
     Ok(apps)
 }
 
@@ -957,9 +793,7 @@ fn keep_left_apps_for_compatibility(engine: &Engine, apps: &[BuiltinApp], now: u
 }
 
 /// An App kept for compatibility (`keep_left_apps_for_compatibility`).
-fn app_in_compatibility(app: &JsonValue) -> bool {
-    app.get("compatibility").and_then(JsonValue::as_bool) == Some(true)
-}
+fn app_in_compatibility(app: &JsonValue) -> bool { app.get("compatibility").and_then(JsonValue::as_bool) == Some(true) }
 
 fn bootstrap_apps(engine: &Engine, apps: &[BuiltinApp]) -> Result<(), DaemonError> {
     let now = unix_time_millis();
@@ -970,20 +804,14 @@ fn bootstrap_apps(engine: &Engine, apps: &[BuiltinApp]) -> Result<(), DaemonErro
         }
 
         let app_id = query_string(&app.app_id);
-        let definition = serde_json::to_string(&app.definition)
-            .expect("embedded App definition serializes");
-        let exists = match app_record_exists(Cx::node(engine), &app.app_id) {
-            Ok(value) => value,
-            Err(_) => return Err(DaemonError::BootstrapAppsState),
-        };
+        let definition = serde_json::to_string(&app.definition).expect("embedded App definition serializes");
+        let exists = match app_record_exists(Cx::node(engine), &app.app_id) { Ok(value) => value, Err(_) => return Err(DaemonError::BootstrapAppsState) };
         let query = if exists {
             quoted!("on _apps | where appId == {app_id} | set name = {}, version = {}, definition = {definition}, state = \"active\", visibility = \"public\", compatibility = false, updatedBy = \"system\", updatedAt = {now}", &app.name, &app.version)
         } else {
             insert_query("_apps", serde_json::json!({"appId": &app.app_id, "name": &app.name, "version": &app.version, "definition": &app.definition, "createdBy": "system", "visibility": "public", "state": "active", "createdAt": now}))
         };
-        if !Cx::node(engine).run(query).is_ok() {
-            return Err(DaemonError::BootstrapAppsState);
-        }
+        if !Cx::node(engine).run(query).is_ok() { return Err(DaemonError::BootstrapAppsState); }
         let views = app.definition.get("queryViews").and_then(JsonValue::as_array).map_or(&[][..], Vec::as_slice);
         if let Err(message) = crate::view::deliver(engine, &app.app_id, views) {
             eprintln!("openglacier: invalid built-in App {}: {message}", app.app_id);
@@ -993,58 +821,65 @@ fn bootstrap_apps(engine: &Engine, apps: &[BuiltinApp]) -> Result<(), DaemonErro
     keep_left_apps_for_compatibility(engine, apps, now)
 }
 
-fn build_engine( configuration: &Configuration, ) -> Result<(Engine, Option<Arc<GlacierStorage>>), DaemonError> {
-    let governor = configuration.memory_limit_bytes.map_or_else(
-        MemoryGovernor::unlimited,
-        MemoryGovernor::with_process_limit,
-    );
+/// Compresses the logs the history archives, every minute, and moves its files to `OGD_HISTORY_PATH`: away from the
+/// commits that write them.
+fn tend_history(storage: Arc<GlacierStorage>) {
+    let work = move || loop {
+        match storage.compress_history() {
+            Ok((0, _)) => {}
+            Ok((files, bytes)) => debug::log(DebugTopic::Storage, None, format!("{files} history logs compressed, {bytes} bytes given back")),
+            Err(error) => eprintln!("ogd: the history was not compressed: {error}"),
+        }
+        loop {
+            match storage.offload_history() {
+                Ok((0, ..)) => break,
+                Ok((files, bytes, more)) => {
+                    debug::log(DebugTopic::Storage, None, format!("{files} history files moved to OGD_HISTORY_PATH, {bytes} bytes"));
+                    if !more { break; }
+                }
+                Err(error) => { eprintln!("ogd: the history was not moved to OGD_HISTORY_PATH: {error}"); break; }
+            }
+        }
+        thread::sleep(Duration::from_secs(60));
+    };
+    if let Err(error) = thread::Builder::new().name("og-history".to_owned()).spawn(work) { eprintln!("ogd: history worker: {error}"); }
+}
+
+fn build_engine(configuration: &Configuration) -> Result<(Engine, Option<Arc<GlacierStorage>>), DaemonError> {
+    let governor = configuration.memory_limit_bytes.map_or_else(MemoryGovernor::unlimited, MemoryGovernor::with_process_limit);
     governor.set_query_slots(configuration.query_slots, configuration.light_slots, configuration.query_wait);
     let (storage, glacier_storage) = build_storage(configuration)?;
     let engine = Engine::new(storage).with_memory_governor(governor);
     Ok((if configuration.result_cache { engine } else { engine.without_result_cache() }, glacier_storage))
 }
 
-fn build_storage( configuration: &Configuration, ) -> Result<(Arc<dyn StorageEngine>, Option<Arc<GlacierStorage>>), DaemonError> {
+fn build_storage(configuration: &Configuration) -> Result<(Arc<dyn StorageEngine>, Option<Arc<GlacierStorage>>), DaemonError> {
     match configuration.storage_backend {
         StorageBackend::Memory if configuration.storage_history => Ok((Arc::new(MemoryStorage::with_history()), None)),
         StorageBackend::Memory => Ok((Arc::new(MemoryStorage::new()), None)),
         StorageBackend::Glacier => {
             prepare_storage_directory(&configuration.storage_path)?;
-            GlacierStorage::open(&configuration.storage_path)
-                .and_then(|storage| {
-                    if configuration.storage_history {
-                        storage.record_history()?;
-                    } else if configuration.storage_journal {
-                        storage.record_journal()?;
-                    }
+            let placed = configuration.history_path.as_ref();
+            GlacierStorage::open_placed(&configuration.storage_path, placed.and_then(Option::as_deref)).and_then(|storage| {
+                    if configuration.storage_history { storage.record_history()?; } else if configuration.storage_journal { storage.record_journal()?; }
+                    if let Some(placed) = placed { storage.place_history(placed.as_deref())?; }
+                    if matches!(placed, Some(Some(_))) && !storage.keeps_history() && !configuration.storage_journal { eprintln!("ogd: OGD_HISTORY_PATH moves nothing: this store keeps no history (OGD_HISTORY=on)"); }
                     Ok(storage)
-                })
-                .map(|storage| {
+                }).map(|storage| {
                     let storage = Arc::new(storage);
                     let engine_storage: Arc<dyn StorageEngine> = storage.clone();
                     (engine_storage, Some(storage))
-                })
-                .map_err(|source| DaemonError::OpenStorage {
-                    path: configuration.storage_path.clone(),
-                    source,
-                })
+                }).map_err(|source| DaemonError::OpenStorage { path: configuration.storage_path.clone(), source })
         }
     }
 }
 
 fn prepare_storage_directory(path: &Path) -> Result<(), DaemonError> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
+    let Some(parent) = path.parent() else { return Ok(()); };
 
-    if parent.as_os_str().is_empty() {
-        return Ok(());
-    }
+    if parent.as_os_str().is_empty() { return Ok(()); }
 
-    fs::create_dir_all(parent).map_err(|source| DaemonError::PrepareStorageDirectory {
-        path: parent.to_path_buf(),
-        source,
-    })
+    fs::create_dir_all(parent).map_err(|source| DaemonError::PrepareStorageDirectory { path: parent.to_path_buf(), source })
 }
 
 #[derive(Debug, Clone)]
@@ -1065,11 +900,7 @@ struct GatewayDelegation {
 
 impl GatewayDelegation {
     /// The Place grant resolved by the Authority, when the Gateway transmitted one.
-    fn access(&self) -> Option<PlaceAccess> {
-        self.place_role
-            .map(PlaceAccess::Role)
-            .or_else(|| self.public_access.map(PlaceAccess::Public))
-    }
+    fn access(&self) -> Option<PlaceAccess> { self.place_role.map(PlaceAccess::Role).or_else(|| self.public_access.map(PlaceAccess::Public)) }
 }
 
 #[cfg(feature = "llm")]
@@ -1079,23 +910,14 @@ fn llm_run_owner(authentication: &ConnectionAuth, delegation: Option<&GatewayDel
         Principal::Identity { identity_id, device_id } => format!("{identity_id}/{device_id}"),
     };
     match delegation {
-        Some(value) => format!(
-            "{principal}|{}|{}",
-            value.place_id.as_deref().unwrap_or(""),
-            value.app_instance_id.as_deref().unwrap_or("")
-        ),
+        Some(value) => format!("{principal}|{}|{}", value.place_id.as_deref().unwrap_or(""), value.app_instance_id.as_deref().unwrap_or("")),
         None => principal,
     }
 }
 
 #[cfg(any(feature = "events", test))]
 fn ensure_authenticated_keepalive_type(types: &mut Vec<String>) {
-    if !types
-        .iter()
-        .any(|value| value == "*" || value == "core.*" || value == "core.heartbeat")
-    {
-        types.push("core.heartbeat".to_owned());
-    }
+    if !types.iter().any(|value| value == "*" || value == "core.*" || value == "core.heartbeat") { types.push("core.heartbeat".to_owned()); }
 }
 
 /// Writes the events of `subscription` that `principal` may see as they come, until the subscription or the
@@ -1106,10 +928,7 @@ fn deliver_events(connection_id: u64, writer: &mut Writer, subscription: &EventS
         match visible {
             None => return,
             Some(false) => {}
-            Some(true) => if write_event(connection_id, writer, &event).is_err() {
-                let _ = writer.raw().shutdown(std::net::Shutdown::Both);
-                return;
-            }
+            Some(true) => if write_event(connection_id, writer, &event).is_err() { let _ = writer.raw().shutdown(std::net::Shutdown::Both); return; }
         }
     }
 }
@@ -1123,20 +942,17 @@ fn event_visible_to(audience: &Audience, principal: &Principal) -> bool {
     }
 }
 
-fn write_event( connection_id: u64, writer: &mut Writer, event: &crate::CoreEvent, ) -> Result<(), ConnectionError> {
-    debug::log( DebugTopic::Events, Some(connection_id), format!("deliver type={} event_id={}", event.event_type, event.id), );
+fn write_event(connection_id: u64, writer: &mut Writer, event: &crate::CoreEvent) -> Result<(), ConnectionError> {
+    debug::log(DebugTopic::Events, Some(connection_id), format!("deliver type={} event_id={}", event.event_type, event.id));
     if debug::protocol_enabled() {
-        let value = serde_json::to_value(event)
-            .map(debug::redact_json)
-            .unwrap_or(JsonValue::Null);
-        debug::log( DebugTopic::Protocol, Some(connection_id), format!("> event {}", value), );
+        let value = serde_json::to_value(event).map(debug::redact_json).unwrap_or(JsonValue::Null);
+        debug::log(DebugTopic::Protocol, Some(connection_id), format!("> event {}", value));
     }
-    let encoded = encode_message(event, MessageKind::Response, MAX_RESPONSE_BYTES)
-        .map_err(ConnectionError::Encode)?;
+    let encoded = encode_message(event, MessageKind::Response, MAX_RESPONSE_BYTES).map_err(ConnectionError::Encode)?;
     writer.write_all(&encoded).map_err(ConnectionError::Write)
 }
 
-fn write_operation_response( writer: &mut Writer, response: &OperationResponse, ) -> Result<(), ConnectionError> {
+fn write_operation_response(writer: &mut Writer, response: &OperationResponse) -> Result<(), ConnectionError> {
     let encoded = match operation_response_bytes(response) {
         // A reply over the protocol limit answers its request with an error rather than leaving it unanswered.
         Err(error @ ProtocolError::MessageTooLarge { .. }) => return write_response(writer, &QueryResponse::request_error(response.id, "protocol.payload_too_large", error.to_string())),
@@ -1147,9 +963,7 @@ fn write_operation_response( writer: &mut Writer, response: &OperationResponse, 
 
 fn operation_response_bytes(response: &OperationResponse) -> Result<Vec<u8>, ProtocolError> {
     if debug::protocol_enabled() {
-        let value = serde_json::to_value(response)
-            .map(debug::redact_json)
-            .unwrap_or(JsonValue::Null);
+        let value = serde_json::to_value(response).map(debug::redact_json).unwrap_or(JsonValue::Null);
         debug::log(DebugTopic::Protocol, None, format!("> response {}", value));
     }
     encode_message(response, MessageKind::Response, MAX_RESPONSE_BYTES)
@@ -1176,11 +990,9 @@ fn pending_auth_subject(authentication: &ConnectionAuth) -> Option<(String, Stri
     authentication.pending_subject()
 }
 
-fn try_load_device_credential( cx: Cx<'_>, identity_id: &str, device_id: &str, ) -> Result<Option<DeviceCredential>, QueryResponse> {
+fn try_load_device_credential(cx: Cx<'_>, identity_id: &str, device_id: &str) -> Result<Option<DeviceCredential>, QueryResponse> {
     let query = quoted!("on _devices | where deviceId == {} and identityId == {} | limit 1", device_id, identity_id);
-    let Some(document) = cx.first(query)? else {
-        return Ok(None);
-    };
+    let Some(document) = cx.first(query)? else { return Ok(None); };
     let credential = DeviceCredential {
         identity_id: document.string_field("identityId"),
         device_id: document.string_field("deviceId"),
@@ -1195,14 +1007,10 @@ fn try_load_device_credential( cx: Cx<'_>, identity_id: &str, device_id: &str, )
     Ok(Some(credential))
 }
 
-fn load_device_credential( cx: Cx<'_>, identity_id: &str, device_id: &str, ) -> Result<DeviceCredential, QueryResponse> {
+fn load_device_credential(cx: Cx<'_>, identity_id: &str, device_id: &str) -> Result<DeviceCredential, QueryResponse> {
     match try_load_device_credential(cx, identity_id, device_id)? {
         Some(credential) => Ok(credential),
-        None => Err(QueryResponse::request_error(
-            cx.id,
-            "auth.device_not_found",
-            "active device credential was not found",
-        )),
+        None => Err(QueryResponse::request_error(cx.id, "auth.device_not_found", "active device credential was not found")),
     }
 }
 
@@ -1210,21 +1018,11 @@ fn valid_resource_capability(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128 && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn place_resource_capability_allowed(value: &str) -> bool {
-    valid_resource_capability(value) && value != "auth"
-}
+fn place_resource_capability_allowed(value: &str) -> bool { valid_resource_capability(value) && value != "auth" }
 
 fn resource_assignment_service_role(entry: &JsonValue) -> Option<&str> {
-    if let Some(role) = entry.str_field("serviceRole") {
-        return match role {
-            "primary" | "replica" => Some(role),
-            _ => None,
-        };
-    }
-    match entry.str_field("role") {
-        Some(role @ ("primary" | "replica")) => Some(role),
-        _ => None,
-    }
+    if let Some(role) = entry.str_field("serviceRole") { return match role { "primary" | "replica" => Some(role), _ => None }; }
+    match entry.str_field("role") { Some(role @ ("primary" | "replica")) => Some(role), _ => None }
 }
 
 /// The identity and the device of a resource assignment, under their current or former names.
@@ -1244,25 +1042,14 @@ fn syncs_files(entry: &JsonValue, identity_id: &str, device_id: &str) -> bool {
 }
 
 fn resource_assignment_storage_role(entry: &JsonValue) -> Option<&str> {
-    if let Some(role) = entry.str_field("storageRole") {
-        return match role {
-            "provider" | "sync" => Some(role),
-            _ => None,
-        };
-    }
-    match entry.str_field("role") {
-        Some(role @ ("provider" | "sync")) => Some(role),
-        _ => None,
-    }
+    if let Some(role) = entry.str_field("storageRole") { return match role { "provider" | "sync" => Some(role), _ => None }; }
+    match entry.str_field("role") { Some(role @ ("provider" | "sync")) => Some(role), _ => None }
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ResourceAssignmentError {
-    code: &'static str,
-    message: &'static str,
-}
+struct ResourceAssignmentError { code: &'static str, message: &'static str }
 
-fn upsert_resource_assignment( mut assignments: Vec<JsonValue>, assigned_by: &str, identity_id: &str, device_id: &str, capability: &str, role: Option<&str>, service_role: Option<&str>, storage_role: Option<&str>, ) -> Result<Vec<JsonValue>, ResourceAssignmentError> {
+fn upsert_resource_assignment(mut assignments: Vec<JsonValue>, assigned_by: &str, identity_id: &str, device_id: &str, capability: &str, role: Option<&str>, service_role: Option<&str>, storage_role: Option<&str>) -> Result<Vec<JsonValue>, ResourceAssignmentError> {
     let existing = assignments.iter().find(|entry| assigned_to(entry, identity_id, device_id, capability)).cloned();
     assignments.retain(|entry| !assigned_to(entry, identity_id, device_id, capability));
 
@@ -1292,15 +1079,10 @@ fn upsert_resource_assignment( mut assignments: Vec<JsonValue>, assigned_by: &st
             }
         }
         if next_service_role.as_deref() == Some("primary") {
-            assignments.retain(|entry| {
-                entry.str_field("capability") != Some("files")
-                    || resource_assignment_service_role(entry) != Some("primary")
-            });
+            assignments.retain(|entry| { entry.str_field("capability") != Some("files") || resource_assignment_service_role(entry) != Some("primary") });
         }
         if next_service_role.is_some() || next_storage_role.is_some() {
-            let compatibility_role = next_service_role.as_deref()
-                .or(next_storage_role.as_deref())
-                .expect("files assignment has at least one role");
+            let compatibility_role = next_service_role.as_deref().or(next_storage_role.as_deref()).expect("files assignment has at least one role");
             assignments.push(serde_json::json!({
                 "identityId": identity_id,
                 "deviceId": device_id,
@@ -1318,18 +1100,11 @@ fn upsert_resource_assignment( mut assignments: Vec<JsonValue>, assigned_by: &st
     if service_role.is_some() || storage_role.is_some() {
         return Err(ResourceAssignmentError { code: "resource.invalid_role_dimensions", message: "serviceRole and storageRole are only supported for files" });
     }
-    let Some(role) = role else {
-        return Err(ResourceAssignmentError { code: "resource.role_required", message: "role is required for non-files resources" });
-    };
+    let Some(role) = role else { return Err(ResourceAssignmentError { code: "resource.role_required", message: "role is required for non-files resources" }); };
     if !matches!(role, "primary" | "replica" | "provider") {
         return Err(ResourceAssignmentError { code: "resource.invalid_role", message: "resource role must be primary, replica or provider" });
     }
-    if role == "primary" {
-        assignments.retain(|entry| {
-            entry.str_field("capability") != Some(capability)
-                || entry.str_field("role") != Some("primary")
-        });
-    }
+    if role == "primary" { assignments.retain(|entry| { entry.str_field("capability") != Some(capability) || entry.str_field("role") != Some("primary") }); }
     assignments.push(serde_json::json!({
         "identityId": identity_id,
         "deviceId": device_id,
@@ -1341,7 +1116,7 @@ fn upsert_resource_assignment( mut assignments: Vec<JsonValue>, assigned_by: &st
     Ok(assignments)
 }
 
-fn remove_resource_assignment( mut assignments: Vec<JsonValue>, identity_id: &str, device_id: &str, capability: &str, ) -> Vec<JsonValue> {
+fn remove_resource_assignment(mut assignments: Vec<JsonValue>, identity_id: &str, device_id: &str, capability: &str) -> Vec<JsonValue> {
     assignments.retain(|entry| !assigned_to(entry, identity_id, device_id, capability));
     assignments
 }
@@ -1422,32 +1197,18 @@ impl PlaceRecord {
 }
 
 #[derive(Debug, Clone)]
-struct AppInstanceRecord {
-    place_id: String,
-    document: JsonValue,
-}
+struct AppInstanceRecord { place_id: String, document: JsonValue }
 
 /// Stable attribution for records written by a principal (`anonymous` without identity).
-fn principal_actor(principal: &Principal) -> String {
-    principal_identity_id(principal).unwrap_or("anonymous").to_owned()
-}
+fn principal_actor(principal: &Principal) -> String { principal_identity_id(principal).unwrap_or("anonymous").to_owned() }
 
 fn principal_identity_id(principal: &Principal) -> Option<&str> {
-    match principal {
-        Principal::Identity { identity_id, .. } => Some(identity_id.as_str()),
-        Principal::Anonymous => None,
-    }
+    match principal { Principal::Identity { identity_id, .. } => Some(identity_id.as_str()), Principal::Anonymous => None }
 }
 
-fn load_place( cx: Cx<'_>, place_id: &str, ) -> Result<PlaceRecord, QueryResponse> {
+fn load_place(cx: Cx<'_>, place_id: &str) -> Result<PlaceRecord, QueryResponse> {
     let query = quoted!("on _places | where placeId == {} and state == \"active\" | limit 1", place_id);
-    let Some(document) = cx.first(query)? else {
-        return Err(QueryResponse::request_error(
-            cx.id,
-            "place.not_found",
-            "Place was not found",
-        ));
-    };
+    let Some(document) = cx.first(query)? else { return Err(QueryResponse::request_error(cx.id, "place.not_found", "Place was not found")); };
     let place_id = document.string_field("placeId");
     let name = document.string_field("name");
     let mood = document.string_field("mood");
@@ -1466,21 +1227,11 @@ fn load_place( cx: Cx<'_>, place_id: &str, ) -> Result<PlaceRecord, QueryRespons
         None => None,
         Some("readonly") => Some(PublicAccess::Readonly),
         Some("readwrite") => Some(PublicAccess::Readwrite),
-        Some(_) => {
-            return Err(QueryResponse::request_error(
-                cx.id,
-                "place.invalid_record",
-                "Place publicAccess must be readonly or readwrite",
-            ));
-        }
+        Some(_) => { return Err(QueryResponse::request_error(cx.id, "place.invalid_record", "Place publicAccess must be readonly or readwrite")); }
     };
     let created_at = document.u64_field("createdAt");
     if place_id.is_empty() || name.is_empty() || owner_identity_id.is_empty() {
-        return Err(QueryResponse::request_error(
-            cx.id,
-            "place.invalid_record",
-            "Place record is incomplete",
-        ));
+        return Err(QueryResponse::request_error(cx.id, "place.invalid_record", "Place record is incomplete"));
     }
     Ok(PlaceRecord {
         place_id,
@@ -1501,53 +1252,29 @@ fn load_place( cx: Cx<'_>, place_id: &str, ) -> Result<PlaceRecord, QueryRespons
     })
 }
 
-fn app_record_exists( cx: Cx<'_>, app_id: &str, ) -> Result<bool, QueryResponse> {
+fn app_record_exists(cx: Cx<'_>, app_id: &str) -> Result<bool, QueryResponse> {
     let query = quoted!("on _apps | where appId == {} | limit 1", app_id);
     cx.documents(query).map(|documents| !documents.is_empty())
 }
 
 fn app_maintainers(app: &JsonValue) -> Vec<String> {
-    if let Some(values) = app.array_field("maintainers") {
-        return values.iter().filter_map(JsonValue::as_str).map(str::to_owned).collect();
-    }
-    app.str_field("maintainersJson")
-        .and_then(|serialized| serde_json::from_str::<Vec<String>>(serialized).ok())
-        .unwrap_or_default()
+    if let Some(values) = app.array_field("maintainers") { return values.iter().filter_map(JsonValue::as_str).map(str::to_owned).collect(); }
+    app.str_field("maintainersJson").and_then(|serialized| serde_json::from_str::<Vec<String>>(serialized).ok()).unwrap_or_default()
 }
 
-fn app_identity_is_maintainer(app: &JsonValue, identity_id: &str) -> bool {
-    app_maintainers(app).iter().any(|value| value == identity_id)
-}
+fn app_identity_is_maintainer(app: &JsonValue, identity_id: &str) -> bool { app_maintainers(app).iter().any(|value| value == identity_id) }
 
-fn load_app_definition( cx: Cx<'_>, app_id: &str, ) -> Result<JsonValue, QueryResponse> {
+fn load_app_definition(cx: Cx<'_>, app_id: &str) -> Result<JsonValue, QueryResponse> {
     let query = quoted!("on _apps | where appId == {} and state == \"active\" | limit 1", app_id);
-    let Some(document) = cx.first(query)? else {
-        return Err(QueryResponse::request_error(
-            cx.id,
-            "app.not_found",
-            "App was not found",
-        ));
-    };
+    let Some(document) = cx.first(query)? else { return Err(QueryResponse::request_error(cx.id, "app.not_found", "App was not found")); };
     Ok(document)
 }
 
-fn load_app_instance( cx: Cx<'_>, instance_id: &str, ) -> Result<AppInstanceRecord, QueryResponse> {
+fn load_app_instance(cx: Cx<'_>, instance_id: &str) -> Result<AppInstanceRecord, QueryResponse> {
     let query = quoted!("on _app_instances | where instanceId == {} and state == \"active\" | limit 1", instance_id);
-    let Some(document) = cx.first(query)? else {
-        return Err(QueryResponse::request_error(
-            cx.id,
-            "app.instance_not_found",
-            "App instance was not found",
-        ));
-    };
+    let Some(document) = cx.first(query)? else { return Err(QueryResponse::request_error(cx.id, "app.instance_not_found", "App instance was not found")); };
     let place_id = document.string_field("placeId");
-    if place_id.is_empty() {
-        return Err(QueryResponse::request_error(
-            cx.id,
-            "app.invalid_instance_record",
-            "App instance has no valid Place",
-        ));
-    }
+    if place_id.is_empty() { return Err(QueryResponse::request_error(cx.id, "app.invalid_instance_record", "App instance has no valid Place")); }
     Ok(AppInstanceRecord { place_id, document })
 }
 
@@ -1557,12 +1284,9 @@ fn load_app_instance( cx: Cx<'_>, instance_id: &str, ) -> Result<AppInstanceReco
 /// and the App's maintainers always see it; a public reader without a role
 /// does not see a restricted App. `apps`, those of the reader's profile,
 /// narrows it further.
-fn app_instance_visible( cx: Cx<'_>, principal: &Principal, access: &PlaceAccess, apps: Option<&[String]>, instance: &JsonValue, ) -> Result<bool, QueryResponse> {
+fn app_instance_visible(cx: Cx<'_>, principal: &Principal, access: &PlaceAccess, apps: Option<&[String]>, instance: &JsonValue) -> Result<bool, QueryResponse> {
     let roles = |value: Option<&JsonValue>| value.and_then(JsonValue::as_array).map(|roles| roles.iter().filter_map(JsonValue::as_str).filter_map(PlaceRole::parse).collect::<Vec<_>>());
-    let app = match instance.str_field("appId") {
-        Some(app_id) => load_app_definition(cx, app_id).ok(),
-        None => None,
-    };
+    let app = match instance.str_field("appId") { Some(app_id) => load_app_definition(cx, app_id).ok(), None => None };
     let visible_to = roles(instance.pointer("/config/visibleTo")).or_else(|| roles(app.as_ref().and_then(|app| app.pointer("/definition/access/visibleTo")))).unwrap_or_default();
     let profiled = apps.is_none_or(|apps| apps.iter().any(|app| instance.str_field("instanceId") == Some(app.as_str())));
     Ok(profiled && (visible_to.is_empty() || access.role().is_some_and(|role| role == PlaceRole::Owner || visible_to.contains(&role)))
@@ -1573,7 +1297,7 @@ fn app_instance_visible( cx: Cx<'_>, principal: &Principal, access: &PlaceAccess
 /// profile (`None`: all) and its row filters, those of the profile its Place
 /// access names restricted by the access's own. The Owner has none, unless it
 /// reads `as_profile` to see what a profile shows.
-fn member_view( cx: Cx<'_>, principal: &Principal, place: &PlaceRecord, access: PlaceAccess, as_profile: Option<&str>, ) -> Result<(Option<Vec<String>>, Vec<(String, Vec<crate::Value>)>), QueryResponse> {
+fn member_view(cx: Cx<'_>, principal: &Principal, place: &PlaceRecord, access: PlaceAccess, as_profile: Option<&str>) -> Result<(Option<Vec<String>>, Vec<(String, Vec<crate::Value>)>), QueryResponse> {
     let invalid = |message: String| QueryResponse::request_error(cx.id, "place.access_invalid", message);
     let (profile_id, own) = match (principal_identity_id(principal), access.role()) {
         (_, Some(PlaceRole::Owner)) => (as_profile.map(str::to_owned), JsonValue::Null),
@@ -1599,7 +1323,7 @@ fn app_tables(app: &JsonValue) -> impl Iterator<Item = (String, &JsonValue)> {
 
 /// `filters` made strict (`<collection>:<field>`) on each collection whose
 /// table, in an App of the Place, declares the field: a row there must hold it.
-fn strict_filters( cx: Cx<'_>, place_id: &str, filters: Vec<(String, Vec<crate::Value>)>, ) -> Result<Vec<(String, Vec<crate::Value>)>, QueryResponse> {
+fn strict_filters(cx: Cx<'_>, place_id: &str, filters: Vec<(String, Vec<crate::Value>)>) -> Result<Vec<(String, Vec<crate::Value>)>, QueryResponse> {
     if filters.is_empty() { return Ok(filters); }
     let mut strict = Vec::new();
     for instance in cx.documents(quoted!("on _app_instances | where placeId == {} and state == \"active\"", place_id))? {
@@ -1612,28 +1336,22 @@ fn strict_filters( cx: Cx<'_>, place_id: &str, filters: Vec<(String, Vec<crate::
     Ok(crate::access::place::intersect_filters(filters, strict))
 }
 
-fn place_access_sharing_id(place_id: &str, identity_id: &str) -> String {
-    format!("place-access:{place_id}:{identity_id}")
-}
+fn place_access_sharing_id(place_id: &str, identity_id: &str) -> String { format!("place-access:{place_id}:{identity_id}") }
 
 /// The role an accepted `_sharings` record grants `target` on `place_id`, and
 /// whether it is the scalar `placeRole` of a managed Place access record,
 /// which replaces earlier grants. That scalar is scoped by its sharingId: a
 /// grant on another Place of the same owner and target must not leak here.
 fn sharing_role(document: &JsonValue, place_id: &str, target: &str) -> Option<(PlaceRole, bool)> {
-    if !matches!(document.str_field("state"), Some("accepted" | "active")) {
-        return None;
-    }
+    if !matches!(document.str_field("state"), Some("accepted" | "active")) { return None; }
     if document.str_field("sharingId") == Some(place_access_sharing_id(place_id, target).as_str()) {
-        if let Some(role) = document.str_field("placeRole").and_then(PlaceRole::parse) {
-            return Some((role, true));
-        }
+        if let Some(role) = document.str_field("placeRole").and_then(PlaceRole::parse) { return Some((role, true)); }
     }
     document.array_field("permissions")?.iter().filter_map(JsonValue::as_str).filter_map(parse_sharing_permission)
         .filter(|(id, _)| *id == place_id).map(|(_, role)| role).reduce(PlaceRole::strongest).map(|role| (role, false))
 }
 
-fn list_place_access( cx: Cx<'_>, place: &PlaceRecord, ) -> Result<Vec<serde_json::Value>, QueryResponse> {
+fn list_place_access(cx: Cx<'_>, place: &PlaceRecord) -> Result<Vec<serde_json::Value>, QueryResponse> {
     let query = quoted!("on _sharings | where owner == {} | select sharingId, target, permissions, placeRole, state, filters, profileId | sort target", &place.owner_identity_id);
     let documents = cx.documents(query)?;
     use std::collections::BTreeMap;
@@ -1650,9 +1368,7 @@ fn list_place_access( cx: Cx<'_>, place: &PlaceRecord, ) -> Result<Vec<serde_jso
             None => {}
         }
     }
-    Ok(entries
-        .into_iter()
-        .map(|(identity_id, role)| {
+    Ok(entries.into_iter().map(|(identity_id, role)| {
             serde_json::json!({
                 "filters": filters.get(&identity_id),
                 "profileId": profiles.get(&identity_id),
@@ -1660,13 +1376,10 @@ fn list_place_access( cx: Cx<'_>, place: &PlaceRecord, ) -> Result<Vec<serde_jso
                 "role": role.as_str(),
                 "state": "active",
             })
-        })
-        .collect())
+        }).collect())
 }
 
-fn place_audience( cx: Cx<'_>, place_id: &str, ) -> Result<Audience, QueryResponse> {
-    place_identities(cx, place_id).map(Audience::identities)
-}
+fn place_audience(cx: Cx<'_>, place_id: &str) -> Result<Audience, QueryResponse> { place_identities(cx, place_id).map(Audience::identities) }
 
 /// Tells the members of `place_id` of `event_type`; a Place whose members cannot be read tells no one.
 fn publish_place_event(cx: Cx<'_>, place_id: &str, event_type: &str, payload: JsonValue) {
@@ -1676,18 +1389,12 @@ fn publish_place_event(cx: Cx<'_>, place_id: &str, event_type: &str, payload: Js
 fn place_identities(cx: Cx<'_>, place_id: &str) -> Result<Vec<String>, QueryResponse> {
     let place = load_place(cx, place_id)?;
     let mut identities = vec![place.owner_identity_id.clone()];
-    for entry in list_place_access(cx, &place)? {
-        if let Some(identity_id) = entry.str_field("identityId") {
-            identities.push(identity_id.to_owned());
-        }
-    }
+    for entry in list_place_access(cx, &place)? { if let Some(identity_id) = entry.str_field("identityId") { identities.push(identity_id.to_owned()); } }
     Ok(identities)
 }
 
-fn resolve_place_role( cx: Cx<'_>, identity_id: &str, place: &PlaceRecord, ) -> Result<Option<PlaceRole>, QueryResponse> {
-    if place.owner_identity_id == identity_id {
-        return Ok(Some(PlaceRole::Owner));
-    }
+fn resolve_place_role(cx: Cx<'_>, identity_id: &str, place: &PlaceRecord) -> Result<Option<PlaceRole>, QueryResponse> {
+    if place.owner_identity_id == identity_id { return Ok(Some(PlaceRole::Owner)); }
     let query = quoted!("on _sharings | where owner == {} and target == {} | select sharingId, permissions, placeRole, state", &place.owner_identity_id, identity_id);
     let documents = cx.documents(query)?;
     let mut role = None;
@@ -1704,14 +1411,10 @@ fn resolve_place_role( cx: Cx<'_>, identity_id: &str, place: &PlaceRecord, ) -> 
 /// Resolves what grants `principal` access to `place`: its scope role first, otherwise the
 /// Place public policy. The public policy applies whatever the authorization mode and is
 /// never translated into a role.
-fn resolve_place_access_for_principal( cx: Cx<'_>, principal: &Principal, place: &PlaceRecord, ) -> Result<PlaceAccess, QueryResponse> {
+fn resolve_place_access_for_principal(cx: Cx<'_>, principal: &Principal, place: &PlaceRecord) -> Result<PlaceAccess, QueryResponse> {
     if let Some(identity_id) = principal_identity_id(principal) {
-        if let Some(role) = resolve_place_role(cx, identity_id, place)? {
-            return Ok(PlaceAccess::Role(role));
-        }
-        if let Some(access) = place.public_access {
-            return Ok(PlaceAccess::Public(access));
-        }
+        if let Some(role) = resolve_place_role(cx, identity_id, place)? { return Ok(PlaceAccess::Role(role)); }
+        if let Some(access) = place.public_access { return Ok(PlaceAccess::Public(access)); }
         return Err(QueryResponse::request_error(
             cx.id,
             "authorization.denied",
@@ -1719,15 +1422,9 @@ fn resolve_place_access_for_principal( cx: Cx<'_>, principal: &Principal, place:
         ));
     }
 
-    if let Some(access) = place.public_access {
-        return Ok(PlaceAccess::Public(access));
-    }
+    if let Some(access) = place.public_access { return Ok(PlaceAccess::Public(access)); }
 
-    Err(QueryResponse::request_error(
-        cx.id,
-        "authorization.required",
-        "authentication is required to access this Place",
-    ))
+    Err(QueryResponse::request_error(cx.id, "authorization.required", "authentication is required to access this Place"))
 }
 
 /// Whether `app` is in the public catalog: listed and installable by everyone. A created
@@ -1759,10 +1456,7 @@ fn scoped_apps(cx: Cx<'_>, principal: &Principal) -> Result<Vec<JsonValue>, Quer
     Ok(apps)
 }
 
-fn with_app_visibility(mut app: JsonValue) -> JsonValue {
-    app["visibility"] = if app_is_public(&app) { "public" } else { "private" }.into();
-    app
-}
+fn with_app_visibility(mut app: JsonValue) -> JsonValue { app["visibility"] = if app_is_public(&app) { "public" } else { "private" }.into(); app }
 
 /// App identifiers instantiated in a Place `principal` reads.
 fn placed_app_ids(cx: Cx<'_>, principal: &Principal) -> Result<std::collections::BTreeSet<String>, QueryResponse> {
@@ -1803,48 +1497,29 @@ fn list_public_places(cx: Cx<'_>) -> Result<Vec<JsonValue>, QueryResponse> {
 /// The collections `collections.list` shows. Under a Place (and App
 /// instance), only those holding some of its rows, each counted by a read in
 /// that scope, which reads the scope columns alone ([`place_documents`]).
-fn list_storage_collections( engine: &Engine, stats: bool, place_id: Option<&str>, app_instance_id: Option<&str>, ) -> Result<Vec<JsonValue>, String> {
+fn list_storage_collections(engine: &Engine, stats: bool, place_id: Option<&str>, app_instance_id: Option<&str>) -> Result<Vec<JsonValue>, String> {
     let snapshot = engine.storage().read().map_err(|error| error.to_string())?;
     let mut collections = Vec::new();
     for name in snapshot.collections().map_err(|error| error.to_string())? {
         if let Some(place_id) = place_id {
-            if name.as_str().starts_with('_') {
-                continue;
-            }
+            if name.as_str().starts_with('_') { continue; }
             let documents = place_documents(engine, name.as_str(), place_id, app_instance_id, stats)?;
-            if documents == 0 {
-                continue;
-            }
+            if documents == 0 { continue; }
             let mut item = serde_json::json!({"name": name.as_str(), "system": false});
-            if stats {
-                item["documents"] = serde_json::json!(documents);
-            }
+            if stats { item["documents"] = serde_json::json!(documents); }
             collections.push(item);
             continue;
         }
 
-        let mut item = serde_json::json!({
-            "name": name.as_str(),
-            "system": name.as_str().starts_with('_'),
-        });
-        if stats {
-            if let Ok(count) = snapshot.count(&name) {
-                item["documents"] = serde_json::json!(count);
-            }
-        }
+        let mut item = serde_json::json!({ "name": name.as_str(), "system": name.as_str().starts_with('_') });
+        if stats { if let Ok(count) = snapshot.count(&name) { item["documents"] = serde_json::json!(count); } }
         collections.push(item);
     }
 
     if place_id.is_none() {
         for name in vcollections::ALL {
-            if !collections.iter().any(|item| {
-                item.str_field("name") == Some(name)
-            }) {
-                collections.push(serde_json::json!({
-                    "name": name,
-                    "system": true,
-                    "virtual": true,
-                }));
+            if !collections.iter().any(|item| { item.str_field("name") == Some(name) }) {
+                collections.push(serde_json::json!({ "name": name, "system": true, "virtual": true }));
             }
         }
     }
@@ -1877,11 +1552,9 @@ fn place_documents(engine: &Engine, collection: &str, place: &str, app_instance:
     Ok(count(&values))
 }
 
-fn resolve_query_execution_context( cx: Cx<'_>, principal: &Principal, requested: RequestedExecutionContext, ) -> Result<ExecutionContext, QueryResponse> {
+fn resolve_query_execution_context(cx: Cx<'_>, principal: &Principal, requested: RequestedExecutionContext) -> Result<ExecutionContext, QueryResponse> {
     // Only query.execute reads a Place at a point of its past; it takes `asOf` out before this.
-    if requested.as_of.is_some() {
-        return Err(QueryResponse::request_error(cx.id, "context.as_of_unsupported", "context.asOf is read by query.execute only"));
-    }
+    if requested.as_of.is_some() { return Err(QueryResponse::request_error(cx.id, "context.as_of_unsupported", "context.asOf is read by query.execute only")); }
     let place = load_place(cx, &requested.place_id)?;
     let access = resolve_place_access_for_principal(cx, principal, &place)?;
 
@@ -1895,28 +1568,19 @@ fn resolve_query_execution_context( cx: Cx<'_>, principal: &Principal, requested
             return Err(QueryResponse::request_error(
                 cx.id,
                 "app.instance_place_mismatch",
-                format!(
-                    "App instance {:?} does not belong to Place {:?}",
-                    app_instance_id, requested.place_id
-                ),
+                format!("App instance {:?} does not belong to Place {:?}", app_instance_id, requested.place_id),
             ));
         }
     }
 
     let filters = strict_filters(cx, &place.place_id, filters)?;
     activity::note_place(&requested.place_id, requested.app_instance_id.as_deref());
-    Ok(ExecutionContext {
-        principal: principal.clone(),
-        place_id: requested.place_id,
-        app_instance_id: requested.app_instance_id,
-        access,
-        filters,
-    })
+    Ok(ExecutionContext { principal: principal.clone(), place_id: requested.place_id, app_instance_id: requested.app_instance_id, access, filters })
 }
 
 /// Places in the identity scope (with their role) and public Places, in creation order.
 /// A public Place outside the scope carries no role: its `publicAccess` is the only grant.
-fn list_places_for_identity_and_public( cx: Cx<'_>, identity_id: &str, ) -> Result<Vec<JsonValue>, QueryResponse> {
+fn list_places_for_identity_and_public(cx: Cx<'_>, identity_id: &str) -> Result<Vec<JsonValue>, QueryResponse> {
     let places = cx.documents("on _places | where state == \"active\" | sort createdAt")?;
     let mut visible = Vec::new();
     for document in places {
@@ -1932,33 +1596,20 @@ fn list_places_for_identity_and_public( cx: Cx<'_>, identity_id: &str, ) -> Resu
 }
 
 #[derive(Debug, Clone)]
-struct SharingRecord {
-    owner: String,
-    target: String,
-}
+struct SharingRecord { owner: String, target: String }
 
-fn load_sharing( cx: Cx<'_>, sharing_id: &str, ) -> Result<SharingRecord, QueryResponse> {
+fn load_sharing(cx: Cx<'_>, sharing_id: &str) -> Result<SharingRecord, QueryResponse> {
     let query = quoted!("on _sharings | where sharingId == {} | limit 1", sharing_id);
-    let Some(document) = cx.first(query)? else {
-        return Err(QueryResponse::request_error(
-            cx.id,
-            "sharing.not_found",
-            "sharing relation was not found",
-        ));
-    };
+    let Some(document) = cx.first(query)? else { return Err(QueryResponse::request_error(cx.id, "sharing.not_found", "sharing relation was not found")); };
     let owner = document.string_field("owner");
     let target = document.string_field("target");
     if owner.is_empty() || target.is_empty() {
-        return Err(QueryResponse::request_error(
-            cx.id,
-            "sharing.invalid_record",
-            "sharing relation has no valid owner or target",
-        ));
+        return Err(QueryResponse::request_error(cx.id, "sharing.invalid_record", "sharing relation has no valid owner or target"));
     }
     Ok(SharingRecord { owner, target })
 }
 
-fn read_message( reader: &mut BufReader<TcpStream>, payload: &mut Vec<u8>, ) -> Result<usize, ConnectionError> {
+fn read_message(reader: &mut BufReader<TcpStream>, payload: &mut Vec<u8>) -> Result<usize, ConnectionError> {
     let mut header = [0_u8; LENGTH_PREFIX_BYTES];
     match reader.read_exact(&mut header) {
         Ok(()) => {}
@@ -1967,8 +1618,7 @@ fn read_message( reader: &mut BufReader<TcpStream>, payload: &mut Vec<u8>, ) -> 
     }
 
     let length = u32::from_be_bytes(header) as usize;
-    ensure_payload_size(MessageKind::Request, length, MAX_REQUEST_BYTES)
-        .map_err(ConnectionError::Protocol)?;
+    ensure_payload_size(MessageKind::Request, length, MAX_REQUEST_BYTES).map_err(ConnectionError::Protocol)?;
 
     payload.resize(length, 0);
     reader.read_exact(payload).map_err(ConnectionError::Read)?;
@@ -1981,52 +1631,27 @@ fn read_message( reader: &mut BufReader<TcpStream>, payload: &mut Vec<u8>, ) -> 
 /// of that scope ([`Engine::plan_scoped`]). The rows sent are copied into
 /// `capture` when it holds some, left `None` when the read fails or they
 /// pass the result cache's entry limit.
-fn try_write_streaming_request( engine: &Engine, writer: &mut Writer, request: &QueryRequest, scope: Option<&DocumentScope>, capture: &mut Option<Rows>, ) -> Result<bool, ConnectionError> {
+fn try_write_streaming_request(engine: &Engine, writer: &mut Writer, request: &QueryRequest, scope: Option<&DocumentScope>, capture: &mut Option<Rows>) -> Result<bool, ConnectionError> {
     let mut kept = capture.take();
     let limit = engine.results.entry_limit();
     let started = Instant::now();
     let parse_started = Instant::now();
-    let pipeline = match parse_pipeline(&request.query) {
-        Ok(pipeline) => pipeline,
-        Err(_) => return Ok(false),
-    };
+    let pipeline = match parse_pipeline(&request.query) { Ok(pipeline) => pipeline, Err(_) => return Ok(false) };
     let parse_us = elapsed_micros(parse_started);
     let plan_started = Instant::now();
     let planned = match scope {
         None => engine.plan_cached(&request.query, &pipeline),
-        Some(scope) => match engine.plan_scoped(&pipeline, scope) {
-            Ok(Some(planned)) => Ok(planned),
-            Ok(None) => return Ok(false),
-            Err(error) => Err(error),
-        },
+        Some(scope) => match engine.plan_scoped(&pipeline, scope) { Ok(Some(planned)) => Ok(planned), Ok(None) => return Ok(false), Err(error) => Err(error) },
     };
-    let planned = match planned {
-        Ok(planned) => planned,
-        Err(_) => return Ok(false),
-    };
+    let planned = match planned { Ok(planned) => planned, Err(_) => return Ok(false) };
     let plan_us = elapsed_micros(plan_started);
-    if planned
-        .physical()
-        .source
-        .collection
-        .as_str()
-        .starts_with('_')
-    {
-        return Ok(false);
-    }
+    if planned.physical().source.collection.as_str().starts_with('_')
+    { return Ok(false); }
     let memory_streaming = planned.physical().is_memory_streaming();
-    let terminal_count = planned
-        .physical()
-        .operators()
-        .last()
-        .and_then(crate::query::PhysicalOperator::count_alias)
-        .is_some();
+    let terminal_count = planned.physical().operators().last().and_then(crate::query::PhysicalOperator::count_alias).is_some();
     let governed_blocking = engine.supports_governed_blocking_streaming(planned.physical());
     if !memory_streaming && !governed_blocking {
-        if scope.is_none() && matches!(
-            planned.physical().memory_mode,
-            crate::query::MemoryExecutionMode::GovernedBlocking
-        ) {
+        if scope.is_none() && matches!(planned.physical().memory_mode, crate::query::MemoryExecutionMode::GovernedBlocking) {
             write_streaming_error(
                 writer,
                 request.id,
@@ -2042,30 +1667,11 @@ fn try_write_streaming_request( engine: &Engine, writer: &mut Writer, request: &
     let workload = if heavy { WorkloadClass::Query } else { WorkloadClass::Streaming };
     let _operation_permit = match engine.memory_governor().admit(workload, &request.query) {
         Ok(permit) => permit,
-        Err(error) => {
-            write_streaming_error(
-                writer,
-                request.id,
-                failed_as("query.memory_admission_rejected"),
-                error.to_string(),
-            )?;
-            return Ok(true);
-        }
+        Err(error) => { write_streaming_error(writer, request.id, failed_as("query.memory_admission_rejected"), error.to_string())?; return Ok(true); }
     };
-    let _network_reservation = match engine
-        .memory_governor()
-        .reserve_waiting(MemoryClass::Network, MAX_RESPONSE_BYTES + frames::FLUSH_BYTES)
-    {
+    let _network_reservation = match engine.memory_governor().reserve_waiting(MemoryClass::Network, MAX_RESPONSE_BYTES + frames::FLUSH_BYTES) {
         Ok(reservation) => reservation,
-        Err(error) => {
-            write_streaming_error(
-                writer,
-                request.id,
-                "query.memory_limit_exceeded",
-                error.to_string(),
-            )?;
-            return Ok(true);
-        }
+        Err(error) => { write_streaming_error(writer, request.id, "query.memory_limit_exceeded", error.to_string())?; return Ok(true); }
     };
     let mut frames = frames::FrameWriter::new(writer);
     let execute_started = Instant::now();
@@ -2091,28 +1697,15 @@ fn try_write_streaming_request( engine: &Engine, writer: &mut Writer, request: &
                 data: BorrowedDocumentWithId { id, document },
             };
             frames.push(&response)
-        }
-        .map_err(|error| {
-            crate::engine::EngineError::execution(crate::query::ExecutionError::evaluation(
-                error.to_string(),
-            ))
-        })?;
-        if kept.as_mut().is_some_and(|rows| !rows.push((!terminal_count).then_some(*id), document.clone(), limit)) {
-            kept = None;
-        }
+        }.map_err(|error| { crate::engine::EngineError::execution(crate::query::ExecutionError::evaluation(error.to_string())) })?;
+        if kept.as_mut().is_some_and(|rows| !rows.push((!terminal_count).then_some(*id), document.clone(), limit)) { kept = None; }
         streamed_documents = streamed_documents.saturating_add(1);
         materialize_us = materialize_us.saturating_add(elapsed_micros(encode_started));
         Ok(())
     };
     let streamed = if memory_streaming {
-        engine.stream_read_pipeline(planned.physical(), &mut |stored| {
-            write_document(stored.id(), stored.document())
-        })
-    } else {
-        engine.stream_governed_blocking_pipeline(planned.physical(), &mut |row| {
-            write_document(row.id(), row.document())
-        })
-    };
+        engine.stream_read_pipeline(planned.physical(), &mut |stored| { write_document(stored.id(), stored.document()) })
+    } else { engine.stream_governed_blocking_pipeline(planned.physical(), &mut |row| { write_document(row.id(), row.document()) }) };
 
     let statistics = match streamed {
         Ok(Some(statistics)) => statistics,
@@ -2156,13 +1749,9 @@ fn try_write_streaming_request( engine: &Engine, writer: &mut Writer, request: &
 /// their read sent them, its statistics marked `cached`.
 fn write_kept_rows(writer: &mut Writer, id: RequestId, rows: &Rows) -> Result<(), ConnectionError> {
     let mut statistics = rows.statistics.clone();
-    if let Some(serde_json::Value::Object(statistics)) = statistics.as_mut() {
-        statistics.insert("cached".to_owned(), serde_json::Value::Bool(true));
-    }
+    if let Some(serde_json::Value::Object(statistics)) = statistics.as_mut() { statistics.insert("cached".to_owned(), serde_json::Value::Bool(true)); }
     if !rows.streamed {
-        for value in &rows.values {
-            write_stream_response(writer, &StreamResponse::partial(id, value.clone()))?;
-        }
+        for value in &rows.values { write_stream_response(writer, &StreamResponse::partial(id, value.clone()))?; }
         write_stream_response(writer, &StreamResponse::complete(id, statistics))?;
         return writer.flush().map_err(ConnectionError::Write);
     }
@@ -2177,7 +1766,7 @@ fn write_kept_rows(writer: &mut Writer, id: RequestId, rows: &Rows) -> Result<()
     writer.flush().map_err(ConnectionError::Write)
 }
 
-fn write_streaming_error( writer: &mut Writer, request_id: RequestId, code: impl Into<String>, message: impl Into<String>, ) -> Result<(), ConnectionError> {
+fn write_streaming_error(writer: &mut Writer, request_id: RequestId, code: impl Into<String>, message: impl Into<String>) -> Result<(), ConnectionError> {
     write_stream_response(writer, &StreamResponse::error(Some(request_id), WireError::new(code, message)))?;
     writer.flush().map_err(ConnectionError::Write)
 }
@@ -2186,10 +1775,8 @@ fn enrollment_events_permission_query(identity_id: &str, created_at: u64) -> Str
     insert_query("_permissions", serde_json::json!({"identityId": identity_id, "action": "events.subscribe", "resource": "*", "effect": "allow", "state": "active", "createdAt": created_at}))
 }
 
-fn authorize_connection( engine: &Engine, principal: &crate::access::auth::Principal, action: AuthorizationAction, resource: &str, ) -> bool {
-    let Some(request) = AuthorizationRequest::from_principal(principal, action, resource) else {
-        return false;
-    };
+fn authorize_connection(engine: &Engine, principal: &crate::access::auth::Principal, action: AuthorizationAction, resource: &str) -> bool {
+    let Some(request) = AuthorizationRequest::from_principal(principal, action, resource) else { return false; };
     permission_exists(engine, &request)
 }
 
@@ -2197,46 +1784,34 @@ fn permission_exists(engine: &Engine, request: &AuthorizationRequest) -> bool {
     let identity = query_string(&request.identity_id);
     let action = query_string(request.action.as_str());
     let resource = query_string(&request.resource);
-    let query = format!( "on _permissions | where identityId == {identity} and state == \"active\" and effect == \"allow\" and (action == {action} or action == \"*\") and (resource == {resource} or resource == \"*\") | limit 1" );
+    let query = format!("on _permissions | where identityId == {identity} and state == \"active\" and effect == \"allow\" and (action == {action} or action == \"*\") and (resource == {resource} or resource == \"*\") | limit 1");
     Cx::node(engine).has_rows(query)
 }
 
-fn publish_durable_event( engine: &Engine, audience: Audience, event_type: &str, payload: JsonValue, ) -> bool {
+fn publish_durable_event(engine: &Engine, audience: Audience, event_type: &str, payload: JsonValue) -> bool {
     let created_at = unix_time_millis();
-    let event_id = EVENT_OUTBOX_ID_GENERATOR
-        .get_or_init(UuidV7Generator::new)
-        .next_id()
-        .to_string();
+    let event_id = EVENT_OUTBOX_ID_GENERATOR.get_or_init(UuidV7Generator::new).next_id().to_string();
     let query = insert_query("_event_outbox", serde_json::json!({"_id": &event_id, "eventId": &event_id, "type": event_type, "audience": &audience, "payload": &payload, "state": "pending", "attempts": 0, "availableAt": created_at, "createdAt": created_at}));
     // A conflict with the outbox worker is run again by the engine; what still fails loses the event, said here.
     let stored = match Cx::node(engine).run(query) {
         Ok(()) => { event_outbox_wake().notify(); true }
         Err(response) => { eprintln!("ogd events: the event {event_type} {event_id} is lost, it could not be stored: {}", match response { QueryResponse::Error { error, .. } => error.message, other => format!("{other:?}") }); false }
     };
-    debug::log( DebugTopic::Events, None, format!( "outbox {} type={event_type} event_id={event_id}", if stored { "pending" } else { "failed" } ), );
+    debug::log(DebugTopic::Events, None, format!("outbox {} type={event_type} event_id={event_id}", if stored { "pending" } else { "failed" }));
     stored
 }
 
 fn start_event_outbox_worker(engine: Arc<Engine>, events: Arc<EventEngine>) {
-    thread::Builder::new()
-        .name("og-event-outbox".to_owned())
-        .spawn(move || {
+    thread::Builder::new().name("og-event-outbox".to_owned()).spawn(move || {
             // Old versions retained delivered rows forever. New deliveries are
             // deleted immediately; this one-time sweep bounds legacy growth.
             let _ = Cx::node(&engine).run("on _event_outbox | where state == \"delivered\" | delete");
 
             let wake = event_outbox_wake();
-            let mut observed_generation = *wake
-                .generation
-                .lock()
-                .expect("event outbox wake lock poisoned");
+            let mut observed_generation = *wake.generation.lock().expect("event outbox wake lock poisoned");
 
-            loop {
-                let next_wake = drain_event_outbox(&engine, &events);
-                wake.wait(&mut observed_generation, next_wake);
-            }
-        })
-        .expect("event outbox worker must start");
+            loop { let next_wake = drain_event_outbox(&engine, &events); wake.wait(&mut observed_generation, next_wake); }
+        }).expect("event outbox worker must start");
 }
 
 fn drain_event_outbox(engine: &Engine, events: &EventEngine) -> Option<Duration> {
@@ -2246,9 +1821,7 @@ fn drain_event_outbox(engine: &Engine, events: &EventEngine) -> Option<Duration>
         let Ok(documents) = Cx::node(engine).documents("on _event_outbox | where state == \"pending\" | sort availableAt | limit 16") else {
             return Some(EVENT_OUTBOX_MAX_IDLE_RECOVERY);
         };
-        if documents.is_empty() {
-            return None;
-        }
+        if documents.is_empty() { return None; }
 
         let now = unix_time_millis();
         let mut processed = 0usize;
@@ -2274,28 +1847,17 @@ fn drain_event_outbox(engine: &Engine, events: &EventEngine) -> Option<Duration>
                 continue;
             };
 
-            let estimate = serde_json::to_vec(&document)
-                .map_or(4096, |bytes| bytes.len().saturating_add(1024));
+            let estimate = serde_json::to_vec(&document).map_or(4096, |bytes| bytes.len().saturating_add(1024));
             let Ok(_permit) = engine.memory_governor().reserve(MemoryClass::Indexing, estimate) else {
-                debug::log( DebugTopic::Events, None, format!("outbox deferred reason=memory estimate={estimate}"), );
+                debug::log(DebugTopic::Events, None, format!("outbox deferred reason=memory estimate={estimate}"));
                 return Some(EVENT_OUTBOX_RETRY_DELAY);
             };
-            let audience = document
-                .get("audience")
-                .cloned()
-                .and_then(|value| serde_json::from_value::<Audience>(value).ok())
-                .unwrap_or(Audience::Global);
+            let audience = document.get("audience").cloned().and_then(|value| serde_json::from_value::<Audience>(value).ok()).unwrap_or(Audience::Global);
             let payload = document.get("payload").cloned().unwrap_or(JsonValue::Null);
-            let event = crate::CoreEvent::new(
-                event_id,
-                event_type,
-                audience,
-                unix_time_millis(),
-                payload,
-            );
+            let event = crate::CoreEvent::new(event_id, event_type, audience, unix_time_millis(), payload);
 
             if events.publish(event) {
-                debug::log( DebugTopic::Events, None, format!("publish type={event_type} event_id={event_id}"), );
+                debug::log(DebugTopic::Events, None, format!("publish type={event_type} event_id={event_id}"));
                 let delivered = quoted!("on _event_outbox | where _id == {} | delete", row_id);
                 if !Cx::node(engine).run(delivered).is_ok() {
                     // A transient delete failure can expose this row again; the
@@ -2303,39 +1865,25 @@ fn drain_event_outbox(engine: &Engine, events: &EventEngine) -> Option<Duration>
                     return Some(EVENT_OUTBOX_RETRY_DELAY);
                 }
             } else {
-                debug::log( DebugTopic::Events, None, format!("retry type={event_type} event_id={event_id} reason=queue_full"), );
-                let retry_at = unix_time_millis().saturating_add(
-                    u64::try_from(EVENT_OUTBOX_RETRY_DELAY.as_millis()).unwrap_or(u64::MAX),
-                );
-                let retry = format!(
-                    "on _event_outbox | where _id == {} | set attempts = attempts + 1, availableAt = {}",
-                    query_string(row_id),
-                    retry_at,
-                );
+                debug::log(DebugTopic::Events, None, format!("retry type={event_type} event_id={event_id} reason=queue_full"));
+                let retry_at = unix_time_millis().saturating_add(crate::helpers::u128_to_u64_saturating(EVENT_OUTBOX_RETRY_DELAY.as_millis()));
+                let retry = format!("on _event_outbox | where _id == {} | set attempts = attempts + 1, availableAt = {}", query_string(row_id), retry_at);
                 let _ = Cx::node(engine).run(retry);
                 next_retry = Some(EVENT_OUTBOX_RETRY_DELAY);
             }
             processed += 1;
         }
 
-        if let Some(delay) = next_retry {
-            return Some(delay);
-        }
-        if processed == 0 {
-            return Some(EVENT_OUTBOX_MAX_IDLE_RECOVERY);
-        }
+        if let Some(delay) = next_retry { return Some(delay); }
+        if processed == 0 { return Some(EVENT_OUTBOX_MAX_IDLE_RECOVERY); }
         // Continue immediately: there may be more than 16 due rows. Once empty,
         // the worker blocks on the Condvar until a producer wakes it.
     }
 }
 
 fn start_debug_memory_reporter(engine: Arc<Engine>) {
-    if !debug::memory_enabled() {
-        return;
-    }
-    thread::Builder::new()
-        .name("og-debug-memory".to_owned())
-        .spawn(move || loop {
+    if !debug::memory_enabled() { return; }
+    thread::Builder::new().name("og-debug-memory".to_owned()).spawn(move || loop {
             let snapshot = engine.memory_governor().snapshot();
             let process = snapshot.process.map_or_else(
                 || "rss=unavailable".to_owned(),
@@ -2348,15 +1896,12 @@ fn start_debug_memory_reporter(engine: Arc<Engine>) {
                     )
                 },
             );
-            debug::log( DebugTopic::Memory, None, format!( "{process} governed={} peak={} reservations={} rejected={}", format_bytes(Some(snapshot.current_bytes)), format_bytes(Some(snapshot.peak_bytes)), snapshot.active_reservations, snapshot.failed_reservations ), );
+            debug::log(DebugTopic::Memory, None, format!("{process} governed={} peak={} reservations={} rejected={}", format_bytes(Some(snapshot.current_bytes)), format_bytes(Some(snapshot.peak_bytes)), snapshot.active_reservations, snapshot.failed_reservations));
             thread::sleep(Duration::from_secs(1));
-        })
-        .expect("debug memory reporter must start");
+        }).expect("debug memory reporter must start");
 }
 
-fn execute_request(engine: &Engine, request: QueryRequest) -> QueryResponse {
-    execute_request_scoped(engine, request, None)
-}
+fn execute_request(engine: &Engine, request: QueryRequest) -> QueryResponse { execute_request_scoped(engine, request, None) }
 
 /// What the helpers of a request share: the engine and the request's id, which their errors name.
 #[derive(Clone, Copy)]
@@ -2385,16 +1930,11 @@ impl<'a> Cx<'a> {
 }
 
 /// `code`, or `query.cancelled` when the query of this thread failed because it was cancelled ([`crate::cancel`]).
-fn failed_as(code: &'static str) -> &'static str {
-    if crate::cancel::raised() { "query.cancelled" } else { code }
-}
+fn failed_as(code: &'static str) -> &'static str { if crate::cancel::raised() { "query.cancelled" } else { code } }
 
-fn execute_request_scoped( engine: &Engine, request: QueryRequest, context: Option<&ExecutionContext>, ) -> QueryResponse {
+fn execute_request_scoped(engine: &Engine, request: QueryRequest, context: Option<&ExecutionContext>) -> QueryResponse {
     let id = request.id;
-    let run = match run_request(engine, request, context) {
-        Ok(run) => run,
-        Err(response) => return response,
-    };
+    let run = match run_request(engine, request, context) { Ok(run) => run, Err(response) => return response };
     let started = Instant::now();
     let mut documents = Vec::with_capacity(run.output.len());
     match run.output.each_row(&mut |row| { documents.push(execution_row_to_json(row, run.exposes_id)); Ok(()) }) {
@@ -2461,63 +2001,36 @@ impl RequestRun {
 }
 
 /// Runs a request up to its output, or the error response.
-fn run_request( engine: &Engine, request: QueryRequest, context: Option<&ExecutionContext>, ) -> Result<RequestRun, QueryResponse> {
+fn run_request(engine: &Engine, request: QueryRequest, context: Option<&ExecutionContext>) -> Result<RequestRun, QueryResponse> {
     let started = Instant::now();
     let parse_started = Instant::now();
     let pipeline = match parse_pipeline(&request.query) {
         Ok(pipeline) => pipeline,
-        Err(error) => {
-            return Err(QueryResponse::request_error(request.id, "query.invalid", error.to_string()));
-        }
+        Err(error) => { return Err(QueryResponse::request_error(request.id, "query.invalid", error.to_string())); }
     };
     let parse_us = elapsed_micros(parse_started);
 
     let plan_started = Instant::now();
     let planned = match engine.plan_cached(&request.query, &pipeline) {
         Ok(planned) => planned,
-        Err(error) => {
-            return Err(QueryResponse::request_error(
-                request.id,
-                "query.execution_failed",
-                error.to_string(),
-            ));
-        }
+        Err(error) => { return Err(QueryResponse::request_error(request.id, "query.execution_failed", error.to_string())); }
     };
     let plan_us = elapsed_micros(plan_started);
     let compact = planned.physical().is_streaming_load();
-    let system_query = planned
-        .physical()
-        .source
-        .collection
-        .as_str()
-        .starts_with('_');
-    let workload = if compact {
-        WorkloadClass::Import
-    } else if planned.physical().is_memory_streaming() || planned.physical().is_small_state() {
+    let system_query = planned.physical().source.collection.as_str().starts_with('_');
+    let workload = if compact { WorkloadClass::Import } else if planned.physical().is_memory_streaming() || planned.physical().is_small_state() {
         WorkloadClass::Streaming
-    } else {
-        WorkloadClass::Query
-    };
+    } else { WorkloadClass::Query };
     // System collections (`_memory`, ...) stay reachable while queries queue.
     let _operation_permit = match (!system_query).then(|| engine.memory_governor().admit(workload, &request.query)).transpose() {
         Ok(permit) => permit,
-        Err(error) => {
-            return Err(QueryResponse::request_error(
-                request.id,
-                failed_as("query.memory_admission_rejected"),
-                error.to_string(),
-            ))
-        }
+        Err(error) => { return Err(QueryResponse::request_error(request.id, failed_as("query.memory_admission_rejected"), error.to_string())) }
     };
 
     let execute_started = Instant::now();
-    let execution = if let Some(context) = context {
-        engine.execute_physical_scoped(planned.physical(), &context.scope())
-    } else if compact {
+    let execution = if let Some(context) = context { engine.execute_physical_scoped(planned.physical(), &context.scope()) } else if compact {
         engine.execute_physical_compact(planned.physical())
-    } else {
-        engine.execute_physical(planned.physical())
-    };
+    } else { engine.execute_physical(planned.physical()) };
     let execute_us = elapsed_micros(execute_started);
 
     match execution {
@@ -2527,14 +2040,10 @@ fn run_request( engine: &Engine, request: QueryRequest, context: Option<&Executi
 }
 
 #[inline]
-fn execution_row_to_json( row: &crate::query::ExecutionRow, exposes_id: bool, ) -> JsonValue {
+fn execution_row_to_json(row: &crate::query::ExecutionRow, exposes_id: bool) -> JsonValue {
     let mut value = document_to_json(row.document());
-    if exposes_id
-        && !matches!(row.origin, crate::query::ExecutionRowOrigin::Synthetic)
-    {
-        if let JsonValue::Object(object) = &mut value {
-            object.insert("_id".to_owned(), JsonValue::String(row.id().to_string()));
-        }
+    if exposes_id && !matches!(row.origin, crate::query::ExecutionRowOrigin::Synthetic) {
+        if let JsonValue::Object(object) = &mut value { object.insert("_id".to_owned(), JsonValue::String(row.id().to_string())); }
     }
     value
 }
@@ -2554,53 +2063,28 @@ fn exposes_document_id(plan: &crate::query::PhysicalPlan) -> bool {
 }
 
 #[derive(Serialize)]
-struct BorrowedPlainDocumentResponse<'a> {
-    kind: &'static str,
-    status: &'static str,
-    version: u16,
-    id: RequestId,
-    data: BorrowedDocument<'a>,
-}
+struct BorrowedPlainDocumentResponse<'a> { kind: &'static str, status: &'static str, version: u16, id: RequestId, data: BorrowedDocument<'a> }
 
 struct BorrowedDocument<'a>(&'a Document);
 
 impl Serialize for BorrowedDocument<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error> where S: Serializer {
         let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (name, value) in self.0.iter() {
-            map.serialize_entry(name.as_str(), &BorrowedValue(value))?;
-        }
+        for (name, value) in self.0.iter() { map.serialize_entry(name.as_str(), &BorrowedValue(value))?; }
         map.end()
     }
 }
 
 #[derive(Serialize)]
-struct BorrowedDocumentResponse<'a> {
-    kind: &'static str,
-    status: &'static str,
-    version: u16,
-    id: RequestId,
-    data: BorrowedDocumentWithId<'a>,
-}
+struct BorrowedDocumentResponse<'a> { kind: &'static str, status: &'static str, version: u16, id: RequestId, data: BorrowedDocumentWithId<'a> }
 
-struct BorrowedDocumentWithId<'a> {
-    id: &'a crate::storage::DocumentId,
-    document: &'a Document,
-}
+struct BorrowedDocumentWithId<'a> { id: &'a crate::storage::DocumentId, document: &'a Document }
 
 impl Serialize for BorrowedDocumentWithId<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error> where S: Serializer {
         let mut map = serializer.serialize_map(Some(self.document.len() + 1))?;
         map.serialize_entry("_id", &BorrowedDocumentId(self.id))?;
-        for (name, value) in self.document.iter() {
-            map.serialize_entry(name.as_str(), &BorrowedValue(value))?;
-        }
+        for (name, value) in self.document.iter() { map.serialize_entry(name.as_str(), &BorrowedValue(value))?; }
         map.end()
     }
 }
@@ -2611,44 +2095,31 @@ impl Serialize for BorrowedDocumentId<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
-    {
-        serializer.serialize_str(std::str::from_utf8(&self.0.hyphenated()).map_err(serde::ser::Error::custom)?)
-    }
+    { serializer.serialize_str(std::str::from_utf8(&self.0.hyphenated()).map_err(serde::ser::Error::custom)?) }
 }
 
 struct BorrowedValue<'a>(&'a Value);
 
 impl Serialize for BorrowedValue<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error> where S: Serializer {
         match self.0 {
             Value::Null => serializer.serialize_unit(),
             Value::Bool(value) => serializer.serialize_bool(*value),
             Value::Number(number) => match number {
-                Number::Signed(value) => {
-                    crate::protocol::serialize_js_safe_i64(value, serializer)
-                }
-                Number::Unsigned(value) => {
-                    crate::protocol::serialize_js_safe_u64(value, serializer)
-                }
+                Number::Signed(value) => { crate::protocol::serialize_js_safe_i64(value, serializer) }
+                Number::Unsigned(value) => { crate::protocol::serialize_js_safe_u64(value, serializer) }
                 Number::Float(value) => serializer.serialize_f64(*value),
             },
             Value::String(value) => serializer.serialize_str(value),
             Value::Date(_) | Value::Timestamp(_) => serializer.serialize_str(&self.0.time_text().unwrap_or_default()),
             Value::Array(values) => {
                 let mut sequence = serializer.serialize_seq(Some(values.len()))?;
-                for value in values.iter() {
-                    sequence.serialize_element(&BorrowedValue(value))?;
-                }
+                for value in values.iter() { sequence.serialize_element(&BorrowedValue(value))?; }
                 sequence.end()
             }
             Value::Object(document) => {
                 let mut map = serializer.serialize_map(Some(document.len()))?;
-                for (name, value) in document.iter() {
-                    map.serialize_entry(name.as_str(), &BorrowedValue(value))?;
-                }
+                for (name, value) in document.iter() { map.serialize_entry(name.as_str(), &BorrowedValue(value))?; }
                 map.end()
             }
         }
@@ -2669,8 +2140,7 @@ fn explain_request(cx: Cx<'_>, query: &str) -> QueryResponse {
 
 fn parse_pipeline(source: &str) -> Result<PlannerPipeline, QueryTextError> {
     let ast = parse_query(source).map_err(|error| QueryTextError::Parse(error.to_string()))?;
-    PlannerPipeline::from_ast(source, &ast)
-        .map_err(|error| QueryTextError::Planning(error.to_string()))
+    PlannerPipeline::from_ast(source, &ast).map_err(|error| QueryTextError::Planning(error.to_string()))
 }
 
 /// Answers a request whose routing reached a handler that cannot serve it.
@@ -2680,47 +2150,29 @@ fn parse_pipeline(source: &str) -> Result<PlannerPipeline, QueryTextError> {
 /// `operation.internal_error`; the connection and the daemon keep running.
 fn write_response(writer: &mut Writer, response: &QueryResponse) -> Result<(), ConnectionError> {
     match response {
-        QueryResponse::Ok {
-            id,
-            documents,
-            statistics,
-            ..
-        } => {
-            for document in documents {
-                write_stream_response(writer, &StreamResponse::partial(*id, document.clone()))?;
-            }
+        QueryResponse::Ok { id, documents, statistics, .. } => {
+            for document in documents { write_stream_response(writer, &StreamResponse::partial(*id, document.clone()))?; }
             write_stream_response(writer, &StreamResponse::complete(*id, statistics.clone()))?;
         }
-        QueryResponse::Error { id, error, .. } => {
-            write_stream_response(writer, &StreamResponse::error(*id, error.clone()))?;
-        }
+        QueryResponse::Error { id, error, .. } => { write_stream_response(writer, &StreamResponse::error(*id, error.clone()))?; }
     }
     writer.flush().map_err(ConnectionError::Write)
 }
 
-fn write_stream_response( writer: &mut Writer, response: &StreamResponse, ) -> Result<(), ConnectionError> {
+fn write_stream_response(writer: &mut Writer, response: &StreamResponse) -> Result<(), ConnectionError> {
     activity::note_last_frame(response);
-    let encoded =
-        crate::protocol::encode_stream_response(response).map_err(ConnectionError::Encode)?;
+    let encoded = crate::protocol::encode_stream_response(response).map_err(ConnectionError::Encode)?;
     writer.write_all(&encoded).map_err(ConnectionError::Write)
 }
 
-crate::helpers::named! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StorageBackend {
-    Memory => "memory",
-    Glacier => "glacier",
-}
-}
+crate::helpers::named! { #[derive(Clone, Copy, Debug, PartialEq, Eq)] enum StorageBackend { Memory => "memory", Glacier => "glacier" } }
 
 impl StorageBackend {
     fn parse(value: &str) -> Result<Self, DaemonError> {
         match value.trim().to_ascii_lowercase().as_str() {
             "memory" => Ok(Self::Memory),
             "glacier" => Ok(Self::Glacier),
-            _ => Err(DaemonError::InvalidStorageBackend {
-                value: value.to_owned(),
-            }),
+            _ => Err(DaemonError::InvalidStorageBackend { value: value.to_owned() }),
         }
     }
 }
@@ -2735,47 +2187,28 @@ enum EnrollmentMode {
 }
 impl EnrollmentMode {
     fn from_environment() -> Result<Self, DaemonError> {
-        let mode =
-            env::var("OGD_ENROLLMENT_MODE").unwrap_or_else(|_| DEFAULT_ENROLLMENT_MODE.to_owned());
+        let mode = env::var("OGD_ENROLLMENT_MODE").unwrap_or_else(|_| DEFAULT_ENROLLMENT_MODE.to_owned());
         match mode.trim().to_ascii_lowercase().as_str() {
             "closed" => Ok(Self::Closed),
             "open" => Ok(Self::Open),
             "policy" => Ok(Self::Policy),
             "token" => {
-                let token = env::var("OGD_ENROLLMENT_TOKEN").map_err(|source| {
-                    DaemonError::Environment {
-                        name: "OGD_ENROLLMENT_TOKEN",
-                        source,
-                    }
-                })?;
-                if token.is_empty() {
-                    return Err(DaemonError::InvalidStorageBackend {
-                        value: "OGD_ENROLLMENT_TOKEN must not be empty".to_owned(),
-                    });
-                }
+                let token = env::var("OGD_ENROLLMENT_TOKEN").map_err(|source| { DaemonError::Environment { name: "OGD_ENROLLMENT_TOKEN", source } })?;
+                if token.is_empty() { return Err(DaemonError::InvalidStorageBackend { value: "OGD_ENROLLMENT_TOKEN must not be empty".to_owned() }); }
                 Ok(Self::Token(token))
             }
-            _ => Err(DaemonError::InvalidStorageBackend {
-                value: format!("invalid OGD_ENROLLMENT_MODE {mode:?}"),
-            }),
+            _ => Err(DaemonError::InvalidStorageBackend { value: format!("invalid OGD_ENROLLMENT_MODE {mode:?}") }),
         }
     }
     /// Stable public name. The enrollment token itself is never exposed.
     const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::Open => "open",
-            Self::Token(_) => "token",
-            Self::Policy => "policy",
-        }
+        match self { Self::Closed => "closed", Self::Open => "open", Self::Token(_) => "token", Self::Policy => "policy" }
     }
     fn allows(&self, token: Option<&str>) -> bool {
         match self {
             Self::Closed => false,
             Self::Open => true,
-            Self::Token(expected) => {
-                token.is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes()))
-            }
+            Self::Token(expected) => { token.is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes())) }
             // The token's policy is checked against the store by the enrollment handler.
             Self::Policy => token.is_some(),
         }
@@ -2784,13 +2217,8 @@ impl EnrollmentMode {
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-        == 0
+    if left.len() != right.len() { return false; }
+    left.iter().zip(right).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 #[derive(Debug, Clone)]
@@ -2808,6 +2236,8 @@ struct Configuration {
     storage_history: bool,
     /// `OGD_HISTORY=journal`: keep only the commits since the last full backup, for backup diffs (glacier).
     storage_journal: bool,
+    /// `OGD_HISTORY_PATH`: the directory the history is moved to (glacier); `off` (`Some(None)`) brings it back.
+    history_path: Option<Option<PathBuf>>,
     /// The base Apps installed on this node (`OGD_APPS_PATH`, default `DEFAULT_APPS_PATH`).
     apps_path: PathBuf,
     files_path: PathBuf,
@@ -2852,26 +2282,21 @@ impl Configuration {
         let local_bind_address = env_text("OGD_LOCAL_BIND");
         let read_timeout = duration_from_environment("OGD_READ_TIMEOUT_MS", DEFAULT_READ_TIMEOUT_MS)?;
         let write_timeout = duration_from_environment("OGD_WRITE_TIMEOUT_MS", DEFAULT_WRITE_TIMEOUT_MS)?;
-        let agent_provider_read_timeout = duration_from_environment(
-            "OGD_AGENT_PROVIDER_READ_TIMEOUT_MS",
-            DEFAULT_AGENT_PROVIDER_READ_TIMEOUT_MS,
-        )?;
+        let agent_provider_read_timeout = duration_from_environment("OGD_AGENT_PROVIDER_READ_TIMEOUT_MS", DEFAULT_AGENT_PROVIDER_READ_TIMEOUT_MS)?;
         let storage_backend = if build_profile::has_db_engine() {
             StorageBackend::parse(&env::var("OGD_STORAGE").unwrap_or_else(|_| DEFAULT_STORAGE_BACKEND.to_owned()))?
-        } else {
-            StorageBackend::Memory
-        };
-        let storage_path = PathBuf::from( env::var("OGD_STORAGE_PATH").unwrap_or_else(|_| DEFAULT_STORAGE_PATH.to_owned()), );
+        } else { StorageBackend::Memory };
+        let storage_path = PathBuf::from(env::var("OGD_STORAGE_PATH").unwrap_or_else(|_| DEFAULT_STORAGE_PATH.to_owned()));
         let history_mode = env::var("OGD_HISTORY").map(|value| value.trim().to_ascii_lowercase()).unwrap_or_default();
         let storage_history = matches!(history_mode.as_str(), "on" | "1" | "true" | "yes");
         let storage_journal = history_mode == "journal";
+        let history_path = env_text("OGD_HISTORY_PATH").map(|path| (path != "off").then(|| PathBuf::from(path)));
         let apps_path = env_text("OGD_APPS_PATH").map_or_else(|| PathBuf::from(DEFAULT_APPS_PATH), PathBuf::from);
         let gateway_endpoints = match environment("OGD_GATEWAYS")? {
             Some(raw) => {
                 let mut endpoints = Vec::new();
                 for item in raw.split(',').map(str::trim).filter(|value| !value.is_empty()) {
-                    let endpoint = normalize_gateway_node_endpoint(item)
-                        .ok_or_else(|| DaemonError::Runtime(format!("Invalid OGD_GATEWAYS endpoint: {item}")))?;
+                    let endpoint = normalize_gateway_node_endpoint(item).ok_or_else(|| DaemonError::Runtime(format!("Invalid OGD_GATEWAYS endpoint: {item}")))?;
                     if !endpoints.contains(&endpoint) { endpoints.push(endpoint); }
                 }
                 endpoints
@@ -2901,7 +2326,7 @@ impl Configuration {
             Some(_) => optional_bytes_from_environment("OGD_MEMORY_LIMIT")?,
             None => crate::memory::machine_limit_bytes(),
         };
-        let memory_profile = memory_limit_bytes.map_or_else( MemoryProfileConfig::unlimited, MemoryProfileConfig::for_limit, );
+        let memory_profile = memory_limit_bytes.map_or_else(MemoryProfileConfig::unlimited, MemoryProfileConfig::for_limit);
         // Queries run at most one per hardware thread; the others wait their turn.
         let query_slots = count_from_environment("OGD_QUERY_SLOTS", thread::available_parallelism().map_or(4, usize::from))?;
         let light_slots = count_from_environment("OGD_QUERY_LIGHT_SLOTS", query_slots)?;
@@ -2912,16 +2337,11 @@ impl Configuration {
         let bootstrap_password = env::var("OGD_BOOTSTRAP_PASSWORD").ok();
         let backup_path = path("OGD_BACKUP_PATH", "backups");
         if build_profile::has_db_engine() {
-            fs::create_dir_all(&backup_path).map_err(|source| {
-                DaemonError::PrepareStorageDirectory {
-                    path: backup_path.clone(),
-                    source,
-                }
-            })?;
+            fs::create_dir_all(&backup_path).map_err(|source| { DaemonError::PrepareStorageDirectory { path: backup_path.clone(), source } })?;
         }
         let instance_id = load_or_create_instance_id(&storage_path)?;
         let heartbeat_enabled = boolean_from_environment("OGD_HEARTBEAT_ENABLED", true)?;
-        let heartbeat_interval = heartbeat_enabled .then(|| duration_from_environment("OGD_HEARTBEAT_INTERVAL_MS", 5_000)) .transpose()?;
+        let heartbeat_interval = heartbeat_enabled.then(|| duration_from_environment("OGD_HEARTBEAT_INTERVAL_MS", 5_000)).transpose()?;
         let authenticated_keepalive = boolean_from_environment("OGD_AUTH_KEEPALIVE_ENABLED", true)?;
         let node_identity_file = env_text("OGD_NODE_IDENTITY_FILE").map(PathBuf::from);
         let node_identity_password = env::var("OGD_NODE_IDENTITY_PASSWORD").ok().filter(|value| !value.is_empty());
@@ -2949,6 +2369,7 @@ impl Configuration {
             storage_path,
             storage_history,
             storage_journal,
+            history_path,
             apps_path,
             files_path,
             files_sync_root,
@@ -2987,44 +2408,22 @@ impl Configuration {
     fn bootstrap_password(&self) -> Result<Vec<u8>, DaemonError> {
         if let Some(path) = &self.bootstrap_password_file {
             let mut password = fs::read(path).map_err(DaemonError::BootstrapAdmin)?;
-            while password.last().is_some_and(|byte| matches!(byte, b'\n' | b'\r')) {
-                password.pop();
-            }
-            if !password.is_empty() {
-                return Ok(password);
-            }
+            while password.last().is_some_and(|byte| matches!(byte, b'\n' | b'\r')) { password.pop(); }
+            if !password.is_empty() { return Ok(password); }
         }
 
-        Ok(self.bootstrap_password
-            .as_ref()
-            .filter(|value| !value.is_empty())
-            .map(|value| value.as_bytes().to_vec())
+        Ok(self.bootstrap_password.as_ref().filter(|value| !value.is_empty()).map(|value| value.as_bytes().to_vec())
             .unwrap_or_else(|| b"openglacierd".to_vec()))
     }
 }
 
 fn load_or_create_instance_id(storage_path: &Path) -> Result<String, DaemonError> {
-    let parent = storage_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|source| DaemonError::PrepareStorageDirectory {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    let parent = storage_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|source| DaemonError::PrepareStorageDirectory { path: parent.to_path_buf(), source })?;
     let path = parent.join("instance.id");
-    if let Ok(value) = fs::read_to_string(&path) {
-        if !value.trim().is_empty() {
-            return Ok(value.trim().to_owned());
-        }
-    }
+    if let Ok(value) = fs::read_to_string(&path) { if !value.trim().is_empty() { return Ok(value.trim().to_owned()); } }
     let instance_id = UuidV7Generator::new().next_id().to_string();
-    fs::write(&path, format!("{instance_id}\n")).map_err(|source| {
-        DaemonError::PrepareStorageDirectory {
-            path: path.clone(),
-            source,
-        }
-    })?;
+    fs::write(&path, format!("{instance_id}\n")).map_err(|source| { DaemonError::PrepareStorageDirectory { path: path.clone(), source } })?;
     Ok(instance_id)
 }
 
@@ -3043,21 +2442,15 @@ fn backup_metadata(instance_id: &str) -> backup::BackupMetadata {
 
 fn backup_file_path(root: &Path, name: &str) -> Option<PathBuf> {
     let candidate = Path::new(name);
-    if candidate.file_name()?.to_str()? != name || candidate.components().count() != 1 {
-        return None;
-    }
-    let filename = if name.ends_with(".ogb") {
-        name.to_owned()
-    } else {
-        format!("{name}.ogb")
-    };
+    if candidate.file_name()?.to_str()? != name || candidate.components().count() != 1 { return None; }
+    let filename = if name.ends_with(".ogb") { name.to_owned() } else { format!("{name}.ogb") };
     Some(root.join(filename))
 }
 
-fn format_bytes(bytes: Option<usize>) -> String { const MIB: f64 = 1024.0 * 1024.0; const GIB: f64 = 1024.0 * MIB; match bytes { None => "unlimited".to_owned(), Some(value) if value as f64 >= GIB => format!("{:.2} GiB", value as f64 / GIB), Some(value) => format!("{:.2} MiB", value as f64 / MIB), } }
+fn format_bytes(bytes: Option<usize>) -> String { const MIB: f64 = 1024.0 * 1024.0; const GIB: f64 = 1024.0 * MIB; match bytes { None => "unlimited".to_owned(), Some(value) if value as f64 >= GIB => format!("{:.2} GiB", value as f64 / GIB), Some(value) => format!("{:.2} MiB", value as f64 / MIB) } }
 fn environment(name: &'static str) -> Result<Option<String>, DaemonError> { env_var(name).map_err(|source| DaemonError::Environment { name, source }) }
 fn optional_bytes_from_environment(name: &'static str) -> Result<Option<usize>, DaemonError> { environment(name)?.map(|value| parse_byte_size(name, &value)).transpose() }
-fn parse_byte_size(name: &'static str, value: &str) -> Result<usize, DaemonError> { const KIB: u128 = 1024; const MIB: u128 = 1024 * KIB; const GIB: u128 = 1024 * MIB; let invalid = || DaemonError::InvalidByteSize { name, value: value.to_owned(), }; let trimmed = value.trim(); if trimmed.is_empty() { return Err(invalid()); } let split = trimmed .find(|character: char| !(character.is_ascii_digit() || character == '.')) .unwrap_or(trimmed.len()); let (number, suffix) = trimmed.split_at(split); if number.is_empty() || number == "." || number.matches('.').count() > 1 { return Err(invalid()); } let (whole, fraction) = number.split_once('.').unwrap_or((number, "")); let whole = if whole.is_empty() { 0 } else { whole.parse::<u128>().map_err(|_| invalid())? }; let fraction_value = if fraction.is_empty() { 0 } else { fraction.parse::<u128>().map_err(|_| invalid())? }; let fraction_scale = 10_u128 .checked_pow(u32::try_from(fraction.len()).map_err(|_| invalid())?) .ok_or_else(invalid)?; let multiplier = match suffix.trim().to_ascii_lowercase().as_str() { "" | "m" | "mb" | "mib" => MIB, "b" => 1, "k" | "kb" | "kib" => KIB, "g" | "gb" | "gib" => GIB, _ => return Err(invalid()), }; let integral_bytes = whole.checked_mul(multiplier).ok_or_else(invalid)?; let fractional_bytes = fraction_value .checked_mul(multiplier) .and_then(|bytes| bytes.checked_div(fraction_scale)) .ok_or_else(invalid)?; let bytes = integral_bytes .checked_add(fractional_bytes) .filter(|bytes| *bytes > 0) .ok_or_else(invalid)?; usize::try_from(bytes).map_err(|_| invalid()) }
+fn parse_byte_size(name: &'static str, value: &str) -> Result<usize, DaemonError> { const KIB: u128 = 1024; const MIB: u128 = 1024 * KIB; const GIB: u128 = 1024 * MIB; let invalid = || DaemonError::InvalidByteSize { name, value: value.to_owned() }; let trimmed = value.trim(); if trimmed.is_empty() { return Err(invalid()); } let split = trimmed.find(|character: char| !(character.is_ascii_digit() || character == '.')).unwrap_or(trimmed.len()); let (number, suffix) = trimmed.split_at(split); if number.is_empty() || number == "." || number.matches('.').count() > 1 { return Err(invalid()); } let (whole, fraction) = number.split_once('.').unwrap_or((number, "")); let whole = if whole.is_empty() { 0 } else { whole.parse::<u128>().map_err(|_| invalid())? }; let fraction_value = if fraction.is_empty() { 0 } else { fraction.parse::<u128>().map_err(|_| invalid())? }; let fraction_scale = 10_u128.checked_pow(u32::try_from(fraction.len()).map_err(|_| invalid())?).ok_or_else(invalid)?; let multiplier = match suffix.trim().to_ascii_lowercase().as_str() { "" | "m" | "mb" | "mib" => MIB, "b" => 1, "k" | "kb" | "kib" => KIB, "g" | "gb" | "gib" => GIB, _ => return Err(invalid()) }; let integral_bytes = whole.checked_mul(multiplier).ok_or_else(invalid)?; let fractional_bytes = fraction_value.checked_mul(multiplier).and_then(|bytes| bytes.checked_div(fraction_scale)).ok_or_else(invalid)?; let bytes = integral_bytes.checked_add(fractional_bytes).filter(|bytes| *bytes > 0).ok_or_else(invalid)?; usize::try_from(bytes).map_err(|_| invalid()) }
 fn boolean_from_environment(name: &'static str, default: bool) -> Result<bool, DaemonError> { environment(name)?.map_or(Ok(default), |value| flag(&value).ok_or(DaemonError::InvalidBoolean { name, value })) }
 fn count_from_environment(name: &'static str, default: usize) -> Result<usize, DaemonError> { environment(name)?.map_or(Ok(default), |value| value.trim().parse().ok().filter(|count| *count > 0).ok_or(DaemonError::InvalidCount { name, value })) }
 fn duration_from_environment(name: &'static str, default_milliseconds: u64) -> Result<Duration, DaemonError> { let Some(value) = environment(name)? else { return Ok(Duration::from_millis(default_milliseconds)) }; let milliseconds = value.parse::<u64>().map_err(|source| DaemonError::InvalidDuration { name, value: value.clone(), source })?; if milliseconds == 0 { return Err(DaemonError::ZeroDuration { name }); } Ok(Duration::from_millis(milliseconds)) }
@@ -3205,13 +2598,7 @@ struct ConnectionSettings {
     connection_admission: Arc<ConnectionAdmission>,
 }
 
-crate::helpers::described! {
-#[derive(Debug)]
-enum QueryTextError {
-    Parse(error: String) => "{error}",
-    Planning(error: String) => "{error}",
-}
-}
+crate::helpers::described! { #[derive(Debug)] enum QueryTextError { Parse(error: String) => "{error}", Planning(error: String) => "{error}" } }
 
 impl Error for QueryTextError {}
 
@@ -3307,15 +2694,11 @@ mod tests {
             "on _places | insert {placeId: \"public-rw\", name: \"Public RW\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 3, publicAccess: \"readwrite\"}",
             "on _app_instances | insert {instanceId: \"i-public\", placeId: \"public-ro\", appId: \"app.public\", state: \"active\", createdAt: 1}",
             "on _app_instances | insert {instanceId: \"i-private\", placeId: \"private\", appId: \"app.private\", state: \"active\", createdAt: 2}",
-        ] {
-            assert!(execute_request(&engine, QueryRequest::new(RequestId::Number(1), query)).is_ok(), "{query}");
-        }
+        ] { assert!(execute_request(&engine, QueryRequest::new(RequestId::Number(1), query)).is_ok(), "{query}"); }
         engine
     }
 
-    fn identity(identity_id: &str) -> Principal {
-        Principal::Identity { identity_id: identity_id.to_owned(), device_id: format!("{identity_id}-device") }
-    }
+    fn identity(identity_id: &str) -> Principal { Principal::Identity { identity_id: identity_id.to_owned(), device_id: format!("{identity_id}-device") } }
 
     #[test] fn public_policy_grants_access_without_translating_it_into_a_role() { let engine = public_places_test_engine(); let access = |principal: &Principal, place_id: &str| { let place = load_place(Cx { engine: &engine, id: RequestId::Number(1) }, place_id).expect("place loads"); resolve_place_access_for_principal(Cx { engine: &engine, id: RequestId::Number(1) }, principal, &place) }; assert_eq!(access(&Principal::Anonymous, "public-ro").ok(), Some(PlaceAccess::Public(PublicAccess::Readonly))); assert_eq!(access(&Principal::Anonymous, "public-rw").ok(), Some(PlaceAccess::Public(PublicAccess::Readwrite))); assert!(access(&Principal::Anonymous, "private").is_err()); assert_eq!(access(&identity("stranger"), "public-rw").ok(), Some(PlaceAccess::Public(PublicAccess::Readwrite))); assert!(access(&identity("stranger"), "private").is_err()); assert_eq!(access(&identity("owner"), "public-ro").ok(), Some(PlaceAccess::Role(PlaceRole::Owner))); }
 
@@ -3326,10 +2709,7 @@ mod tests {
 
     #[test] fn files_context_keeps_public_read_only_places_read_only() { let engine = public_places_test_engine(); { let (place_id, instance_id) = ("public-ro", "i-public"); assert!(resolve_file_context(Cx { engine: &engine, id: RequestId::Number(1) }, &Principal::Anonymous, place_id, instance_id, false).is_ok()); assert!(resolve_file_context(Cx { engine: &engine, id: RequestId::Number(1) }, &Principal::Anonymous, place_id, instance_id, true).is_err()); } }
 
-    fn app_bootstrap_test_engine() -> Engine {
-        let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new());
-        Engine::new(storage)
-    }
+    fn app_bootstrap_test_engine() -> Engine { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); Engine::new(storage) }
 
     /// Settings of a connection served in a test: permissive, the capabilities of the environment.
     fn test_connection_settings(engine: &Engine, configuration: &Configuration) -> ConnectionSettings {
@@ -3372,9 +2752,7 @@ mod tests {
     }
 
     /// The client end of a connection of `engine` served by [`serve_connection`] on another thread.
-    fn served_connection(engine: &Arc<Engine>) -> TcpStream {
-        served_connection_with(engine, EventEngine::default())
-    }
+    fn served_connection(engine: &Arc<Engine>) -> TcpStream { served_connection_with(engine, EventEngine::default()) }
 
     /// [`served_connection`] publishing to `events`.
     fn served_connection_with(engine: &Arc<Engine>, events: EventEngine) -> TcpStream {
@@ -3399,9 +2777,7 @@ mod tests {
     }
 
     /// Sends request `id` running `query`, without waiting for its answer.
-    fn send_query(client: &mut TcpStream, id: u64, query: &str) {
-        send(client, id, "query.execute", serde_json::json!({"query": query}));
-    }
+    fn send_query(client: &mut TcpStream, id: u64, query: &str) { send(client, id, "query.execute", serde_json::json!({"query": query})); }
 
     /// The next `count` requests answered, in the order of their last frame, with their rows.
     fn answered(client: &mut TcpStream, count: usize) -> Vec<(u64, Vec<JsonValue>)> {
@@ -3498,39 +2874,26 @@ mod tests {
 
     #[test] fn an_app_leaving_the_base_set_is_kept_for_compatibility_with_its_instances_until_it_comes_back() { let engine = app_bootstrap_test_engine(); bootstrap_apps(&engine, &[test_app("system.kept"), test_app("system.left")]).unwrap(); Cx { engine: &engine, id: 1.into() }.run("on _app_instances | insert {instanceId: \"i\", placeId: \"p\", appId: \"system.left\", state: \"active\", createdAt: 1}").unwrap(); Cx { engine: &engine, id: 1.into() }.run(r#"on _apps | insert {appId: "user.app", name: "U", version: "1.0.0", definition: {id: "user.app"}, createdBy: "someone", state: "active", createdAt: 1}"#).unwrap(); bootstrap_apps(&engine, &[test_app("system.kept")]).unwrap(); let left = app_record(&engine, "system.left"); assert_eq!((left.str_field("state"), app_in_compatibility(&left), left.get("definition")), (Some("active"), true, Some(&test_app("system.left").definition))); assert!(!app_in_compatibility(&app_record(&engine, "system.kept"))); assert!(!app_in_compatibility(&app_record(&engine, "user.app")), "an App the base set never installed is not the set's to keep"); assert_eq!(Cx { engine: &engine, id: 2.into() }.documents("on _app_instances | where appId == \"system.left\" and state == \"active\" | count as n").unwrap(), vec![serde_json::json!({"n": 1})]); bootstrap_apps(&engine, &[test_app("system.kept")]).unwrap(); assert!(app_in_compatibility(&app_record(&engine, "system.left"))); bootstrap_apps(&engine, &[test_app("system.kept"), test_app("system.left")]).unwrap(); assert!(!app_in_compatibility(&app_record(&engine, "system.left"))); }
 
-    #[cfg(feature = "database")] #[test] fn an_app_kept_for_compatibility_is_installed_again_by_an_app_manager_or_a_policy_that_includes_it() {
-        let engine = app_bootstrap_test_engine();
-        bootstrap_apps(&engine, &[test_app("system.left")]).unwrap();
-        bootstrap_apps(&engine, &[]).unwrap();
-        let app = app_record(&engine, "system.left");
-        let installable = |enforced: bool, policy: bool, who: &str| place_ops::compatibility_app_installable(enforced, policy, Cx { engine: &engine, id: RequestId::Number(3) }, &identity(who), &app).unwrap_or_else(|_| panic!("installability"));
-        assert!(installable(false, false, "owner"), "without enforced authorization every identity manages Apps");
-        assert!(!installable(true, false, "owner"));
-        Cx { engine: &engine, id: 4.into() }.run(insert_query("_permissions", serde_json::json!({"identityId": "admin", "action": "app.manage", "resource": "*", "effect": "allow", "state": "active", "createdAt": 1}))).unwrap();
-        assert!(installable(true, false, "admin"));
-        for query in [r#"on _pools | insert {poolId: "pool", label: "P", state: "active"}"#, r#"on _policies | insert {policyId: "pol", poolId: "pool", label: "Std", apps: {included: ["system.left"]}, state: "active"}"#, r#"on _identities | insert {identityId: "member", policyId: "pol", state: "active"}"#] { Cx { engine: &engine, id: 5.into() }.run(query).unwrap(); }
-        assert_eq!(installable(true, true, "member"), cfg!(feature = "auth"));
-        assert!(!installable(true, false, "member"), "outside policy mode a policy includes nothing");
-    }
+    #[cfg(feature = "database")] #[test] fn an_app_kept_for_compatibility_is_installed_again_by_an_app_manager_or_a_policy_that_includes_it() { let engine = app_bootstrap_test_engine(); bootstrap_apps(&engine, &[test_app("system.left")]).unwrap(); bootstrap_apps(&engine, &[]).unwrap(); let app = app_record(&engine, "system.left"); let installable = |enforced: bool, policy: bool, who: &str| place_ops::compatibility_app_installable(enforced, policy, Cx { engine: &engine, id: RequestId::Number(3) }, &identity(who), &app).unwrap_or_else(|_| panic!("installability")); assert!(installable(false, false, "owner"), "without enforced authorization every identity manages Apps"); assert!(!installable(true, false, "owner")); Cx { engine: &engine, id: 4.into() }.run(insert_query("_permissions", serde_json::json!({"identityId": "admin", "action": "app.manage", "resource": "*", "effect": "allow", "state": "active", "createdAt": 1}))).unwrap(); assert!(installable(true, false, "admin")); for query in [r#"on _pools | insert {poolId: "pool", label: "P", state: "active"}"#, r#"on _policies | insert {policyId: "pol", poolId: "pool", label: "Std", apps: {included: ["system.left"]}, state: "active"}"#, r#"on _identities | insert {identityId: "member", policyId: "pol", state: "active"}"#] { Cx { engine: &engine, id: 5.into() }.run(query).unwrap(); } assert_eq!(installable(true, true, "member"), cfg!(feature = "auth")); assert!(!installable(true, false, "member"), "outside policy mode a policy includes nothing"); }
 
-    #[cfg(feature = "fabric")] #[test] fn gateway_endpoint_normalization_supports_seeds_and_discovery_hints() { assert_eq!( normalize_gateway_node_endpoint("gw+insecure://127.0.0.1:3000").as_deref(), Some("ws://127.0.0.1:3000/node") ); assert_eq!( normalize_gateway_node_endpoint("gw://example.test").as_deref(), Some("wss://example.test/node") ); assert_eq!( normalize_gateway_node_endpoint("ws://127.0.0.1:3001").as_deref(), Some("ws://127.0.0.1:3001/node") ); assert_eq!( normalize_gateway_node_endpoint("ws://127.0.0.1:3002/peer").as_deref(), Some("ws://127.0.0.1:3002/node") ); assert_eq!( gateway_client_endpoint_from_node("ws://127.0.0.1:3000/node").as_deref(), Some("ws://127.0.0.1:3000/ws") ); }
+    #[cfg(feature = "fabric")] #[test] fn gateway_endpoint_normalization_supports_seeds_and_discovery_hints() { assert_eq!(normalize_gateway_node_endpoint("gw+insecure://127.0.0.1:3000").as_deref(), Some("ws://127.0.0.1:3000/node")); assert_eq!(normalize_gateway_node_endpoint("gw://example.test").as_deref(), Some("wss://example.test/node")); assert_eq!(normalize_gateway_node_endpoint("ws://127.0.0.1:3001").as_deref(), Some("ws://127.0.0.1:3001/node")); assert_eq!(normalize_gateway_node_endpoint("ws://127.0.0.1:3002/peer").as_deref(), Some("ws://127.0.0.1:3002/node")); assert_eq!(gateway_client_endpoint_from_node("ws://127.0.0.1:3000/node").as_deref(), Some("ws://127.0.0.1:3000/ws")); }
     #[test] fn node_identity_proof_is_bound_to_gateway_challenge_and_device() { let proof = node_identity_proof("nonce-a", "device-a", "identity-a", "device-a"); assert_eq!(proof, "og.node.challenge.v1\nnonce-a\ndevice-a\nidentity-a\ndevice-a"); assert_ne!(proof, node_identity_proof("nonce-b", "device-a", "identity-a", "device-a")); assert_ne!(proof, node_identity_proof("nonce-a", "device-b", "identity-a", "device-b")); }
     #[test] fn fabric_device_verification_requires_known_active_exact_key() { let engine = app_bootstrap_test_engine(); let inserted = execute_request(&engine, QueryRequest::new(1, r#"on _devices | insert {identityId: "identity-a", deviceId: "device-a", publicKey: "key-a", state: "active"}"#)); assert!(inserted.is_ok()); assert!(registered_device_matches(&engine, "identity-a", "device-a", "key-a")); assert!(!registered_device_matches(&engine, "identity-a", "device-a", "key-b")); assert!(!registered_device_matches(&engine, "identity-a", "device-unknown", "key-a")); let revoked = execute_request(&engine, QueryRequest::new(2, r#"on _devices | where deviceId == "device-a" | set state = "revoked""#)); assert!(revoked.is_ok()); assert!(!registered_device_matches(&engine, "identity-a", "device-a", "key-a")); }
-    #[test] fn gateway_device_registration_is_idempotent_and_exact() { let engine = app_bootstrap_test_engine(); ensure_gateway_device_registration(&engine, "gateway-identity", "gateway-device", "gateway-key") .expect("Gateway enrollment persists"); ensure_gateway_device_registration(&engine, "gateway-identity", "gateway-device", "gateway-key") .expect("Gateway enrollment is idempotent"); assert!(registered_identity_matches(&engine, "gateway-identity", "gateway-key")); assert!(registered_device_matches(&engine, "gateway-identity", "gateway-device", "gateway-key")); assert!(!registered_device_matches(&engine, "gateway-identity", "gateway-device", "other-key")); }
-    #[cfg(feature = "fabric")] #[test] fn gateway_enrollment_hmac_matches_sha256_reference_vector() { assert_eq!( hmac_sha256_base64(b"key", b"The quick brown fox jumps over the lazy dog"), "97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg=" ); }
-    #[test] fn app_bootstrap_with_empty_manifest_is_a_noop() { let engine = app_bootstrap_test_engine(); bootstrap_apps(&engine, &[]).expect("empty App manifest bootstraps"); assert!(!app_record_exists(Cx { engine: &engine, id: RequestId::Number(1) }, "system.files") .expect("App lookup succeeds")); }
-    #[test] fn app_bootstrap_reconciles_managed_apps_without_touching_unmanaged_apps() { let engine = app_bootstrap_test_engine(); let v1 = BuiltinApp { app_id: "system.test".to_owned(), name: "System test".to_owned(), version: "1.0.0".to_owned(), definition: serde_json::json!({ "id": "system.test", "name": "System test", "version": "1.0.0" }), }; bootstrap_apps(&engine, std::slice::from_ref(&v1)).expect("initial App bootstrap succeeds"); let drifted = execute_request( &engine, QueryRequest::new( 2, r#"on _apps | where appId == "system.test" | set name = "Drifted", version = "0.9.0", state = "deleted""#, ), ); assert!(drifted.is_ok()); let custom = execute_request( &engine, QueryRequest::new( 3, r#"on _apps | insert {appId: "custom.test", name: "Custom", version: "7.0.0", definition: {id: "custom.test", name: "Custom", version: "7.0.0"}, createdBy: "user", state: "active", createdAt: 1}"#, ), ); assert!(custom.is_ok()); let v2 = BuiltinApp { app_id: "system.test".to_owned(), name: "System test v2".to_owned(), version: "2.0.0".to_owned(), definition: serde_json::json!({ "id": "system.test", "name": "System test v2", "version": "2.0.0" }), }; bootstrap_apps(&engine, std::slice::from_ref(&v2)).expect("App reconciliation succeeds"); let response = execute_request( &engine, QueryRequest::new(4, r#"on _apps | where appId == "system.test" | limit 1"#), ); let QueryResponse::Ok { documents, .. } = response else { panic!("managed App lookup must succeed"); }; let managed = documents.first().expect("managed App exists"); assert_eq!(managed.str_field("state"), Some("active")); assert_eq!(managed.str_field("name"), Some("System test v2")); assert_eq!(managed.str_field("version"), Some("2.0.0")); assert_eq!(managed.str_field("updatedBy"), Some("system")); assert_eq!(managed.get("definition"), Some(&v2.definition)); let response = execute_request( &engine, QueryRequest::new(5, r#"on _apps | where appId == "custom.test" | limit 1"#), ); let QueryResponse::Ok { documents, .. } = response else { panic!("custom App lookup must succeed"); }; let unmanaged = documents.first().expect("custom App exists"); assert_eq!(unmanaged.str_field("state"), Some("active")); assert_eq!(unmanaged.str_field("name"), Some("Custom")); assert_eq!(unmanaged.str_field("version"), Some("7.0.0")); assert_eq!(unmanaged.str_field("createdBy"), Some("user")); assert!(unmanaged.get("updatedBy").is_none()); }
+    #[test] fn gateway_device_registration_is_idempotent_and_exact() { let engine = app_bootstrap_test_engine(); ensure_gateway_device_registration(&engine, "gateway-identity", "gateway-device", "gateway-key").expect("Gateway enrollment persists"); ensure_gateway_device_registration(&engine, "gateway-identity", "gateway-device", "gateway-key").expect("Gateway enrollment is idempotent"); assert!(registered_identity_matches(&engine, "gateway-identity", "gateway-key")); assert!(registered_device_matches(&engine, "gateway-identity", "gateway-device", "gateway-key")); assert!(!registered_device_matches(&engine, "gateway-identity", "gateway-device", "other-key")); }
+    #[cfg(feature = "fabric")] #[test] fn gateway_enrollment_hmac_matches_sha256_reference_vector() { assert_eq!(hmac_sha256_base64(b"key", b"The quick brown fox jumps over the lazy dog"), "97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg="); }
+    #[test] fn app_bootstrap_with_empty_manifest_is_a_noop() { let engine = app_bootstrap_test_engine(); bootstrap_apps(&engine, &[]).expect("empty App manifest bootstraps"); assert!(!app_record_exists(Cx { engine: &engine, id: RequestId::Number(1) }, "system.files").expect("App lookup succeeds")); }
+    #[test] fn app_bootstrap_reconciles_managed_apps_without_touching_unmanaged_apps() { let engine = app_bootstrap_test_engine(); let v1 = BuiltinApp { app_id: "system.test".to_owned(), name: "System test".to_owned(), version: "1.0.0".to_owned(), definition: serde_json::json!({ "id": "system.test", "name": "System test", "version": "1.0.0" }) }; bootstrap_apps(&engine, std::slice::from_ref(&v1)).expect("initial App bootstrap succeeds"); let drifted = execute_request(&engine, QueryRequest::new(2, r#"on _apps | where appId == "system.test" | set name = "Drifted", version = "0.9.0", state = "deleted""#)); assert!(drifted.is_ok()); let custom = execute_request(&engine, QueryRequest::new(3, r#"on _apps | insert {appId: "custom.test", name: "Custom", version: "7.0.0", definition: {id: "custom.test", name: "Custom", version: "7.0.0"}, createdBy: "user", state: "active", createdAt: 1}"#)); assert!(custom.is_ok()); let v2 = BuiltinApp { app_id: "system.test".to_owned(), name: "System test v2".to_owned(), version: "2.0.0".to_owned(), definition: serde_json::json!({ "id": "system.test", "name": "System test v2", "version": "2.0.0" }) }; bootstrap_apps(&engine, std::slice::from_ref(&v2)).expect("App reconciliation succeeds"); let response = execute_request(&engine, QueryRequest::new(4, r#"on _apps | where appId == "system.test" | limit 1"#)); let QueryResponse::Ok { documents, .. } = response else { panic!("managed App lookup must succeed"); }; let managed = documents.first().expect("managed App exists"); assert_eq!(managed.str_field("state"), Some("active")); assert_eq!(managed.str_field("name"), Some("System test v2")); assert_eq!(managed.str_field("version"), Some("2.0.0")); assert_eq!(managed.str_field("updatedBy"), Some("system")); assert_eq!(managed.get("definition"), Some(&v2.definition)); let response = execute_request(&engine, QueryRequest::new(5, r#"on _apps | where appId == "custom.test" | limit 1"#)); let QueryResponse::Ok { documents, .. } = response else { panic!("custom App lookup must succeed"); }; let unmanaged = documents.first().expect("custom App exists"); assert_eq!(unmanaged.str_field("state"), Some("active")); assert_eq!(unmanaged.str_field("name"), Some("Custom")); assert_eq!(unmanaged.str_field("version"), Some("7.0.0")); assert_eq!(unmanaged.str_field("createdBy"), Some("user")); assert!(unmanaged.get("updatedBy").is_none()); }
     #[test] fn place_scoped_collection_listing_counts_again_after_a_write_of_the_place() { let engine = app_bootstrap_test_engine(); let insert = |id: u64, place: &str| assert!(execute_request(&engine, QueryRequest::new(id, quoted!("on items | insert {{_place: {}, name: \"item\"}}", place))).is_ok()); for id in 0..3 { insert(id, "place-a"); } insert(9, "place-b"); let documents = |place: &str| list_storage_collections(&engine, true, Some(place), None).unwrap().first().and_then(|item| item.u64_field("documents")); assert_eq!(documents("place-a"), Some(3)); assert_eq!(documents("place-a"), Some(3)); insert(10, "place-a"); assert_eq!(documents("place-a"), Some(4)); assert_eq!(documents("place-b"), Some(1)); assert!(list_storage_collections(&engine, true, Some("place-c"), None).unwrap().is_empty()); let names = list_storage_collections(&engine, false, Some("place-b"), None).unwrap(); assert_eq!(names.len(), 1); assert_eq!(names[0].str_field("name"), Some("items")); assert!(names[0].get("documents").is_none()); }
     /// `cargo test --release place_listing_cost -- --ignored --nocapture`: the cost of a Place listing on Glacier.
     #[test] #[ignore] fn place_listing_cost() { let directory = std::env::temp_dir().join(format!("og-place-listing-{}", std::process::id())); let _ = std::fs::remove_dir_all(&directory); std::fs::create_dir_all(&directory).unwrap(); let storage = Arc::new(GlacierStorage::open(directory.join("store.glacier")).unwrap()); let collection = CollectionId::parse("finance").unwrap(); let generator = UuidV7Generator::new(); for chunk in 0..4 { let mut transaction = storage.begin().unwrap(); for row in 0..50_000u64 { let mut document = crate::Document::new(); document.insert("_place", if row % 4 == 0 { "other" } else { "place-a" }); for field in 0..20 { document.insert(format!("f{field}").as_str(), format!("valeur {field} {row} {chunk}").as_str()); } document.insert("amount", (row as i64) * 3); transaction.insert(&collection, generator.next_id(), Arc::new(document)).unwrap(); } transaction.commit().unwrap(); } let engine = Engine::new(storage.clone()); let started = Instant::now(); let mut old = 0u64; let expected = Value::from("place-a"); engine.storage().read().unwrap().scan_each(&collection, ScanOptions::default(), &mut |stored| { if stored.document().get(PLACE_SCOPE_FIELD) == Some(&expected) { old += 1; } Ok(true) }).unwrap(); let old_time = started.elapsed(); let started = Instant::now(); let first = place_documents(&engine, "finance", "place-a", None, true).unwrap(); let new_time = started.elapsed(); let started = Instant::now(); let again = place_documents(&engine, "finance", "place-a", None, true).unwrap(); let cached_time = started.elapsed(); eprintln!("old scan: {old} in {old_time:?}; scoped count: {first} in {new_time:?}; again: {again} in {cached_time:?}"); assert_eq!((old, first, again), (150_000, 150_000, 150_000)); drop(engine); drop(storage); let _ = std::fs::remove_dir_all(&directory); }
-    #[test] fn place_scoped_collection_listing_filters_and_counts_by_place() { let engine = app_bootstrap_test_engine(); for (id, collection, place_id) in [ (20, "shared_items", "place-a"), (21, "shared_items", "place-a"), (22, "shared_items", "place-b"), (23, "other_items", "place-b"), ] { let response = execute_request( &engine, QueryRequest::new( id, quoted!("on {collection} | insert {{_place: {}, name: \"item\"}}", place_id), ), ); assert!(response.is_ok()); } let collections = list_storage_collections(&engine, true, Some("place-a"), None) .expect("Place collections list succeeds"); assert_eq!(collections.len(), 1); assert_eq!(collections[0].str_field("name"), Some("shared_items")); assert_eq!(collections[0].u64_field("documents"), Some(2)); }
+    #[test] fn place_scoped_collection_listing_filters_and_counts_by_place() { let engine = app_bootstrap_test_engine(); for (id, collection, place_id) in [(20, "shared_items", "place-a"), (21, "shared_items", "place-a"), (22, "shared_items", "place-b"), (23, "other_items", "place-b")] { let response = execute_request(&engine, QueryRequest::new(id, quoted!("on {collection} | insert {{_place: {}, name: \"item\"}}", place_id))); assert!(response.is_ok()); } let collections = list_storage_collections(&engine, true, Some("place-a"), None).expect("Place collections list succeeds"); assert_eq!(collections.len(), 1); assert_eq!(collections[0].str_field("name"), Some("shared_items")); assert_eq!(collections[0].u64_field("documents"), Some(2)); }
 
     // Whatever stops the data worker (killed after a batch, a crash without output, an answer that is not JSON, a
     // command that does not start) fails the request with an error, and the Core goes on.
     #[test] fn a_data_worker_that_dies_fails_its_request_not_the_core() { let error = |stop: super::serve::Stop| match stop { super::serve::Stop::Reply(QueryResponse::Error { error, .. }) => (error.code, error.message), _ => panic!("not a reply") }; let sh = |script: &str| { let mut command = std::process::Command::new("sh"); command.args(["-c", script]); command }; let (import, mut batches) = (serde_json::json!({"operation": "import", "file": "x", "batch": true}), Vec::new()); let killed = super::file_ops::data_worker_import(RequestId::Number(1), &mut sh(r#"cat >/dev/null; echo '{"documents":[{"a":1}]}'; kill -9 $$"#), &import, &mut |documents| { batches.push(documents); Ok(()) }).map_err(error).unwrap_err(); assert_eq!((killed.0.as_str(), killed.1.contains("signal: 9"), batches.len()), ("worker.failed", true, 1)); let crashed = super::file_ops::data_worker_import(RequestId::Number(1), &mut sh("cat >/dev/null; echo 'thread panicked: out of memory' >&2; exit 101"), &import, &mut |_| Ok(())).map_err(error).unwrap_err(); assert_eq!((crashed.0.as_str(), crashed.1.contains("out of memory")), ("worker.failed", true)); let garbage = super::file_ops::data_worker_import(RequestId::Number(1), &mut sh("cat >/dev/null; echo '{not json'"), &import, &mut |_| Ok(())).map_err(error).unwrap_err(); assert_eq!(garbage.0, "worker.protocol_error"); let analysis = serde_json::json!({"operation": "analyze", "file": "x"}); for (script, code) in [("cat >/dev/null; kill -9 $$", "worker.failed"), ("cat >/dev/null; printf '{\"status\":\"analy'", "worker.protocol_error"), ("exit 0", "worker.protocol_error")] { assert_eq!(super::file_ops::data_worker_result(RequestId::Number(1), &mut sh(script), &analysis).map_err(|response| error(response.into())).unwrap_err().0, code, "{script}"); } assert_eq!(super::file_ops::data_worker_result(RequestId::Number(1), &mut std::process::Command::new("/nonexistent/worker"), &analysis).map_err(|response| error(response.into())).unwrap_err().0, "worker.unavailable"); }
     #[cfg(feature = "database")] #[test] fn a_batched_import_stages_each_batch_then_writes_them_all_on_resume() { let engine = app_bootstrap_test_engine(); bootstrap_all_apps(&engine).expect("base Apps bootstrap"); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}".to_owned(), insert_query("_apps", serde_json::json!({"appId": "app.l", "state": "active", "definition": {"model": {"tables": {"t": {"collection": "l"}}, "collections": {"l": "l"}}}})), "on _app_instances | insert {instanceId: \"i\", placeId: \"p\", appId: \"app.l\", state: \"active\", createdAt: 2}".to_owned()] { Cx { engine: &engine, id: 1.into() }.run(query).unwrap(); } let call = |mut input: serde_json::Value| { for (key, value) in [("placeId", "p"), ("targetInstanceId", "i"), ("table", "t")] { input[key] = value.into(); } super::place_ops::data_import(Cx { engine: &engine, id: RequestId::Number(2) }, &identity("owner"), None, serde_json::from_value(input).unwrap(), |_| unreachable!()).unwrap_or_else(|_| panic!("data.import refused")) }; let count = |collection: &str| Cx { engine: &engine, id: 3.into() }.documents(format!("on {collection} | count as n")).unwrap()[0]["n"].clone(); let first = call(serde_json::json!({"documents": [{"k": 1}]})); assert_eq!((first["status"].clone(), first["rows"].clone()), (serde_json::json!("staged"), serde_json::json!(1))); let import = first["importId"].clone(); assert_eq!(call(serde_json::json!({"documents": [{"k": 2}, {"k": 3}], "importId": import}))["rows"], 2); assert_eq!((count("l.staged"), count("l")), (serde_json::json!(3), serde_json::json!(0))); let done = call(serde_json::json!({"importId": import, "warnings": [{"row": 2, "message": "w"}]})); assert_eq!((done["status"].clone(), done["rows"].clone(), done["warnings"].clone(), done["collection"].clone()), (serde_json::json!("completed"), serde_json::json!(3), serde_json::json!([{"row": 2, "message": "w"}]), serde_json::json!("l"))); assert_eq!((count("l.staged"), count("l")), (serde_json::json!(0), serde_json::json!(3))); }
     #[cfg(feature = "database")] #[test] fn a_file_opened_goes_to_a_temporary_table_replaced_by_each_opening_and_gone_after_a_week() { let engine = app_bootstrap_test_engine(); bootstrap_all_apps(&engine).expect("base Apps bootstrap"); let run = |query: &str| Cx { engine: &engine, id: 1.into() }.run(query.to_owned()).unwrap(); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}", "on _app_instances | insert {instanceId: \"f\", placeId: \"p\", appId: \"system.files\", state: \"active\", createdAt: 2}", "on old.open | insert {_place: \"p\", _app_instance: \"f\", k: 0, staged_at: 1}"] { run(query); } let call = |input: serde_json::Value| super::place_ops::data_import(Cx { engine: &engine, id: RequestId::Number(2) }, &identity("owner"), None, serde_json::from_value(input).unwrap(), |_| unreachable!()); let open = |table: &str, documents: serde_json::Value| { let base = serde_json::json!({"placeId": "p", "targetInstanceId": "f", "table": table, "temporary": true}); let mut first = base.clone(); first["documents"] = documents; let staged = call(first).unwrap_or_else(|_| panic!("staging refused")); let mut resume = base; resume["importId"] = staged["importId"].clone(); call(resume).unwrap_or_else(|_| panic!("opening refused")) }; let rows = |query: &str| Cx { engine: &engine, id: 3.into() }.documents(query).unwrap(); let done = open("ventes", serde_json::json!([{"k": 1}, {"k": 2}])); assert_eq!((done["status"].clone(), done["collection"].clone(), done["mode"].clone()), (serde_json::json!("completed"), serde_json::json!("ventes.open"), serde_json::json!("replace_all"))); assert_eq!(rows("on ventes.open | where exists(staged_at) and _place == \"p\" and _app_instance == \"f\" | count as n")[0]["n"], 2); assert_eq!(rows("on old.open | count as n")[0]["n"], 0); open("ventes", serde_json::json!([{"k": 3}])); assert_eq!(rows("on ventes.open | select k"), vec![serde_json::json!({"k": 3})]); for table in ["a.b", "_x", "a b"] { assert!(call(serde_json::json!({"placeId": "p", "targetInstanceId": "f", "table": table, "temporary": true, "documents": [{"k": 1}]})).is_err()); } }
-    #[cfg(feature = "database")] #[test] fn a_described_collection_tells_how_its_apps_add_up_a_measure() { let engine = app_bootstrap_test_engine(); bootstrap_all_apps(&engine).expect("base Apps bootstrap"); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}".to_owned(), insert_query("_apps", serde_json::json!({"appId": "app.f", "state": "active", "definition": {"model": {"tables": {"t": {"collection": "f", "fields": [{"name": "balance", "type": "number", "role": "measure", "aggregate": "last"}, {"name": "movement", "type": "number", "aggregate": "sum"}]}}, "collections": {"f": "fin"}}}})), "on _app_instances | insert {instanceId: \"i\", placeId: \"p\", appId: \"app.f\", state: \"active\", createdAt: 2}".to_owned(), "on fin | insert [{_place: \"p\", _app_instance: \"i\", balance: 1.5, movement: 2.5, note: \"x\"}]".to_owned()] { Cx { engine: &engine, id: 1.into() }.run(query).unwrap(); } let cx = Cx { engine: &engine, id: 2.into() }; let (profile, stale) = crate::describe::describe(&engine, Some(&crate::view::scope_of("p", None)), "fin").unwrap(); let out = super::place_ops::with_declared_fields(cx, &identity("owner"), "p", "fin", crate::describe::to_json(&profile, stale)); let aggregate = |path: &str| out["fields"].as_array().unwrap().iter().find(|field| field["path"] == path).unwrap()["aggregate"].clone(); assert_eq!((aggregate("balance"), aggregate("movement"), aggregate("note")), (serde_json::json!("last"), serde_json::json!("sum"), serde_json::Value::Null)); }
+    #[cfg(feature = "database")] #[test] fn a_described_collection_tells_how_its_apps_add_up_a_measure() { let engine = app_bootstrap_test_engine(); bootstrap_all_apps(&engine).expect("base Apps bootstrap"); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}".to_owned(), insert_query("_apps", serde_json::json!({"appId": "app.f", "state": "active", "definition": {"model": {"tables": {"t": {"collection": "f", "fields": [{"name": "balance", "type": "number", "role": "measure", "aggregate": "last"}, {"name": "movement", "type": "number", "aggregate": "sum"}]}}, "collections": {"f": "fin"}}}})), "on _app_instances | insert {instanceId: \"i\", placeId: \"p\", appId: \"app.f\", state: \"active\", createdAt: 2}".to_owned(), "on fin | insert [{_place: \"p\", _app_instance: \"i\", balance: 1.5, movement: 2.5, note: \"x\"}]".to_owned()] { Cx { engine: &engine, id: 1.into() }.run(query).unwrap(); } let cx = Cx { engine: &engine, id: 2.into() }; let (profile, stale) = crate::profiler::describe::describe(&engine, Some(&crate::view::scope_of("p", None)), "fin").unwrap(); let out = super::place_ops::with_declared_fields(cx, &identity("owner"), "p", "fin", crate::profiler::describe::to_json(&profile, stale)); let aggregate = |path: &str| out["fields"].as_array().unwrap().iter().find(|field| field["path"] == path).unwrap()["aggregate"].clone(); assert_eq!((aggregate("balance"), aggregate("movement"), aggregate("note")), (serde_json::json!("last"), serde_json::json!("sum"), serde_json::Value::Null)); }
     #[cfg(feature = "database")] #[test] fn a_month_is_stored_as_the_date_of_its_first_day_imported_or_stored_before() { let engine = app_bootstrap_test_engine(); bootstrap_all_apps(&engine).expect("base Apps bootstrap"); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}".to_owned(), insert_query("_apps", serde_json::json!({"appId": "app.m", "state": "active", "definition": {"model": {"tables": {"t": {"collection": "m", "fields": [{"name": "date", "type": "month"}, {"name": "n", "type": "number"}]}}, "collections": {"m": "m"}}}})), "on _app_instances | insert {instanceId: \"i\", placeId: \"p\", appId: \"app.m\", state: \"active\", createdAt: 2}".to_owned(), "on m | insert [{_place: \"p\", _app_instance: \"i\", k: 1, date: 1740787200000, n: 1740787200000}, {_place: \"p\", _app_instance: \"i\", k: 2, date: 5}, {_place: \"p\", k: 5, date: 1746057600000.0}]".to_owned()] { Cx { engine: &engine, id: 1.into() }.run(query).unwrap(); } assert_eq!(super::place_ops::type_all_stored_dates(&engine), Ok(2)); assert_eq!(super::place_ops::type_all_stored_dates(&engine), Ok(0)); let done = super::place_ops::data_import(Cx { engine: &engine, id: RequestId::Number(2) }, &identity("owner"), None, serde_json::from_value(serde_json::json!({"placeId": "p", "targetInstanceId": "i", "table": "t", "documents": [{"k": 3, "date": 1743465600000_i64}, {"k": 4, "date": "2025-05-01"}]})).unwrap(), |_| unreachable!()).unwrap_or_else(|_| panic!("data.import refused")); super::place_ops::data_import(Cx { engine: &engine, id: RequestId::Number(2) }, &identity("owner"), None, serde_json::from_value(serde_json::json!({"placeId": "p", "targetInstanceId": "i", "table": "t", "importId": done["importId"]})).unwrap(), |_| unreachable!()).unwrap_or_else(|_| panic!("data.import refused")); let rows = Cx { engine: &engine, id: 3.into() }.documents("on m | sort k | derive t = type(date), u = type(n?) | select k, date, t, u").unwrap(); assert_eq!(rows.iter().map(|row| format!("{} {} {} {}", row["k"], row["date"], row["t"].as_str().unwrap(), row["u"].as_str().unwrap())).collect::<Vec<_>>(), ["1 \"2025-03-01\" date number", "2 5 number null", "3 \"2025-04-01\" date null", "4 \"2025-05-01\" date null", "5 \"2025-05-01\" date null"]); assert_eq!(Cx { engine: &engine, id: 3.into() }.documents("on m | where k != 2 | where date >= \"2025-04-01\" | count").unwrap()[0]["count"], 3); }
     #[cfg(feature = "database")] #[test] fn an_import_stores_the_dates_an_app_declares_and_types_the_texts_stored_before() { let engine = app_bootstrap_test_engine(); bootstrap_all_apps(&engine).expect("base Apps bootstrap"); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}".to_owned(), insert_query("_apps", serde_json::json!({"appId": "app.l", "state": "active", "definition": {"model": {"tables": {"t": {"collection": "l", "fields": [{"name": "d", "type": "date"}, {"name": "e", "type": "text"}]}}, "collections": {"l": "l"}}}})), "on _app_instances | insert {instanceId: \"i\", placeId: \"p\", appId: \"app.l\", state: \"active\", createdAt: 2}".to_owned(), "on l | insert [{_place: \"p\", _app_instance: \"i\", k: 1, d: \"2026-01-02\", e: \"2026-01-02\"}, {_place: \"p\", _app_instance: \"i\", k: 2, d: \"31/12/2026\"}, {_place: \"p\", _app_instance: \"i\", k: 3, d: 5}, {_place: \"q\", _app_instance: \"j\", k: 4, d: \"2026-01-02\"}]".to_owned()] { Cx { engine: &engine, id: 1.into() }.run(query).unwrap(); } let types = || Cx { engine: &engine, id: 3.into() }.documents("on l | sort k | derive t = type(d?), u = type(e?) | select k, t, u").unwrap().iter().map(|row| format!("{}{}{}", row["k"], row["t"].as_str().unwrap(), row["u"].as_str().unwrap())).collect::<Vec<_>>(); let done = super::place_ops::data_import(Cx { engine: &engine, id: RequestId::Number(2) }, &identity("owner"), None, serde_json::from_value(serde_json::json!({"placeId": "p", "targetInstanceId": "i", "table": "t", "documents": [{"k": 5, "d": "2026-03-09", "e": "2026-03-09"}, {"k": 6, "d": "2026-03-09T10:00:00"}, {"k": 7, "d": null}]})).unwrap(), |_| unreachable!()).unwrap_or_else(|_| panic!("data.import refused")); let done = super::place_ops::data_import(Cx { engine: &engine, id: RequestId::Number(2) }, &identity("owner"), None, serde_json::from_value(serde_json::json!({"placeId": "p", "targetInstanceId": "i", "table": "t", "importId": done["importId"]})).unwrap(), |_| unreachable!()).unwrap_or_else(|_| panic!("data.import refused")); assert_eq!(done["status"], "completed"); assert_eq!(types(), ["1datestring", "2stringnull", "3numbernull", "4stringnull", "5datestring", "6stringnull", "7nullnull"]); assert_eq!(super::place_ops::type_all_stored_dates(&engine), Ok(0)); Cx { engine: &engine, id: 1.into() }.run("on l | insert {_place: \"p\", _app_instance: \"i\", k: 8, d: \"2026-05-05\"}".to_owned()).unwrap(); assert_eq!(super::place_ops::type_all_stored_dates(&engine), Ok(1)); assert_eq!(Cx { engine: &engine, id: 3.into() }.documents("on l | where k == 5 | select d").unwrap()[0]["d"], "2026-03-09"); }
     #[cfg(feature = "database")] #[test] fn fabric_imports_run_on_the_database_core_under_the_gateway_delegation() { let engine = app_bootstrap_test_engine(); bootstrap_all_apps(&engine).expect("base Apps bootstrap"); let declared = serde_json::json!({"checks": [{"id": "big", "message": "big", "query": "on l.staged | where import_id == $import and v > 5"}], "replace": ["k"], "after": ["on l.staged | where import_id == $import | select k | into l_log"]}); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}".to_owned(), insert_query("_apps", serde_json::json!({"appId": "app.l", "state": "active", "definition": {"model": {"tables": {"t": {"collection": "l", "import": declared}}, "collections": {"l": "l"}}}})), "on _app_instances | insert {instanceId: \"i\", placeId: \"p\", appId: \"app.l\", state: \"active\", createdAt: 2}".to_owned(), "on l | insert {_place: \"p\", _app_instance: \"i\", k: 1, v: 0}".to_owned()] { Cx { engine: &engine, id: 1.into() }.run(query).unwrap(); } let rows = serde_json::json!({"documents": [{"k": 1, "v": 9}, {"k": 2, "v": 1}]}); let call = |delegation: Option<&GatewayDelegation>, mut input: serde_json::Value| { for (key, value) in [("placeId", "p"), ("targetInstanceId", "i"), ("table", "t")] { input[key] = value.into(); } super::place_ops::data_import(Cx { engine: &engine, id: RequestId::Number(2) }, &identity("owner"), delegation, serde_json::from_value(input).unwrap(), |_| unreachable!()).map_err(|stop| match stop { super::serve::Stop::Reply(response) => format!("{response:?}"), super::serve::Stop::Connection(_) => String::new() }) }; let plan = call(None, serde_json::json!({"workerResult": rows, "planOnly": true})).unwrap(); let bare = call(None, serde_json::json!({"planOnly": true})).unwrap(); assert_eq!((bare["collection"].clone(), bare["rows"].clone()), (serde_json::json!("l"), serde_json::Value::Null)); assert_eq!((plan["status"].clone(), plan["collection"].clone(), plan["rows"].clone(), plan["import"].clone()), (serde_json::json!("planned"), serde_json::json!("l"), serde_json::json!(2), declared)); let planned = serde_json::json!({"workerResult": rows, "plan": plan}); assert!(call(None, planned.clone()).unwrap_err().contains("authorization.denied")); let delegation = |capability: &str, role| GatewayDelegation { filters: Vec::new(), principal: identity("gateway"), place_id: Some("p".into()), capability: capability.into(), app_instance_id: Some("i".into()), place_role: Some(role), public_access: None, token: None, local: ServiceCapabilities::default() }; for refused in [delegation("files", PlaceRole::Owner), delegation("database", PlaceRole::Member)] { assert!(call(Some(&refused), planned.clone()).unwrap_err().contains("authorization.denied")); } let gateway = delegation("database", PlaceRole::Owner); let first = call(Some(&gateway), planned).unwrap(); assert_eq!((first["status"].clone(), first["checks"][0]["rows"].as_array().unwrap().len()), (serde_json::json!("confirm"), 1)); let done = call(Some(&gateway), serde_json::json!({"importId": first["importId"], "accept": ["big"], "plan": plan})).unwrap(); let rows = |query: &str| Cx { engine: &engine, id: 3.into() }.documents(query).unwrap(); assert_eq!((done["status"].clone(), done["collection"].clone(), rows("on l | sort k | select k, v"), rows("on l_log | sort k | select k"), rows("on l.staged | count as n")), (serde_json::json!("completed"), serde_json::Value::Null, vec![serde_json::json!({"k": 1, "v": 9}), serde_json::json!({"k": 2, "v": 1})], vec![serde_json::json!({"k": 1}), serde_json::json!({"k": 2})], vec![serde_json::json!({"n": 0})])); }
@@ -3550,28 +2913,28 @@ mod tests {
 
     #[test] fn place_access_filters_restrict_every_read_of_a_member() { let engine = app_bootstrap_test_engine(); for query in ["on _places | insert {placeId: \"p\", name: \"P\", mood: \"\", ownerIdentityId: \"owner\", state: \"active\", createdAt: 1}".to_owned(), insert_query("_sharings", serde_json::json!({"sharingId": place_access_sharing_id("p", "m"), "owner": "owner", "target": "m", "permissions": [sharing_permission("p", PlaceRole::Member)], "placeRole": "member", "filters": {"entity": ["BU1"]}, "state": "active"})), "on finance | insert [{_place: \"p\", entity: \"BU1\", v: 1}, {_place: \"p\", entity: \"BU2\", v: 2}, {_place: \"p\", v: 3}, {_place: \"q\", entity: \"BU1\", v: 4}]".to_owned()] { Cx { engine: &engine, id: 1.into() }.run(query).unwrap(); } let context = |identity_id: &str| resolve_query_execution_context(Cx { engine: &engine, id: RequestId::Number(2) }, &identity(identity_id), RequestedExecutionContext { place_id: "p".into(), app_instance_id: None, as_profile: None, as_of: None }).unwrap(); let values = |context: &ExecutionContext, query: &str| { let prepared = crate::view::prepare(&engine, Some(&context.scope()), query, &serde_json::Map::new()).unwrap(); match execute_request_scoped(&engine, QueryRequest::new(3, prepared), Some(context)) { QueryResponse::Ok { documents, .. } => documents.iter().map(|document| document["v"].as_i64().unwrap()).collect::<Vec<_>>(), other => panic!("{other:?}") } }; let (member, owner) = (context("m"), context("owner")); assert_eq!(member.filters, [("entity".to_owned(), vec![crate::Value::from("BU1")])]); assert_eq!(values(&member, "on finance | sort v"), [1, 3]); assert_eq!(values(&owner, "on finance | sort v"), [1, 2, 3]); assert_eq!(values(&member, "on finance | union | on finance | end | lookup finance as o on v == v into same | where len(same) == 1 | sort v"), [1, 1, 3, 3]); assert_eq!(values(&member, "let $all = (on finance | count as n) | on finance | derive v = get(at($all, 0), \"n\") | limit 1"), [2]); assert!(crate::access::place::access_filters(&serde_json::json!({"entity or 1": ["x"]})).is_err() && crate::access::place::access_filters(&serde_json::json!({"entity": "x"})).is_err()); }
     #[cfg(feature = "database")] #[test] fn a_place_read_keeps_its_result_key_until_its_place_writes_what_it_reads() { let engine = app_bootstrap_test_engine(); let context = |place_id: &str, filters: Vec<(String, Vec<Value>)>| ExecutionContext { principal: Principal::Anonymous, place_id: place_id.to_owned(), app_instance_id: None, access: PlaceAccess::Role(PlaceRole::Owner), filters }; let write = |place_id: &str, query: &str| assert!(execute_request_scoped(&engine, QueryRequest::new(1, query), Some(&context(place_id, Vec::new()))).is_ok()); write("p", "on ledger | insert {v: 1}"); let key = |query: &str| super::query_ops::result_key(&engine, query, &context("p", Vec::new()), None); let read = "on ledger | lookup notes as n on v == v into same | count"; let first = key(read).unwrap(); assert_eq!(key(read), Some(first.clone())); write("q", "on ledger | insert {v: 2}"); write("q", "on notes | insert {v: 2}"); assert_eq!(key(read), Some(first.clone())); write("p", "on notes | insert {v: 1}"); let second = key(read).unwrap(); assert_ne!(first, second); assert_ne!(super::query_ops::result_key(&engine, read, &context("p", vec![("entity".to_owned(), vec![Value::from("BU1")])]), None), Some(second)); assert_eq!(key("on ledger | insert {v: 3}"), None); assert_eq!(key("on ledger | where v < now()"), None); }
-    #[test] fn place_only_query_scope_spans_instances_without_leaking_other_places() { let engine = app_bootstrap_test_engine(); let context = |place_id: &str, app_instance_id: Option<&str>| ExecutionContext { principal: Principal::Anonymous, place_id: place_id.to_owned(), app_instance_id: app_instance_id.map(str::to_owned), access: PlaceAccess::Role(PlaceRole::Owner), filters: Vec::new() }; for (id, place_id, app_instance_id, name) in [ (10, "place-a", "app-1", "one"), (11, "place-a", "app-2", "two"), (12, "place-b", "app-3", "other"), ] { let response = execute_request_scoped( &engine, QueryRequest::new(id, quoted!("on studio_scope_test | insert {{name: {}}}", name)), Some(&context(place_id, Some(app_instance_id))), ); assert!(response.is_ok()); } let place_response = execute_request_scoped( &engine, QueryRequest::new(13, "on studio_scope_test | sort name"), Some(&context("place-a", None)), ); let QueryResponse::Ok { documents, .. } = place_response else { panic!("Place scoped query must succeed"); }; assert_eq!(documents.len(), 2); assert_eq!(documents[0].str_field("name"), Some("one")); assert_eq!(documents[1].str_field("name"), Some("two")); assert!(documents.iter().all(|document| document.str_field("_place") == Some("place-a"))); let app_response = execute_request_scoped( &engine, QueryRequest::new(14, "on studio_scope_test | sort name"), Some(&context("place-a", Some("app-1"))), ); let QueryResponse::Ok { documents, .. } = app_response else { panic!("AppInstance scoped query must succeed"); }; assert_eq!(documents.len(), 1); assert_eq!(documents[0].str_field("name"), Some("one")); }
+    #[test] fn place_only_query_scope_spans_instances_without_leaking_other_places() { let engine = app_bootstrap_test_engine(); let context = |place_id: &str, app_instance_id: Option<&str>| ExecutionContext { principal: Principal::Anonymous, place_id: place_id.to_owned(), app_instance_id: app_instance_id.map(str::to_owned), access: PlaceAccess::Role(PlaceRole::Owner), filters: Vec::new() }; for (id, place_id, app_instance_id, name) in [(10, "place-a", "app-1", "one"), (11, "place-a", "app-2", "two"), (12, "place-b", "app-3", "other")] { let response = execute_request_scoped(&engine, QueryRequest::new(id, quoted!("on studio_scope_test | insert {{name: {}}}", name)), Some(&context(place_id, Some(app_instance_id)))); assert!(response.is_ok()); } let place_response = execute_request_scoped(&engine, QueryRequest::new(13, "on studio_scope_test | sort name"), Some(&context("place-a", None))); let QueryResponse::Ok { documents, .. } = place_response else { panic!("Place scoped query must succeed"); }; assert_eq!(documents.len(), 2); assert_eq!(documents[0].str_field("name"), Some("one")); assert_eq!(documents[1].str_field("name"), Some("two")); assert!(documents.iter().all(|document| document.str_field("_place") == Some("place-a"))); let app_response = execute_request_scoped(&engine, QueryRequest::new(14, "on studio_scope_test | sort name"), Some(&context("place-a", Some("app-1")))); let QueryResponse::Ok { documents, .. } = app_response else { panic!("AppInstance scoped query must succeed"); }; assert_eq!(documents.len(), 1); assert_eq!(documents[0].str_field("name"), Some("one")); }
     #[test] fn file_sync_place_root_projection_is_definition_driven() { let declared = serde_json::json!({ "appId": "custom.files", "definition": { "id": "custom.files", "kind": "custom.anything", "files": {"projection": "place-root"} } }); assert!(file_sync_app_place_root_projection(&declared)); let serialized = serde_json::json!({ "definition": r#"{"files":{"projection":"place-root"}}"# }); assert!(file_sync_app_place_root_projection(&serialized)); let legacy_identity_only = serde_json::json!({ "appId": "system.files", "definition": {"kind": "system.files"} }); assert!(!file_sync_app_place_root_projection(&legacy_identity_only)); assert!(!file_sync_app_place_root_projection(&serde_json::json!({ "definition": {"files": {"projection": "app"}} }))); }
-    #[test] fn borrowed_partial_document_encodes_large_js_safe_integers_as_numbers() { let document = Document::from_fields([ ("created_at", Value::from(1_785_680_802_608_u64)), ("small", Value::from(42_u64)), ("negative", Value::from(-5_000_000_000_i64)), ]); let response = BorrowedPlainDocumentResponse { kind: "response", status: "partial", version: PROTOCOL_VERSION, id: RequestId::string("query-1").unwrap(), data: BorrowedDocument(&document), }; let payload = rmp_serde::to_vec_named(&response).unwrap(); let decoded: JsonValue = rmp_serde::from_slice(&payload).unwrap(); assert!(decoded["data"]["created_at"].is_f64()); assert!(decoded["data"]["negative"].is_f64()); assert!(decoded["data"]["small"].is_u64()); }
-    #[test] fn enrollment_grants_event_subscription_permission() { let query = enrollment_events_permission_query("identity-a", 42); let document: JsonValue = serde_json::from_str(query.strip_prefix("on _permissions | insert ").expect("an insert into _permissions")).unwrap(); assert_eq!( document, serde_json::json!({"identityId": "identity-a", "action": "events.subscribe", "resource": "*", "effect": "allow", "state": "active", "createdAt": 42}) ); }
-    #[test] fn wildcard_permission_authorizes_events_subscribe() { let storage = MemoryStorage::new(); let storage: Arc<dyn StorageEngine> = Arc::new(storage); let engine = Engine::new(storage); let insert = execute_request( &engine, QueryRequest::new( 1, r#"on _permissions | insert {identityId: "identity-a", action: "*", resource: "*", effect: "allow", state: "active"}"#, ), ); assert!(insert.is_ok()); let request = AuthorizationRequest { identity_id: "identity-a".to_owned(), action: AuthorizationAction::EventsSubscribe, resource: "*".to_owned(), }; assert!(permission_exists(&engine, &request)); }
+    #[test] fn borrowed_partial_document_encodes_large_js_safe_integers_as_numbers() { let document = Document::from_fields([("created_at", Value::from(1_785_680_802_608_u64)), ("small", Value::from(42_u64)), ("negative", Value::from(-5_000_000_000_i64))]); let response = BorrowedPlainDocumentResponse { kind: "response", status: "partial", version: PROTOCOL_VERSION, id: RequestId::string("query-1").unwrap(), data: BorrowedDocument(&document) }; let payload = rmp_serde::to_vec_named(&response).unwrap(); let decoded: JsonValue = rmp_serde::from_slice(&payload).unwrap(); assert!(decoded["data"]["created_at"].is_f64()); assert!(decoded["data"]["negative"].is_f64()); assert!(decoded["data"]["small"].is_u64()); }
+    #[test] fn enrollment_grants_event_subscription_permission() { let query = enrollment_events_permission_query("identity-a", 42); let document: JsonValue = serde_json::from_str(query.strip_prefix("on _permissions | insert ").expect("an insert into _permissions")).unwrap(); assert_eq!(document, serde_json::json!({"identityId": "identity-a", "action": "events.subscribe", "resource": "*", "effect": "allow", "state": "active", "createdAt": 42})); }
+    #[test] fn wildcard_permission_authorizes_events_subscribe() { let storage = MemoryStorage::new(); let storage: Arc<dyn StorageEngine> = Arc::new(storage); let engine = Engine::new(storage); let insert = execute_request(&engine, QueryRequest::new(1, r#"on _permissions | insert {identityId: "identity-a", action: "*", resource: "*", effect: "allow", state: "active"}"#)); assert!(insert.is_ok()); let request = AuthorizationRequest { identity_id: "identity-a".to_owned(), action: AuthorizationAction::EventsSubscribe, resource: "*".to_owned() }; assert!(permission_exists(&engine, &request)); }
     #[test] fn execute_request_uses_the_planner_cache() { let storage: Arc<dyn StorageEngine> = Arc::new(MemoryStorage::new()); let engine = Engine::new(storage); let query = "from users"; let first = execute_request(&engine, QueryRequest::new(1, query)); assert!(matches!(first, QueryResponse::Ok { .. })); assert_eq!(engine.planner_cache_stats().misses, 1); assert_eq!(engine.planner_cache_stats().hits, 0); let second = execute_request(&engine, QueryRequest::new(2, query)); assert!(matches!(second, QueryResponse::Ok { .. })); assert_eq!(engine.planner_cache_stats().misses, 1); assert_eq!(engine.planner_cache_stats().hits, 1); }
-    #[test] fn raw_query_results_include_document_id() { let storage = MemoryStorage::new(); let collection = CollectionId::parse("users").unwrap(); let id = crate::storage::UuidV7Generator::new().next_id(); let document = Arc::new(Document::from_fields([("name", Value::string("Alice"))])); let mut transaction = storage.begin().unwrap(); transaction.insert(&collection, id, document).unwrap(); transaction.commit().unwrap(); let storage: Arc<dyn StorageEngine> = Arc::new(storage); let engine = Engine::new(storage); let response = execute_request(&engine, QueryRequest::new(1, "from users")); let QueryResponse::Ok { documents, .. } = response else { panic!("query must succeed"); }; assert_eq!(documents.len(), 1); assert_eq!( documents[0].get("_id"), Some(&JsonValue::String(id.to_string())) ); assert_eq!( documents[0].get("name"), Some(&JsonValue::String("Alice".to_owned())) ); }
-    #[test] fn transformed_plans_do_not_expose_document_id() { let source = crate::query::PhysicalSource::collection_scan(CollectionId::parse("users").unwrap()); let plan = crate::query::PhysicalPlan::new( source, [crate::query::PhysicalOperator::select([ crate::query::ExpressionFieldPath::new(["name"]).unwrap(), ]) .unwrap()], ) .unwrap(); assert!(!exposes_document_id(&plan)); }
+    #[test] fn raw_query_results_include_document_id() { let storage = MemoryStorage::new(); let collection = CollectionId::parse("users").unwrap(); let id = crate::storage::UuidV7Generator::new().next_id(); let document = Arc::new(Document::from_fields([("name", Value::string("Alice"))])); let mut transaction = storage.begin().unwrap(); transaction.insert(&collection, id, document).unwrap(); transaction.commit().unwrap(); let storage: Arc<dyn StorageEngine> = Arc::new(storage); let engine = Engine::new(storage); let response = execute_request(&engine, QueryRequest::new(1, "from users")); let QueryResponse::Ok { documents, .. } = response else { panic!("query must succeed"); }; assert_eq!(documents.len(), 1); assert_eq!(documents[0].get("_id"), Some(&JsonValue::String(id.to_string()))); assert_eq!(documents[0].get("name"), Some(&JsonValue::String("Alice".to_owned()))); }
+    #[test] fn transformed_plans_do_not_expose_document_id() { let source = crate::query::PhysicalSource::collection_scan(CollectionId::parse("users").unwrap()); let plan = crate::query::PhysicalPlan::new(source, [crate::query::PhysicalOperator::select([crate::query::ExpressionFieldPath::new(["name"]).unwrap()]).unwrap()]).unwrap(); assert!(!exposes_document_id(&plan)); }
     #[test] fn parses_flexible_memory_limit_values() { let mib = 1024 * 1024; let gib = 1024 * mib; assert_eq!(parse_byte_size("TEST", "512M").unwrap(), 512 * mib); assert_eq!(parse_byte_size("TEST", "850m").unwrap(), 850 * mib); assert_eq!(parse_byte_size("TEST", "1G").unwrap(), gib); assert_eq!(parse_byte_size("TEST", "2GiB").unwrap(), 2 * gib); assert_eq!(parse_byte_size("TEST", "1.5G").unwrap(), 1536 * mib); assert_eq!(parse_byte_size("TEST", "512").unwrap(), 512 * mib); assert_eq!(parse_byte_size("TEST", "0.5G").unwrap(), 512 * mib); assert_eq!(parse_byte_size("TEST", "1024KiB").unwrap(), mib); }
     #[test] fn rejects_invalid_memory_limit_values() { for value in ["", "0", ".", "1.2.3G", "12T", "-1G"] { assert!(parse_byte_size("TEST", value).is_err(), "{value}"); } }
-    #[test] fn parses_supported_storage_backends() { assert_eq!( StorageBackend::parse("memory").expect("memory"), StorageBackend::Memory ); assert_eq!( StorageBackend::parse("glacier").expect("glacier"), StorageBackend::Glacier ); assert_eq!( StorageBackend::parse(" GLACIER ").expect("normalized glacier"), StorageBackend::Glacier ); assert_eq!(StorageBackend::Memory.as_str(), "memory"); assert_eq!(StorageBackend::Glacier.as_str(), "glacier"); assert!(StorageBackend::parse("glacier6").is_err()); assert!(StorageBackend::parse("redb").is_err()); }
-    #[test] fn rejects_unknown_storage_backend() { let error = StorageBackend::parse("sqlite").expect_err("must reject unknown backend"); assert!(matches!( error, DaemonError::InvalidStorageBackend { value } if value == "sqlite" )); }
+    #[test] fn parses_supported_storage_backends() { assert_eq!(StorageBackend::parse("memory").expect("memory"), StorageBackend::Memory); assert_eq!(StorageBackend::parse("glacier").expect("glacier"), StorageBackend::Glacier); assert_eq!(StorageBackend::parse(" GLACIER ").expect("normalized glacier"), StorageBackend::Glacier); assert_eq!(StorageBackend::Memory.as_str(), "memory"); assert_eq!(StorageBackend::Glacier.as_str(), "glacier"); assert!(StorageBackend::parse("glacier6").is_err()); assert!(StorageBackend::parse("redb").is_err()); }
+    #[test] fn rejects_unknown_storage_backend() { let error = StorageBackend::parse("sqlite").expect_err("must reject unknown backend"); assert!(matches!(error, DaemonError::InvalidStorageBackend { value } if value == "sqlite")); }
     #[test] fn adapts_official_ast_to_planner_pipeline() { let source = "from users | where active == true | inspect verbose"; let pipeline = parse_pipeline(source).expect("pipeline parses"); assert_eq!(pipeline.source(), "users"); assert_eq!(pipeline.len(), 2); assert_eq!(pipeline.stages[0].name().as_str(), "where"); assert_eq!(pipeline.stages[0].arguments, "active == true".into()); assert_eq!(pipeline.stages[1].name().as_str(), "inspect"); assert_eq!(pipeline.stages[1].arguments, "verbose".into()); }
-    #[test] fn preserves_qualified_collection_name() { let pipeline = parse_pipeline("from tenant.analytics.events | where active == true") .expect("pipeline parses"); assert_eq!(pipeline.source(), "tenant.analytics.events"); }
+    #[test] fn preserves_qualified_collection_name() { let pipeline = parse_pipeline("from tenant.analytics.events | where active == true").expect("pipeline parses"); assert_eq!(pipeline.source(), "tenant.analytics.events"); }
     #[test] fn preserves_stage_spans_from_official_ast() { let source = "from users | where active == true"; let pipeline = parse_pipeline(source).expect("pipeline parses"); let stage = &pipeline.stages[0]; assert_eq!(stage.span, crate::query::Span::new(11, source.len())); }
     #[test] fn rejects_query_without_source() { let error = parse_pipeline("where active == true").expect_err("must fail"); assert!(matches!(error, QueryTextError::Parse(_))); }
     #[test] fn rejects_empty_pipeline_segments() { let error = parse_pipeline("from users || where active").expect_err("must fail"); assert!(matches!(error, QueryTextError::Parse(_))); }
     #[test] fn accepts_identifier_stage_for_planner_validation() { let pipeline = parse_pipeline("from users | limit 10").expect("syntax parses"); assert_eq!(pipeline.len(), 1); assert_eq!(pipeline.stages[0].name().as_str(), "limit"); assert_eq!(pipeline.stages[0].arguments, "10".into()); }
     #[test] fn preserves_compound_stage_subpipelines() { let source = "from sales | pivot | rows region | columns month | values amount | aggregate sum | end"; let pipeline = parse_pipeline(source).expect("compound pipeline parses"); let stage = &pipeline.stages[0]; assert_eq!(stage.name().as_str(), "pivot"); assert!(stage.is_compound()); assert_eq!(stage.subpipeline().expect("pivot body").len(), 4); }
-    #[test] fn authenticated_keepalive_filter_is_added_once() { let mut types = vec!["sharing.*".to_owned()]; ensure_authenticated_keepalive_type(&mut types); ensure_authenticated_keepalive_type(&mut types); assert_eq!( types, vec!["sharing.*".to_owned(), "core.heartbeat".to_owned()] ); }
-    #[test] fn authenticated_keepalive_filter_respects_wildcards() { for mut types in [ vec!["*".to_owned()], vec!["core.*".to_owned()], vec!["core.heartbeat".to_owned()], ] { ensure_authenticated_keepalive_type(&mut types); assert_eq!(types.len(), 1); } }
+    #[test] fn authenticated_keepalive_filter_is_added_once() { let mut types = vec!["sharing.*".to_owned()]; ensure_authenticated_keepalive_type(&mut types); ensure_authenticated_keepalive_type(&mut types); assert_eq!(types, vec!["sharing.*".to_owned(), "core.heartbeat".to_owned()]); }
+    #[test] fn authenticated_keepalive_filter_respects_wildcards() { for mut types in [vec!["*".to_owned()], vec!["core.*".to_owned()], vec!["core.heartbeat".to_owned()]] { ensure_authenticated_keepalive_type(&mut types); assert_eq!(types.len(), 1); } }
     #[test] fn auth_is_fabric_level_not_place_assignable() { assert!(valid_resource_capability("auth")); assert!(!place_resource_capability_allowed("auth")); assert!(place_resource_capability_allowed("files")); assert!(place_resource_capability_allowed("custom.capability")); }
     #[test] fn fabric_default_store_is_created_and_updated_explicitly() { let engine = app_bootstrap_test_engine(); let first = vec![serde_json::json!({ "identityId": "identity-a", "deviceId": "device-a", "capability": "database", "role": "provider" })]; save_fabric_defaults(Cx { engine: &engine, id: 1.into() }, &first).expect("first fabric default persists"); assert_eq!(load_fabric_defaults(Cx { engine: &engine, id: 2.into() }).unwrap(), first); let second = vec![serde_json::json!({ "identityId": "identity-b", "deviceId": "device-b", "capability": "database", "role": "provider" })]; save_fabric_defaults(Cx { engine: &engine, id: 3.into() }, &second).expect("fabric default updates"); assert_eq!(load_fabric_defaults(Cx { engine: &engine, id: 4.into() }).unwrap(), second); }
-    #[test] fn shared_resource_assignment_logic_keeps_files_axes_orthogonal() { let assignments = upsert_resource_assignment( Vec::new(), "admin", "identity-a", "device-a", "files", None, Some("primary"), Some("provider"), ).expect("files default is valid"); assert_eq!(assignments.len(), 1); assert_eq!(resource_assignment_service_role(&assignments[0]), Some("primary")); assert_eq!(resource_assignment_storage_role(&assignments[0]), Some("provider")); let updated = upsert_resource_assignment( assignments, "admin", "identity-a", "device-a", "files", None, Some("replica"), None, ).expect("service role can change without erasing storage role"); assert_eq!(resource_assignment_service_role(&updated[0]), Some("replica")); assert_eq!(resource_assignment_storage_role(&updated[0]), Some("provider")); }
+    #[test] fn shared_resource_assignment_logic_keeps_files_axes_orthogonal() { let assignments = upsert_resource_assignment(Vec::new(), "admin", "identity-a", "device-a", "files", None, Some("primary"), Some("provider")).expect("files default is valid"); assert_eq!(assignments.len(), 1); assert_eq!(resource_assignment_service_role(&assignments[0]), Some("primary")); assert_eq!(resource_assignment_storage_role(&assignments[0]), Some("provider")); let updated = upsert_resource_assignment(assignments, "admin", "identity-a", "device-a", "files", None, Some("replica"), None).expect("service role can change without erasing storage role"); assert_eq!(resource_assignment_service_role(&updated[0]), Some("replica")); assert_eq!(resource_assignment_storage_role(&updated[0]), Some("provider")); }
 }

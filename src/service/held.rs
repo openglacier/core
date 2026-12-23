@@ -262,36 +262,13 @@ mod tests {
         fit(&intent, &definition, &catalog, &held, &ends, Lang::Fr)
     }
     /// A Place without a budget compares with the year before when it has it, with nothing else.
-    #[test] fn a_budget_the_place_lacks_gives_way_to_the_year_before() {
-        let catalog = Catalog::new(&json!({"collections": [{"name": "finance", "fields": [{"name": "date", "type": "month"}]}]}), &[json!({"id": "ca", "label_fr": "CA"})], "2022-12").unwrap();
-        let intent = Intent::parse("but: comparer\nmesures: ca\ncmp: budget\nblocs: ecarts, objectif", None);
-        let definition = compile(&intent, &catalog, Lang::Fr).unwrap().definition;
-        let end = month_index("2022-12").unwrap();
-        let of = |shifts: &[i64]| { let mut held = Held { latest: Some(end), ..Held::default() }; for probe in probes(&intent, &definition, &catalog, Some(end), None) { assert_eq!(probe.params["shifts"], json!([-12, 0])); held.add(&probe, &shifts.iter().map(|shift| json!({"scenario": ACTUAL, "shift": shift, "ca": 5})).collect::<Vec<_>>(), |_| None); } kept(fit(&intent, &definition, &catalog, &held, &[("finance".into(), "2022-12".into())], Lang::Fr)) };
-        let (before, notes) = of(&[-12, 0]);
-        assert_eq!((before.cmp.as_str(), before.blocs.as_slice(), notes.as_str()), ("n1", &["ecarts".to_owned()][..], "Aucun budget dans la Place : comparaison avec N-1."));
-        let (alone, notes) = of(&[0]);
-        assert_eq!((alone.cmp.as_str(), alone.blocs.len(), notes.as_str()), ("aucun", 0, "Aucun budget dans la Place : pas de comparaison."));
-    }
+    #[test] fn a_budget_the_place_lacks_gives_way_to_the_year_before() { let catalog = Catalog::new(&json!({"collections": [{"name": "finance", "fields": [{"name": "date", "type": "month"}]}]}), &[json!({"id": "ca", "label_fr": "CA"})], "2022-12").unwrap(); let intent = Intent::parse("but: comparer\nmesures: ca\ncmp: budget\nblocs: ecarts, objectif", None); let definition = compile(&intent, &catalog, Lang::Fr).unwrap().definition; let end = month_index("2022-12").unwrap(); let of = |shifts: &[i64]| { let mut held = Held { latest: Some(end), ..Held::default() }; for probe in probes(&intent, &definition, &catalog, Some(end), None) { assert_eq!(probe.params["shifts"], json!([-12, 0])); held.add(&probe, &shifts.iter().map(|shift| json!({"scenario": ACTUAL, "shift": shift, "ca": 5})).collect::<Vec<_>>(), |_| None); } kept(fit(&intent, &definition, &catalog, &held, &[("finance".into(), "2022-12".into())], Lang::Fr)) }; let (before, notes) = of(&[-12, 0]); assert_eq!((before.cmp.as_str(), before.blocs.as_slice(), notes.as_str()), ("n1", &["ecarts".to_owned()][..], "Aucun budget dans la Place : comparaison avec N-1.")); let (alone, notes) = of(&[0]); assert_eq!((alone.cmp.as_str(), alone.blocs.len(), notes.as_str()), ("aucun", 0, "Aucun budget dans la Place : pas de comparaison.")); }
     fn kept(fit: Fit) -> (Intent, String) { match fit { Fit::Shown(intent, notes) => (*intent, notes.join(" ")), Fit::Absent(text) => panic!("{text}") } }
 
     const ALL: &[&str] = &["amount", "cost", "client"];
     const ASKED: &str = "but: comparer\nmesures: ventes.amount, ventes.cost\ndims: ventes.client\ncmp: n1\nblocs: ecarts";
 
-    #[test] fn the_model_reads_only_the_tables_with_rows_and_the_fields_with_values() {
-        let table = |name: &str| json!({"name": name, "fields": [{"name": "date"}, {"name": "client", "role": "axis"}, {"name": "age", "role": "measure"}, {"name": "value", "role": "measure"}, {"name": "rate", "role": "measure", "aggregate": "ratio", "num": "age", "den": "value"}]});
-        let mut schema = json!({"collections": [table("ventes"), table("vide"), {"name": "clients", "fields": [{"name": "code", "role": "axis"}]}], "templates": [{"name": "aging", "instanceId": "i"}, {"name": "kpis"}]});
-        assert!(filled_query(&schema, "ventes", schema["collections"][0]["fields"].as_array().unwrap(), "").ends_with("| max date as date | max client? as client | max age? as age | min age? as _min_age | max value? as value | min value? as _min_value | end"));
-        let read = filled(&schema, &[("ventes".into(), json!({"date": "2026-09", "client": "C1", "age": null, "_min_age": null, "value": 0, "_min_value": -5}))]);
-        let names = |at: usize| read["collections"][at]["fields"].as_array().unwrap().iter().map(|field| field.string_field("name")).collect::<Vec<_>>();
-        assert_eq!((read["collections"].as_array().unwrap().len(), names(0), names(1)), (2, vec!["date".to_owned(), "client".into(), "value".into()], vec!["code".to_owned()]));
-        assert_eq!(filled(&schema, &[]), schema);
-        // A block of an App is offered when a table of its App holds one of the fields it needs.
-        schema["collections"][0]["owner"] = json!({"instanceId": "i"});
-        schema["templates"][0]["reads"] = json!(["age"]);
-        let offered = |age: JsonValue| filled(&schema, &[("ventes".into(), json!({"date": "2026-09", "age": age}))])["templates"].as_array().unwrap().len();
-        assert_eq!((offered(JsonValue::Null), offered(json!(12))), (1, 2));
-    }
+    #[test] fn the_model_reads_only_the_tables_with_rows_and_the_fields_with_values() { let table = |name: &str| json!({"name": name, "fields": [{"name": "date"}, {"name": "client", "role": "axis"}, {"name": "age", "role": "measure"}, {"name": "value", "role": "measure"}, {"name": "rate", "role": "measure", "aggregate": "ratio", "num": "age", "den": "value"}]}); let mut schema = json!({"collections": [table("ventes"), table("vide"), {"name": "clients", "fields": [{"name": "code", "role": "axis"}]}], "templates": [{"name": "aging", "instanceId": "i"}, {"name": "kpis"}]}); assert!(filled_query(&schema, "ventes", schema["collections"][0]["fields"].as_array().unwrap(), "").ends_with("| max date as date | max client? as client | max age? as age | min age? as _min_age | max value? as value | min value? as _min_value | end")); let read = filled(&schema, &[("ventes".into(), json!({"date": "2026-09", "client": "C1", "age": null, "_min_age": null, "value": 0, "_min_value": -5}))]); let names = |at: usize| read["collections"][at]["fields"].as_array().unwrap().iter().map(|field| field.string_field("name")).collect::<Vec<_>>(); assert_eq!((read["collections"].as_array().unwrap().len(), names(0), names(1)), (2, vec!["date".to_owned(), "client".into(), "value".into()], vec!["code".to_owned()])); assert_eq!(filled(&schema, &[]), schema); /* A block of an App is offered when a table of its App holds one of the fields it needs. */ schema["collections"][0]["owner"] = json!({"instanceId": "i"}); schema["templates"][0]["reads"] = json!(["age"]); let offered = |age: JsonValue| filled(&schema, &[("ventes".into(), json!({"date": "2026-09", "age": age}))])["templates"].as_array().unwrap().len(); assert_eq!((offered(JsonValue::Null), offered(json!(12))), (1, 2)); }
     #[test] fn data_that_hold_everything_leave_the_app_as_asked() { let (intent, notes) = kept(fitted(ASKED, &[("2025-09", ALL), ("2026-09", ALL)])); assert_eq!((notes.as_str(), intent.cmp.as_str(), intent.mesures.len()), ("", "n1", 2)); }
     #[test] fn a_comparison_without_data_is_taken_off_and_told() { let (intent, notes) = kept(fitted(ASKED, &[("2026-09", ALL)])); assert_eq!((intent.cmp.as_str(), intent.blocs.len()), ("aucun", 0)); assert!(notes.contains("septembre 2025"), "{notes}"); }
     #[test] fn a_period_past_the_data_shows_their_last_month() { let (intent, notes) = kept(fitted(&ASKED.replace("cmp: n1", "periode: 2027-03\ncmp: aucun"), &[("2026-08", ALL), ("2026-09", ALL)])); assert_eq!(intent.periode, "2026-09"); assert!(notes.contains("s'arrêtent à septembre 2026"), "{notes}"); }

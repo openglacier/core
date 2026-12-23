@@ -22,10 +22,7 @@ pub(super) struct GlacierLoad {
 }
 
 /// Rows of a batch: its columns, shared by the groups its rows go to, and the rows.
-struct Piece {
-    columns: Arc<Vec<(FieldName, LoadCells)>>,
-    rows: std::ops::Range<usize>,
-}
+struct Piece { columns: Arc<Vec<(FieldName, LoadCells)>>, rows: std::ops::Range<usize> }
 
 /// The keys and the rows of one group.
 type Group = (Vec<u128>, Vec<Piece>);
@@ -65,19 +62,14 @@ impl GlacierLoad {
         let (mut pieces, mut left) = (Vec::new(), rows);
         while left > 0 {
             let Some(first) = self.pending.front_mut() else { return Err(StorageError::backend("Glacier load lost rows")) };
-            if first.rows.len() <= left {
-                left -= first.rows.len();
-                pieces.extend(self.pending.pop_front());
-            } else {
+            if first.rows.len() <= left { left -= first.rows.len(); pieces.extend(self.pending.pop_front()); } else {
                 pieces.push(Piece { columns: Arc::clone(&first.columns), rows: first.rows.start..first.rows.start + left });
                 first.rows.start += left;
                 left = 0;
             }
         }
         let Some((groups, _)) = &self.writer else { return Err(StorageError::backend("Glacier load already ended")) };
-        if groups.send((keys, pieces)).is_ok() {
-            return Ok(());
-        }
+        if groups.send((keys, pieces)).is_ok() { return Ok(()); }
         // The writer stopped: its error.
         self.join().and_then(|_| Err(StorageError::backend("Glacier load writer stopped")))
     }
@@ -93,18 +85,14 @@ impl GlacierLoad {
 impl Writer {
     /// Writes one group, in a new segment past `segment_rows`.
     fn write(&mut self, keys: &[u128], pieces: &[Piece]) -> StorageResult<()> {
-        if self.current.as_ref().is_some_and(|segment| segment.rows() >= self.store.inner.limits.segment_rows) {
-            self.close()?;
-        }
+        if self.current.as_ref().is_some_and(|segment| segment.rows() >= self.store.inner.limits.segment_rows) { self.close()?; }
         if self.current.is_none() {
             let number = { let mut writer = self.store.writer()?; writer.next_file += 1; writer.next_file - 1 };
             self.spilled.segments.push(number);
             self.current = Some(SegmentWriter::create(&segment_path(&self.store.inner.dir, number), self.collection.as_str())?);
         }
         let pieces = pieces.iter().map(|piece| piece.columns.iter().map(|(name, cells)| (name, cells, piece.rows.clone())).collect()).collect::<Vec<_>>();
-        if let Some(segment) = self.current.as_mut() {
-            segment.push_columns(keys, &pieces)?;
-        }
+        if let Some(segment) = self.current.as_mut() { segment.push_columns(keys, &pieces)?; }
         if let Some(counts) = self.counts.as_mut() {
             // Each row adds a document of the owner its texts `_place` and `_app_instance` name.
             for piece in &pieces {
@@ -135,26 +123,18 @@ impl StorageLoad for GlacierLoad {
     fn push(&mut self, batch: ColumnBatch) -> StorageResult<()> {
         batch.check()?;
         self.keys.extend(self.ids.reserve(batch.rows).map(|id| key(&id)));
-        if batch.rows > 0 {
-            self.pending.push_back(Piece { columns: Arc::new(batch.columns), rows: 0..batch.rows });
-        }
-        while self.keys.len() >= GROUP_ROWS {
-            self.write(GROUP_ROWS)?;
-        }
+        if batch.rows > 0 { self.pending.push_back(Piece { columns: Arc::new(batch.columns), rows: 0..batch.rows }); }
+        while self.keys.len() >= GROUP_ROWS { self.write(GROUP_ROWS)?; }
         Ok(())
     }
 
     fn finish(mut self: Box<Self>) -> StorageResult<CommitResult> {
-        if !self.keys.is_empty() {
-            self.write(self.keys.len())?;
-        }
+        if !self.keys.is_empty() { self.write(self.keys.len())?; }
         let mut writer = self.join()?;
         writer.close()?;
         let spilled = std::mem::take(&mut writer.spilled);
         let rows = u64::try_from(spilled.live).unwrap_or(0);
-        if rows == 0 {
-            return Ok(CommitResult::default());
-        }
+        if rows == 0 { return Ok(CommitResult::default()); }
         let spilled = Spilled { collections: BTreeMap::from([(writer.collection.clone(), spilled)]), deletes: Vec::new(), counts: writer.counts.take().unwrap_or_default() };
         writer.store.commit_spilled(None, spilled, CommitResult::new(rows, 0, 0))
     }
@@ -170,8 +150,6 @@ impl Drop for GlacierLoad {
 impl Drop for Writer {
     fn drop(&mut self) {
         drop(self.current.take());
-        for number in &self.spilled.segments {
-            let _ = std::fs::remove_file(segment_path(&self.store.inner.dir, *number));
-        }
+        for number in &self.spilled.segments { let _ = std::fs::remove_file(segment_path(&self.store.inner.dir, *number)); }
     }
 }

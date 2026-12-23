@@ -37,10 +37,7 @@ const MINUTES_ONLY: [&str; 2] = ["core.health", "ping"];
 /// generation.
 const STATISTICS: [&str; 8] = ["scanned", "returned", "inserted", "replaced", "deleted", "promptTokens", "cachedPromptTokens", "completionTokens"];
 
-crate::helpers::named! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Level { Off => "off", Summary => "summary", All => "all" }
-}
+crate::helpers::named! { #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub(super) enum Level { Off => "off", Summary => "summary", All => "all" } }
 
 impl Level {
     fn parse(value: &str) -> Option<Self> {

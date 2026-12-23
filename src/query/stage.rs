@@ -13,11 +13,7 @@ use super::execution_properties::{CardinalityEffect, Effect, Flow, Shape};
 crate::helpers::named! {
 /// What a stage form accepts after its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Arguments {
-    Forbidden => "forbidden",
-    Optional => "optional",
-    Required => "required",
-}
+pub enum Arguments { Forbidden => "forbidden", Optional => "optional", Required => "required" }
 }
 
 crate::helpers::named! {
@@ -53,13 +49,11 @@ pub struct StageEntry {
 impl StageEntry {
     /// Nothing may follow the stage: it writes, or its output is not a row stream.
     #[must_use]
-    pub const fn is_terminal(&self) -> bool {
-        matches!(self.effect, Effect::Write) || !matches!(self.shape, Shape::Linear)
-    }
+    pub const fn is_terminal(&self) -> bool { matches!(self.effect, Effect::Write) || !matches!(self.shape, Shape::Linear) }
 }
 
 macro_rules! stage_definitions {
-    ($( $stage:ident => $name:literal [$($alias:literal),*], simple $simple:ident, compound $compound:ident, $placement:ident, $effect:ident, $flow:ident, $cardinality:ident, $shape:ident, $summary:literal; )*) => {
+    ($($stage:ident => $name:literal [$($alias:literal),*], simple $simple:ident, compound $compound:ident, $placement:ident, $effect:ident, $flow:ident, $cardinality:ident, $shape:ident, $summary:literal;)*) => {
         /// A built-in stage.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Stage { $($stage,)* }
@@ -120,22 +114,13 @@ stage_definitions! {
 impl Stage {
     /// The stage named `name` or one of its aliases.
     #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
-        STAGE_CATALOG
-            .iter()
-            .find(|entry| entry.name == name || entry.aliases.contains(&name))
-            .map(|entry| entry.stage)
-    }
+    pub fn parse(name: &str) -> Option<Self> { STAGE_CATALOG.iter().find(|entry| entry.name == name || entry.aliases.contains(&name)).map(|entry| entry.stage) }
 
     #[must_use]
-    pub fn entry(self) -> &'static StageEntry {
-        &STAGE_CATALOG[self as usize]
-    }
+    pub fn entry(self) -> &'static StageEntry { &STAGE_CATALOG[self as usize] }
 
     #[must_use]
-    pub fn name(self) -> &'static str {
-        self.entry().name
-    }
+    pub fn name(self) -> &'static str { self.entry().name }
 }
 
 /// Validated stage name.
@@ -148,47 +133,28 @@ impl StageName {
     /// # Errors
     ///
     /// Returns an error when the name is empty or invalid.
-    pub fn parse(name: impl AsRef<str>) -> Result<Self, StageNameError> {
-        let name = name.as_ref();
-
-        validate_stage_name(name)?;
-
-        Ok(Self(Arc::from(name)))
-    }
+    pub fn parse(name: impl AsRef<str>) -> Result<Self, StageNameError> { let name = name.as_ref(); validate_stage_name(name)?; Ok(Self(Arc::from(name))) }
 
     /// Returns the stage name.
     #[must_use]
     #[inline]
-    pub fn as_str(&self) -> &str {
-        self.0.as_ref()
-    }
+    pub fn as_str(&self) -> &str { self.0.as_ref() }
 }
 
 impl AsRef<str> for StageName {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
+    fn as_ref(&self) -> &str { self.as_str() }
 }
 
 impl Borrow<str> for StageName {
-    fn borrow(&self) -> &str {
-        self.as_str()
-    }
+    fn borrow(&self) -> &str { self.as_str() }
 }
 
 impl fmt::Debug for StageName {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("StageName")
-            .field(&self.as_str())
-            .finish()
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.debug_tuple("StageName").field(&self.as_str()).finish() }
 }
 
 impl fmt::Display for StageName {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_str(self.as_str()) }
 }
 
 crate::helpers::described! {
@@ -206,18 +172,12 @@ impl std::error::Error for StageNameError {}
 fn validate_stage_name(name: &str) -> Result<(), StageNameError> {
     let mut characters = name.char_indices();
 
-    let Some((_, first)) = characters.next() else {
-        return Err(StageNameError::EmptyName);
-    };
+    let Some((_, first)) = characters.next() else { return Err(StageNameError::EmptyName); };
 
-    if !crate::helpers::is_identifier_start(first) {
-        return Err(StageNameError::InvalidNameStart { character: first });
-    }
+    if !crate::helpers::is_identifier_start(first) { return Err(StageNameError::InvalidNameStart { character: first }); }
 
     for (index, character) in characters {
-        if !crate::helpers::is_identifier_continue(character) {
-            return Err(StageNameError::InvalidNameCharacter { index, character });
-        }
+        if !crate::helpers::is_identifier_continue(character) { return Err(StageNameError::InvalidNameCharacter { index, character }); }
     }
 
     Ok(())
@@ -231,7 +191,7 @@ mod tests {
     #[test] fn rejects_empty_stage_name() { let error = StageName::parse("").expect_err("empty name must fail"); assert_eq!(error, StageNameError::EmptyName); }
     #[test] fn rejects_invalid_stage_name_start() { let error = StageName::parse("2stage").expect_err("name must fail"); assert_eq!(error, StageNameError::InvalidNameStart { character: '2' }); }
     #[test] fn rejects_invalid_stage_name_character() { let error = StageName::parse("my-stage").expect_err("name must fail"); assert_eq!(error, StageNameError::InvalidNameCharacter { index: 2, character: '-' }); }
-    #[test] fn stage_name_is_case_sensitive() { assert_ne!( StageName::parse("where").unwrap(), StageName::parse("Where").unwrap(), ); }
+    #[test] fn stage_name_is_case_sensitive() { assert_ne!(StageName::parse("where").unwrap(), StageName::parse("Where").unwrap()); }
 
     #[test] fn catalogue_is_indexed_by_stage_and_names_are_unique() { let mut names = Vec::new(); for (index, entry) in STAGE_CATALOG.iter().enumerate() { assert_eq!(entry.stage as usize, index); assert!(entry.simple.is_some() || entry.compound.is_some(), "{}", entry.name); names.push(entry.name); names.extend(entry.aliases); } let count = names.len(); names.sort_unstable(); names.dedup(); assert_eq!(names.len(), count); assert_eq!(Stage::parse("project"), Some(Stage::Select)); assert_eq!(Stage::parse("frobnicate"), None); }
 

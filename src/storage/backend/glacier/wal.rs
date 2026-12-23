@@ -11,23 +11,24 @@
 //! bad record followed by a valid later one is corruption, and the store
 //! refuses to open rather than cut the valid commits behind it
 //! ([`replay_store_log`]).
+//!
+//! A log kept by the history ([`super::history`]) is compressed whole by zstd once archived ([`compress`]): a zstd
+//! frame, told by its first bytes, which no record starts with (they would be its length, 4 GB). It reads as before.
 
-use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{ fs::{File, OpenOptions}, io::Write, path::{Path, PathBuf}, sync::Arc };
 
 use super::{
+    encoding::ZSTD_LEVEL,
     codec::{checksum, corrupt, decode_document, encode_document, put_bytes, put_u32, put_u64, put_u8, put_var, decode_document_fields, document_holds, skip_document, Reader},
     segment::io_error,
 };
-use crate::{model::Document, storage::{CollectionId, DocumentId, DocumentVersion, StorageResult}};
+use crate::{model::{Document, Value}, storage::{CollectionId, DocumentId, DocumentVersion, KeyUsage, StorageResult}};
 
 const OP_PUT: u8 = 0;
 const OP_DELETE: u8 = 1;
 const HEADER_BYTES: usize = 12;
+/// First bytes of a zstd frame.
+pub(super) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
 /// One logged mutation.
 #[derive(Clone, Debug)]
@@ -45,11 +46,7 @@ pub(super) fn wal_file_name(sequence: u64) -> String { format!("wal-{sequence:08
 /// The log file. Commits encode their records ([`Wal::record`]); the store writes and syncs those of several
 /// commits at once ([`super::GlacierBackend::sync_log`]).
 #[derive(Debug)]
-pub(super) struct Wal {
-    path: PathBuf,
-    file: Arc<File>,
-    bytes: u64,
-}
+pub(super) struct Wal { path: PathBuf, file: Arc<File>, bytes: u64 }
 
 impl Wal {
     pub(super) fn open(path: &Path, valid_len: u64) -> StorageResult<Self> {
@@ -126,6 +123,24 @@ pub(super) fn encode_record(generation: u64, entries: &[LogEntry]) -> StorageRes
     }
 }
 
+/// The records `raw` of a log as one zstd frame with its checksum, read back before it is returned: it replaces the
+/// only copy of a past.
+pub(super) fn compress(raw: &[u8]) -> StorageResult<Vec<u8>> {
+    let failed = |error| io_error("compress log", Path::new("hist"))(error);
+    let mut compressor = zstd::bulk::Compressor::new(ZSTD_LEVEL).map_err(failed)?;
+    compressor.include_checksum(true).map_err(failed)?;
+    let packed = compressor.compress(raw).map_err(failed)?;
+    if zstd::bulk::decompress(&packed, raw.len()).map_err(failed)? != raw { return Err(corrupt("compressed log")); }
+    Ok(packed)
+}
+
+/// The records of a log, decompressed when they are, and the bytes of its file.
+fn read_log(path: &Path) -> StorageResult<(Vec<u8>, u64)> {
+    let bytes = std::fs::read(path).map_err(io_error("read wal", path))?;
+    let stored = bytes.len() as u64;
+    Ok((if bytes.starts_with(&ZSTD_MAGIC) { zstd::decode_all(&bytes[..]).map_err(io_error("decompress log", path))? } else { bytes }, stored))
+}
+
 /// Reads every complete record; returns them with the valid byte length.
 pub(super) fn replay(path: &Path) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u64)> { replay_only(path, None) }
 
@@ -135,12 +150,15 @@ pub(super) fn replay(path: &Path) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u
 /// with [`skipped`] in place of theirs: they keep the positions of their record.
 /// With `fields`, the documents kept hold only these top-level fields (the others read past undecoded).
 pub(super) fn replay_collection(path: &Path, collection: &CollectionId, scope: &[(String, String)], fields: Option<&[String]>) -> StorageResult<Vec<(u64, Vec<LogEntry>)>> {
-    Ok(replay_only(path, Some(Only { collection, scope, fields }))?.0.into_iter().filter(|(_, entries)| !entries.is_empty()).collect())
+    Ok(replay_only(path, Some(Only { collection: Some(collection), scope, fields }))?.0.into_iter().filter(|(_, entries)| !entries.is_empty()).collect())
 }
 
-/// What a replay of one collection keeps: see [`replay_collection`].
+/// The records of an archived log, the documents holding only the top-level `fields`.
+pub(super) fn replay_fields(path: &Path, fields: &[String]) -> StorageResult<Vec<(u64, Vec<LogEntry>)>> { Ok(replay_only(path, Some(Only { collection: None, scope: &[], fields: Some(fields) }))?.0) }
+
+/// What a replay keeps: see [`replay_collection`] (`None`: of every collection) and [`replay_fields`].
 #[derive(Clone, Copy)]
-struct Only<'a> { collection: &'a CollectionId, scope: &'a [(String, String)], fields: Option<&'a [String]> }
+struct Only<'a> { collection: Option<&'a CollectionId>, scope: &'a [(String, String)], fields: Option<&'a [String]> }
 
 /// The document a scoped replay gives a put of another Place: one shared empty document, told by its address.
 pub(super) fn skipped() -> Arc<Document> {
@@ -149,36 +167,62 @@ pub(super) fn skipped() -> Arc<Document> {
 }
 
 fn replay_only(path: &Path, only: Option<Only<'_>>) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u64)> {
-    let mut bytes = Vec::new();
-    match File::open(path) {
-        Ok(mut file) => { file.read_to_end(&mut bytes).map_err(io_error("read wal", path))?; }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
-        Err(error) => return Err(io_error("open wal", path)(error)),
-    }
     let mut records = Vec::new();
+    let (bytes, _) = read_log(path)?;
+    let valid = read_records(&bytes, |payload| decode_record(payload, only).map(|record| records.push(record)))?;
+    Ok((records, valid))
+}
+
+/// Bytes of a log per text of the top-level field `key` of the documents put, read without decoding them; under ""
+/// what names none: the other documents, the deletes and the framing. They add up to the file: those of a compressed
+/// one are shared as in its records.
+pub(super) fn usage(path: &Path, key: &str) -> StorageResult<KeyUsage> {
+    let (mut usage, fields) = (KeyUsage::new(), [key.to_owned()]);
+    let (bytes, stored) = read_log(path)?;
+    read_records(&bytes, |payload| {
+        let mut reader = Reader::new(payload);
+        reader.u64()?;
+        for _ in 0..reader.len()? {
+            let before = reader.remaining();
+            let op = reader.u8()?;
+            reader.bytes()?;
+            reader.take(16)?;
+            reader.var()?;
+            if op != OP_PUT { continue; }
+            let document = decode_document_fields(&mut reader, &fields)?;
+            let Some(name) = document.get(key).and_then(Value::as_str) else { continue };
+            let bytes = (before - reader.remaining()) as u64;
+            match usage.get_mut(name) { Some(total) => *total += bytes, None => { usage.insert(name.to_owned(), bytes); } }
+        }
+        Ok(())
+    })?;
+    for total in usage.values_mut() { *total = (u128::from(*total) * u128::from(stored) / bytes.len().max(1) as u128) as u64; }
+    let rest = stored.saturating_sub(usage.values().sum());
+    *usage.entry(String::new()).or_default() += rest;
+    Ok(usage)
+}
+
+/// Hands `visit` the payload of each complete record, up to the first one it cannot read; returns the valid length.
+fn read_records(bytes: &[u8], mut visit: impl FnMut(&[u8]) -> StorageResult<()>) -> StorageResult<u64> {
     let mut at = 0usize;
     while bytes.len() - at >= HEADER_BYTES {
         let mut header = Reader::new(&bytes[at..at + HEADER_BYTES]);
         let len = header.u32()? as usize;
         let expected = header.u64()?;
         let Some(payload) = bytes.get(at + HEADER_BYTES..at + HEADER_BYTES + len) else { break };
-        if checksum(payload) != expected {
-            break;
-        }
-        let Ok(record) = decode_record(payload, only) else { break };
-        records.push(record);
+        if checksum(payload) != expected { break; }
+        if visit(payload).is_err() { break; }
         at += HEADER_BYTES + len;
     }
-    Ok((records, at as u64))
+    Ok(at as u64)
 }
 
 /// [`replay`] for the log a store opens on (commits after `base`): a bad
 /// record with a valid later record behind it is an error, not a torn tail.
 pub(super) fn replay_store_log(path: &Path, base: u64) -> StorageResult<(Vec<(u64, Vec<LogEntry>)>, u64)> {
+    if !path.exists() { return Ok((Vec::new(), 0)); }
     let (records, valid) = replay(path)?;
-    if std::fs::metadata(path).map_or(true, |metadata| metadata.len() <= valid) {
-        return Ok((records, valid));
-    }
+    if std::fs::metadata(path).map_or(true, |metadata| metadata.len() <= valid) { return Ok((records, valid)); }
     let bytes = std::fs::read(path).map_err(io_error("read wal", path))?;
     let after = records.last().map_or(base, |record| record.0);
     if let Some((offset, generation)) = later_record(&bytes, valid as usize + 1, after) {
@@ -197,17 +241,11 @@ fn later_record(bytes: &[u8], from: usize, after: u64) -> Option<(usize, u64)> {
     for at in from..bytes.len().saturating_sub(HEADER_BYTES + 8) + 1 {
         let len = u32::from_le_bytes(bytes[at..at + 4].try_into().ok()?) as usize;
         let Some(payload) = bytes.get(at + HEADER_BYTES..(at + HEADER_BYTES).checked_add(len)?) else { continue };
-        if payload.len() < 8 {
-            continue;
-        }
+        if payload.len() < 8 { continue; }
         let generation = u64::from_le_bytes(payload[..8].try_into().ok()?);
-        if generation <= after || generation > most {
-            continue;
-        }
+        if generation <= after || generation > most { continue; }
         let expected = u64::from_le_bytes(bytes[at + 4..at + HEADER_BYTES].try_into().ok()?);
-        if checksum(payload) == expected && decode_record(payload, None).is_ok() {
-            return Some((at, generation));
-        }
+        if checksum(payload) == expected && decode_record(payload, None).is_ok() { return Some((at, generation)); }
     }
     None
 }
@@ -223,7 +261,7 @@ fn decode_record(payload: &[u8], only: Option<Only<'_>>) -> StorageResult<(u64, 
         let op = reader.u8()?;
         let name = reader.bytes()?;
         if let Some(Only { collection, scope, .. }) = only {
-            let other = collection.as_str().as_bytes() != name;
+            let other = collection.is_some_and(|collection| collection.as_str().as_bytes() != name);
             if other || (op == OP_PUT && !scope.is_empty()) {
                 let mut at = reader;
                 at.take(16)?;
@@ -234,13 +272,9 @@ fn decode_record(payload: &[u8], only: Option<Only<'_>>) -> StorageResult<(u64, 
                     let id = DocumentId::from_bytes(entry.take(16)?.try_into().map_err(|_| corrupt("wal id"))?);
                     let version = DocumentVersion::new(entry.var()?);
                     reader = entry;
-                    match op {
-                        OP_PUT => skip_document(&mut reader)?,
-                        OP_DELETE => {}
-                        _ => return Err(corrupt("wal op")),
-                    }
-                    if !other {
-                        entries.push(LogEntry::Put { collection: (*collection).clone(), id, version, document: skipped() });
+                    match op { OP_PUT => skip_document(&mut reader)?, OP_DELETE => {} _ => return Err(corrupt("wal op")) }
+                    if let Some(collection) = collection.filter(|_| !other) {
+                        entries.push(LogEntry::Put { collection: collection.clone(), id, version, document: skipped() });
                     }
                     continue;
                 }
@@ -258,9 +292,7 @@ fn decode_record(payload: &[u8], only: Option<Only<'_>>) -> StorageResult<(u64, 
             _ => return Err(corrupt("wal op")),
         });
     }
-    if reader.remaining() != 0 {
-        return Err(corrupt("wal record trailing bytes"));
-    }
+    if reader.remaining() != 0 { return Err(corrupt("wal record trailing bytes")); }
     Ok((generation, entries))
 }
 

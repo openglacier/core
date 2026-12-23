@@ -8,10 +8,7 @@ use super::{
     Spanned, StageAst, SubPipelineAst, Token, TokenKind, TokenStream,
 };
 
-use super::ast::{
-    ArrayAst, BooleanAst, NullAst, NumberAst, ObjectAst, ObjectFieldAst, ObjectKeyAst, StringAst,
-    ValueAst,
-};
+use super::ast::{ ArrayAst, BooleanAst, NullAst, NumberAst, ObjectAst, ObjectFieldAst, ObjectKeyAst, StringAst, ValueAst };
 
 /// Résultat d'une opération effectuée sur un flux déjà tokenisé.
 pub type ParseResult<T> = Result<T, ParseError>;
@@ -22,10 +19,7 @@ pub type QueryParseResult<T> = Result<T, QueryParseError>;
 /// Erreur produite pendant l'analyse syntaxique.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct ParseError {
-    kind: ParseErrorKind,
-    span: Span,
-}
+pub struct ParseError { kind: ParseErrorKind, span: Span }
 
 crate::helpers::described! {
 /// Catégorie d'erreur syntaxique.
@@ -111,15 +105,11 @@ impl ParseError {
     /// Construit une erreur syntaxique.
     #[must_use]
     #[inline]
-    pub const fn new(kind: ParseErrorKind, span: Span) -> Self {
-        Self { kind, span }
-    }
+    pub const fn new(kind: ParseErrorKind, span: Span) -> Self { Self { kind, span } }
 }
 
 impl fmt::Display for ParseError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} at {}", self.kind, self.span)
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { write!(formatter, "{} at {}", self.kind, self.span) }
 }
 
 impl std::error::Error for ParseError {}
@@ -127,32 +117,20 @@ impl std::error::Error for ParseError {}
 crate::helpers::described! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum QueryParseError {
-    Lex(error: LexError) => "lex error: {error}",
-    Parse(error: ParseError) => "parse error: {error}",
-}
+pub enum QueryParseError { Lex(error: LexError) => "lex error: {error}", Parse(error: ParseError) => "parse error: {error}" }
 }
 
 impl std::error::Error for QueryParseError {
     #[inline]
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Lex(error) => Some(error),
-            Self::Parse(error) => Some(error),
-        }
-    }
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { match self { Self::Lex(error) => Some(error), Self::Parse(error) => Some(error) } }
 }
 
 impl From<LexError> for QueryParseError {
-    fn from(error: LexError) -> Self {
-        Self::Lex(error)
-    }
+    fn from(error: LexError) -> Self { Self::Lex(error) }
 }
 
 impl From<ParseError> for QueryParseError {
-    fn from(error: ParseError) -> Self {
-        Self::Parse(error)
-    }
+    fn from(error: ParseError) -> Self { Self::Parse(error) }
 }
 
 /// When a stage opens a sub-pipeline closed by `| end`.
@@ -191,98 +169,56 @@ impl SubPipelinePolicy {
     /// additionally checks the header tokens for `into`.
     #[must_use]
     pub const fn opens(self, arguments_span: Span) -> bool {
-        match self {
-            Self::Always | Self::UnlessHeaderHasInto => true,
-            Self::WhenHeaderEmpty => arguments_span.is_empty(),
-            Self::Never => false,
-        }
+        match self { Self::Always | Self::UnlessHeaderHasInto => true, Self::WhenHeaderEmpty => arguments_span.is_empty(), Self::Never => false }
     }
 }
 
 #[derive(Debug)]
-pub struct Parser<'stream, 'source> {
-    stream: &'stream TokenStream<'source>,
-    cursor: usize,
-}
+pub struct Parser<'stream, 'source> { stream: &'stream TokenStream<'source>, cursor: usize }
 
 impl<'stream, 'source> Parser<'stream, 'source> {
     /// Build a parser at the beginning of the strteam.
     #[must_use]
     #[inline]
-    pub const fn new(stream: &'stream TokenStream<'source>) -> Self {
-        Self { stream, cursor: 0 }
-    }
+    pub const fn new(stream: &'stream TokenStream<'source>) -> Self { Self { stream, cursor: 0 } }
 
     pub fn parse_pipeline(mut self) -> ParseResult<PipelineAst> {
         let source = self.parse_source()?;
         let mut stages = Vec::new();
 
         while !self.is_at_end() {
-            if !self.check(TokenKind::Pipe) {
-                return Err(self.error_current(ParseErrorKind::ExpectedPipe {
-                    found: self.current().kind(),
-                }));
-            }
+            if !self.check(TokenKind::Pipe) { return Err(self.error_current(ParseErrorKind::ExpectedPipe { found: self.current().kind() })); }
 
-            if self.check_next(TokenKind::EndKeyword) {
-                return Err(ParseError::new(
-                    ParseErrorKind::UnexpectedEndKeyword,
-                    self.next_token().span(),
-                ));
-            }
+            if self.check_next(TokenKind::EndKeyword) { return Err(ParseError::new(ParseErrorKind::UnexpectedEndKeyword, self.next_token().span())); }
 
             stages.push(self.parse_stage()?);
         }
 
-        let span = stages
-            .last()
-            .map_or_else(|| source.span(), |stage| source.span().join(stage.span()));
+        let span = stages.last().map_or_else(|| source.span(), |stage| source.span().join(stage.span()));
 
         Ok(PipelineAst::new(source, stages, span))
     }
 
     pub fn parse_value(mut self) -> ParseResult<ValueAst> {
         let value = self.parse_value_node()?;
-        if !self.is_at_end() {
-            return Err(self.error_current(ParseErrorKind::UnexpectedToken {
-                found: self.current().kind(),
-            }));
-        }
+        if !self.is_at_end() { return Err(self.error_current(ParseErrorKind::UnexpectedToken { found: self.current().kind() })); }
         Ok(value)
     }
 
     fn parse_value_node(&mut self) -> ParseResult<ValueAst> {
         let token = self.current();
         match token.kind() {
-            TokenKind::String => {
-                self.advance();
-                Ok(ValueAst::String(StringAst::new(token.span())))
-            }
+            TokenKind::String => { self.advance(); Ok(ValueAst::String(StringAst::new(token.span()))) }
 
-            TokenKind::Number => {
-                self.advance();
-                Ok(ValueAst::Number(NumberAst::new(token.span())))
-            }
+            TokenKind::Number => { self.advance(); Ok(ValueAst::Number(NumberAst::new(token.span()))) }
 
-            TokenKind::True => {
-                self.advance();
-                Ok(ValueAst::Boolean(BooleanAst::new(true, token.span())))
-            }
+            TokenKind::True => { self.advance(); Ok(ValueAst::Boolean(BooleanAst::new(true, token.span()))) }
 
-            TokenKind::False => {
-                self.advance();
-                Ok(ValueAst::Boolean(BooleanAst::new(false, token.span())))
-            }
+            TokenKind::False => { self.advance(); Ok(ValueAst::Boolean(BooleanAst::new(false, token.span()))) }
 
-            TokenKind::Null => {
-                self.advance();
-                Ok(ValueAst::Null(NullAst::new(token.span())))
-            }
+            TokenKind::Null => { self.advance(); Ok(ValueAst::Null(NullAst::new(token.span()))) }
 
-            TokenKind::Identifier => {
-                self.advance();
-                Ok(ValueAst::Identifier(NameAst::new(token.span())))
-            }
+            TokenKind::Identifier => { self.advance(); Ok(ValueAst::Identifier(NameAst::new(token.span()))) }
 
             TokenKind::LeftBracket => self.parse_array(),
             TokenKind::LeftBrace => self.parse_object(),
@@ -310,9 +246,7 @@ impl<'stream, 'source> Parser<'stream, 'source> {
             TokenKind::String => ObjectKeyAst::String(StringAst::new(self.advance().span())),
             found => return Err(self.error_current(ParseErrorKind::ExpectedObjectKey { found })),
         };
-        if !self.check(TokenKind::Colon) {
-            return Err(self.error_current(ParseErrorKind::ExpectedColonAfterObjectKey { found: self.current().kind() }));
-        }
+        if !self.check(TokenKind::Colon) { return Err(self.error_current(ParseErrorKind::ExpectedColonAfterObjectKey { found: self.current().kind() })); }
         let colon = self.advance();
         let value = self.parse_value_node()?;
         let field_span = key.span().join(value.span());
@@ -324,16 +258,10 @@ impl<'stream, 'source> Parser<'stream, 'source> {
     fn parse_list<T>(&mut self, opening: Token, closing: TokenKind, unclosed: fn(Span) -> ParseErrorKind, unexpected: fn(TokenKind) -> ParseErrorKind, mut item: impl FnMut(&mut Self) -> ParseResult<T>) -> ParseResult<(Vec<T>, Token)> {
         let mut items = Vec::new();
         loop {
-            if self.check(closing) {
-                return Ok((items, self.advance()));
-            }
-            if self.is_at_end() {
-                return Err(ParseError::new(unclosed(opening.span()), self.current().span()));
-            }
+            if self.check(closing) { return Ok((items, self.advance())); }
+            if self.is_at_end() { return Err(ParseError::new(unclosed(opening.span()), self.current().span())); }
             items.push(item(self)?);
-            if self.check(TokenKind::Comma) {
-                self.advance();
-            } else if !self.check(closing) {
+            if self.check(TokenKind::Comma) { self.advance(); } else if !self.check(closing) {
                 return Err(if self.is_at_end() { ParseError::new(unclosed(opening.span()), self.current().span()) } else { self.error_current(unexpected(self.current().kind())) });
             }
         }
@@ -346,9 +274,7 @@ impl<'stream, 'source> Parser<'stream, 'source> {
             TokenKind::From => SourceKeyword::From,
             TokenKind::On => SourceKeyword::On,
 
-            found => {
-                return Err(self.error_current(ParseErrorKind::ExpectedSourceKeyword { found }));
-            }
+            found => { return Err(self.error_current(ParseErrorKind::ExpectedSourceKeyword { found })); }
         };
 
         self.advance();
@@ -379,9 +305,7 @@ impl<'stream, 'source> Parser<'stream, 'source> {
             return Ok(Some(SourceTemporalAst::History { span: current.span() }));
         }
         let of = self.next_token();
-        if !(current.kind() == TokenKind::As && of.kind() == TokenKind::Identifier && of.lexeme(source) == Some("of")) {
-            return Ok(None);
-        }
+        if !(current.kind() == TokenKind::As && of.kind() == TokenKind::Identifier && of.lexeme(source) == Some("of")) { return Ok(None); }
         let value = self.stream.get(self.cursor.saturating_add(2)).unwrap_or_else(|| Token::end(source.len()));
         match value.kind() {
             TokenKind::String | TokenKind::Number => {
@@ -391,11 +315,7 @@ impl<'stream, 'source> Parser<'stream, 'source> {
                 Ok(Some(SourceTemporalAst::AsOf { value: value.span(), number: value.kind() == TokenKind::Number, span: current.span().join(value.span()) }))
             }
             TokenKind::End | TokenKind::Pipe => Ok(None),
-            found => {
-                self.advance();
-                self.advance();
-                Err(self.error_current(ParseErrorKind::ExpectedAsOfValue { found }))
-            }
+            found => { self.advance(); self.advance(); Err(self.error_current(ParseErrorKind::ExpectedAsOfValue { found })) }
         }
     }
 
@@ -404,11 +324,7 @@ impl<'stream, 'source> Parser<'stream, 'source> {
             let as_token = self.advance();
             let alias_token = self.current();
 
-            if alias_token.kind() != TokenKind::Identifier {
-                return Err(self.error_current(ParseErrorKind::ExpectedAliasName {
-                    found: alias_token.kind(),
-                }));
-            }
+            if alias_token.kind() != TokenKind::Identifier { return Err(self.error_current(ParseErrorKind::ExpectedAliasName { found: alias_token.kind() })); }
 
             self.advance();
 
@@ -417,42 +333,19 @@ impl<'stream, 'source> Parser<'stream, 'source> {
             let alias = SourceAliasAst::new(as_token.span(), alias_name, alias_span);
             let source_span = keyword_token.span().join(alias_span);
 
-            Ok(SourceAst::with_alias(
-                keyword,
-                keyword_token.span(),
-                collection,
-                alias,
-                source_span,
-            ))
-        } else {
-            let span = keyword_token.span().join(collection.span());
-
-            Ok(SourceAst::new(
-                keyword,
-                keyword_token.span(),
-                collection,
-                span,
-            ))
-        }
+            Ok(SourceAst::with_alias(keyword, keyword_token.span(), collection, alias, source_span))
+        } else { let span = keyword_token.span().join(collection.span()); Ok(SourceAst::new(keyword, keyword_token.span(), collection, span)) }
     }
 
     fn parse_qualified_collection_name(&mut self) -> ParseResult<NameAst> {
         let first = self.current();
-        if first.kind() != TokenKind::Identifier {
-            return Err(self.error_current(ParseErrorKind::ExpectedCollectionName {
-                found: first.kind(),
-            }));
-        }
+        if first.kind() != TokenKind::Identifier { return Err(self.error_current(ParseErrorKind::ExpectedCollectionName { found: first.kind() })); }
         self.advance();
         let mut span = first.span();
         while self.check(TokenKind::Dot) {
             self.advance();
             let segment = self.current();
-            if segment.kind() != TokenKind::Identifier {
-                return Err(self.error_current(ParseErrorKind::ExpectedNameAfterDot {
-                    found: segment.kind(),
-                }));
-            }
+            if segment.kind() != TokenKind::Identifier { return Err(self.error_current(ParseErrorKind::ExpectedNameAfterDot { found: segment.kind() })); }
             span = span.join(segment.span());
             self.advance();
         }
@@ -463,74 +356,34 @@ impl<'stream, 'source> Parser<'stream, 'source> {
     fn parse_stage(&mut self) -> ParseResult<StageAst> {
         let pipe = self.consume(TokenKind::Pipe)?;
         let name_token = self.current();
-        if name_token.kind() == TokenKind::EndKeyword {
-            return Err(ParseError::new(
-                ParseErrorKind::UnexpectedEndKeyword,
-                name_token.span(),
-            ));
-        }
-        if !is_stage_name(name_token.kind()) {
-            return Err(self.error_current(ParseErrorKind::ExpectedStageName {
-                found: name_token.kind(),
-            }));
-        }
+        if name_token.kind() == TokenKind::EndKeyword { return Err(ParseError::new(ParseErrorKind::UnexpectedEndKeyword, name_token.span())); }
+        if !is_stage_name(name_token.kind()) { return Err(self.error_current(ParseErrorKind::ExpectedStageName { found: name_token.kind() })); }
         self.advance();
         let name = NameAst::new(name_token.span());
         let arguments_start = self.cursor;
-        let (arguments_span, last_argument_span) =
-            self.parse_stage_arguments(name_token.span().end())?;
-        let header_has_into = (arguments_start..self.cursor)
-            .any(|index| self.stream.get(index).is_some_and(|token| token.kind() == TokenKind::Into));
+        let (arguments_span, last_argument_span) = self.parse_stage_arguments(name_token.span().end())?;
+        let header_has_into = (arguments_start..self.cursor).any(|index| self.stream.get(index).is_some_and(|token| token.kind() == TokenKind::Into));
         let header_end = last_argument_span.map_or(name_token.span().end(), Span::end);
         let header_span = Span::new(pipe.span().start(), header_end);
         let name_text = self.stream.lexeme(name_token).unwrap_or_default();
         let policy = SubPipelinePolicy::of_stage(name_text);
-        let opens = policy.opens(arguments_span)
-            && !(policy == SubPipelinePolicy::UnlessHeaderHasInto && header_has_into);
+        let opens = policy.opens(arguments_span) && !(policy == SubPipelinePolicy::UnlessHeaderHasInto && header_has_into);
         if opens {
             let subpipeline = self.parse_subpipeline(header_span)?;
             let stage_span = Span::new(pipe.span().start(), subpipeline.span().end());
-            Ok(StageAst::with_subpipeline(
-                pipe.span(),
-                name,
-                arguments_span,
-                header_span,
-                subpipeline,
-                stage_span,
-            ))
-        } else {
-            Ok(StageAst::new(
-                pipe.span(),
-                name,
-                arguments_span,
-                header_span,
-            ))
-        }
+            Ok(StageAst::with_subpipeline(pipe.span(), name, arguments_span, header_span, subpipeline, stage_span))
+        } else { Ok(StageAst::new(pipe.span(), name, arguments_span, header_span)) }
     }
 
     fn parse_subpipeline(&mut self, opening_stage_span: Span) -> ParseResult<SubPipelineAst> {
         let mut stages = Vec::new();
         loop {
-            if self.is_at_end() {
-                return Err(ParseError::new(
-                    ParseErrorKind::UnclosedSubPipeline {
-                        stage_span: opening_stage_span,
-                    },
-                    self.current().span(),
-                ));
-            }
-            if !self.check(TokenKind::Pipe) {
-                return Err(self.error_current(ParseErrorKind::ExpectedPipe {
-                    found: self.current().kind(),
-                }));
-            }
+            if self.is_at_end() { return Err(ParseError::new(ParseErrorKind::UnclosedSubPipeline { stage_span: opening_stage_span }, self.current().span())); }
+            if !self.check(TokenKind::Pipe) { return Err(self.error_current(ParseErrorKind::ExpectedPipe { found: self.current().kind() })); }
             if self.check_next(TokenKind::EndKeyword) {
                 let end = self.parse_end_marker()?;
 
-                let span = stages.first().map_or_else(
-                    || end.span(),
-                    |first: &StageAst| first.span().join(end.span()),
-                );
+                let span = stages.first().map_or_else(|| end.span(), |first: &StageAst| first.span().join(end.span()));
 
                 return Ok(SubPipelineAst::new(stages, end, span));
             }
@@ -547,7 +400,7 @@ impl<'stream, 'source> Parser<'stream, 'source> {
         Ok(EndAst::new(pipe.span(), keyword.span(), span))
     }
 
-    fn parse_stage_arguments( &mut self, empty_position: usize, ) -> ParseResult<(Span, Option<Span>)> {
+    fn parse_stage_arguments(&mut self, empty_position: usize) -> ParseResult<(Span, Option<Span>)> {
         let mut opening_parentheses = Vec::new();
         let mut opening_braces = Vec::new();
         let mut opening_brackets = Vec::new();
@@ -557,47 +410,21 @@ impl<'stream, 'source> Parser<'stream, 'source> {
         while !self.is_at_end() {
             let token = self.current();
 
-            if token.kind() == TokenKind::Pipe
-                && opening_parentheses.is_empty()
-                && opening_braces.is_empty()
-                && opening_brackets.is_empty()
-            {
-                break;
-            }
+            if token.kind() == TokenKind::Pipe && opening_parentheses.is_empty() && opening_braces.is_empty() && opening_brackets.is_empty()
+            { break; }
 
             match token.kind() {
-                TokenKind::LeftParen => {
-                    opening_parentheses.push(token.span());
-                }
+                TokenKind::LeftParen => { opening_parentheses.push(token.span()); }
                 TokenKind::RightParen => {
-                    if opening_parentheses.pop().is_none() {
-                        return Err(ParseError::new(
-                            ParseErrorKind::UnexpectedRightParenthesis,
-                            token.span(),
-                        ));
-                    }
+                    if opening_parentheses.pop().is_none() { return Err(ParseError::new(ParseErrorKind::UnexpectedRightParenthesis, token.span())); }
                 }
-                TokenKind::LeftBrace => {
-                    opening_braces.push(token.span());
-                }
+                TokenKind::LeftBrace => { opening_braces.push(token.span()); }
                 TokenKind::RightBrace => {
-                    if opening_braces.pop().is_none() {
-                        return Err(ParseError::new(
-                            ParseErrorKind::UnexpectedRightBrace,
-                            token.span(),
-                        ));
-                    }
+                    if opening_braces.pop().is_none() { return Err(ParseError::new(ParseErrorKind::UnexpectedRightBrace, token.span())); }
                 }
-                TokenKind::LeftBracket => {
-                    opening_brackets.push(token.span());
-                }
+                TokenKind::LeftBracket => { opening_brackets.push(token.span()); }
                 TokenKind::RightBracket
-                    if opening_brackets.pop().is_none() => {
-                        return Err(ParseError::new(
-                            ParseErrorKind::UnexpectedRightBracket,
-                            token.span(),
-                        ));
-                    }
+                    if opening_brackets.pop().is_none() => { return Err(ParseError::new(ParseErrorKind::UnexpectedRightBracket, token.span())); }
 
                 _ => {}
             }
@@ -608,33 +435,22 @@ impl<'stream, 'source> Parser<'stream, 'source> {
         }
 
         if let Some(opening_span) = opening_parentheses.last().copied() {
-            return Err(ParseError::new(
-                ParseErrorKind::UnclosedParenthesis { opening_span },
-                self.current().span(),
-            ));
+            return Err(ParseError::new(ParseErrorKind::UnclosedParenthesis { opening_span }, self.current().span()));
         }
 
         if let Some(opening_span) = opening_braces.last().copied() {
-            return Err(ParseError::new(
-                ParseErrorKind::UnclosedBrace { opening_span },
-                self.current().span(),
-            ));
+            return Err(ParseError::new(ParseErrorKind::UnclosedBrace { opening_span }, self.current().span()));
         }
 
         if let Some(opening_span) = opening_brackets.last().copied() {
-            return Err(ParseError::new(
-                ParseErrorKind::UnclosedBracket { opening_span },
-                self.current().span(),
-            ));
+            return Err(ParseError::new(ParseErrorKind::UnclosedBracket { opening_span }, self.current().span()));
         }
 
         let arguments_span = match (first_span, last_span) {
             (Some(first), Some(last)) => first.join(last),
             (None, None) => Span::at(empty_position),
 
-            _ => {
-                unreachable!("first and last argument spans must be set together")
-            }
+            _ => { unreachable!("first and last argument spans must be set together") }
         };
 
         Ok((arguments_span, last_span))
@@ -644,198 +460,139 @@ impl<'stream, 'source> Parser<'stream, 'source> {
     fn consume(&mut self, expected: TokenKind) -> ParseResult<Token> {
         let token = self.current();
 
-        if token.kind() == expected {
-            self.advance();
-            Ok(token)
-        } else {
-            Err(self.error_current(ParseErrorKind::UnexpectedToken {
-                found: token.kind(),
-            }))
-        }
+        if token.kind() == expected { self.advance(); Ok(token) } else { Err(self.error_current(ParseErrorKind::UnexpectedToken { found: token.kind() })) }
     }
 
-    fn current(&self) -> Token {
-        self.stream
-            .get(self.cursor)
-            .unwrap_or_else(|| Token::end(self.stream.source.len()))
-    }
+    fn current(&self) -> Token { self.stream.get(self.cursor).unwrap_or_else(|| Token::end(self.stream.source.len())) }
 
-    fn next_token(&self) -> Token {
-        self.stream
-            .get(self.cursor.saturating_add(1))
-            .unwrap_or_else(|| Token::end(self.stream.source.len()))
-    }
+    fn next_token(&self) -> Token { self.stream.get(self.cursor.saturating_add(1)).unwrap_or_else(|| Token::end(self.stream.source.len())) }
 
-    fn check(&self, kind: TokenKind) -> bool {
-        self.current().kind() == kind
-    }
+    fn check(&self, kind: TokenKind) -> bool { self.current().kind() == kind }
 
-    fn check_next(&self, kind: TokenKind) -> bool {
-        self.next_token().kind() == kind
-    }
+    fn check_next(&self, kind: TokenKind) -> bool { self.next_token().kind() == kind }
 
-    fn is_at_end(&self) -> bool {
-        self.check(TokenKind::End)
-    }
+    fn is_at_end(&self) -> bool { self.check(TokenKind::End) }
 
-    fn advance(&mut self) -> Token {
-        let token = self.current();
-        if !token.is_end() {
-            self.cursor += 1;
-        }
-        token
-    }
+    fn advance(&mut self) -> Token { let token = self.current(); if !token.is_end() { self.cursor += 1; } token }
 
-    fn error_current(&self, kind: ParseErrorKind) -> ParseError {
-        ParseError::new(kind, self.current().span())
-    }
+    fn error_current(&self, kind: ParseErrorKind) -> ParseError { ParseError::new(kind, self.current().span()) }
 }
 
-pub fn parse_tokens(stream: &TokenStream<'_>) -> ParseResult<PipelineAst> {
-    Parser::new(stream).parse_pipeline()
-}
+pub fn parse_tokens(stream: &TokenStream<'_>) -> ParseResult<PipelineAst> { Parser::new(stream).parse_pipeline() }
 
 /// Parses a query whose stages are separated by `|`, or by `;` and line
 /// breaks ([`super::normalize`]); the spans are those of `source`.
 pub fn parse(source: &str) -> QueryParseResult<PipelineAst> {
-    let source = super::separators::normalize(source)
-        .map_err(|message| ParseError::new(ParseErrorKind::Separators { message }, Span::at(0)))?;
+    let source = super::separators::normalize(source).map_err(|message| ParseError::new(ParseErrorKind::Separators { message }, Span::at(0)))?;
     let stream = lex(&source)?;
     let pipeline = parse_tokens(&stream)?;
     Ok(pipeline)
 }
 
-pub fn parse_value_tokens(stream: &TokenStream<'_>) -> ParseResult<ValueAst> {
-    Parser::new(stream).parse_value()
-}
+pub fn parse_value_tokens(stream: &TokenStream<'_>) -> ParseResult<ValueAst> { Parser::new(stream).parse_value() }
 
-pub fn parse_value_source(source: &str) -> QueryParseResult<ValueAst> {
-    let stream = lex(source)?;
-    let value = parse_value_tokens(&stream)?;
-    Ok(value)
-}
+pub fn parse_value_source(source: &str) -> QueryParseResult<ValueAst> { let stream = lex(source)?; let value = parse_value_tokens(&stream)?; Ok(value) }
 
 const fn is_stage_name(kind: TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Identifier
-            | TokenKind::Where
-            | TokenKind::Set
-            | TokenKind::Lookup
-            | TokenKind::Join
-            | TokenKind::Union
-            | TokenKind::Load
-            | TokenKind::Pivot
-            | TokenKind::Into
-            | TokenKind::With
-            | TokenKind::Chunk
-            | TokenKind::Replace
-            | TokenKind::Update
-            | TokenKind::Merge
-            | TokenKind::On
+        TokenKind::Identifier | TokenKind::Where | TokenKind::Set | TokenKind::Lookup | TokenKind::Join | TokenKind::Union | TokenKind::Load | TokenKind::Pivot
+            | TokenKind::Into | TokenKind::With | TokenKind::Chunk | TokenKind::Replace | TokenKind::Update | TokenKind::Merge | TokenKind::On
     )
 }
 
 #[cfg(test)]
 mod tests {
     impl super::ParseError { pub(crate) const fn kind(&self) -> &ParseErrorKind { &self.kind } }
-    impl super::QueryParseError { pub(crate) const fn as_parse_error(&self) -> Option<&ParseError> { match self { Self::Lex(_) => None, Self::Parse(error) => Some(error), } } pub(crate) const fn as_lex_error(&self) -> Option<&LexError> { match self { Self::Lex(error) => Some(error), Self::Parse(_) => None, } } }
+    impl super::QueryParseError { pub(crate) const fn as_parse_error(&self) -> Option<&ParseError> { match self { Self::Lex(_) => None, Self::Parse(error) => Some(error) } } pub(crate) const fn as_lex_error(&self) -> Option<&LexError> { match self { Self::Lex(error) => Some(error), Self::Parse(_) => None } } }
     use super::*;
 
-    fn parse_ok(source: &str) -> PipelineAst {
-        parse(source).unwrap()
-    }
+    fn parse_ok(source: &str) -> PipelineAst { parse(source).unwrap() }
 
     fn parse_error(source: &str) -> ParseError {
         let error = parse(source).unwrap_err();
 
-        let QueryParseError::Parse(error) = error else {
-            panic!("expected parse error");
-        };
+        let QueryParseError::Parse(error) = error else { panic!("expected parse error"); };
 
         error
     }
 
-    fn parse_value_ok(source: &str) -> ValueAst {
-        parse_value_source(source).unwrap()
-    }
+    fn parse_value_ok(source: &str) -> ValueAst { parse_value_source(source).unwrap() }
 
     fn parse_value_error(source: &str) -> ParseError {
         let error = parse_value_source(source).unwrap_err();
 
-        let QueryParseError::Parse(error) = error else {
-            panic!("expected parse error");
-        };
+        let QueryParseError::Parse(error) = error else { panic!("expected parse error"); };
 
         error
     }
 
-    #[test] fn parses_scalar_values() { assert!(matches!(parse_value_ok(r#""John""#), ValueAst::String(_))); assert!(matches!(parse_value_ok("42"), ValueAst::Number(_))); assert!(matches!( parse_value_ok("true"), ValueAst::Boolean(value) if value.value() )); assert!(matches!( parse_value_ok("false"), ValueAst::Boolean(value) if !value.value() )); assert!(matches!(parse_value_ok("null"), ValueAst::Null(_))); assert!(matches!( parse_value_ok("workspace"), ValueAst::Identifier(_) )); }
+    #[test] fn parses_scalar_values() { assert!(matches!(parse_value_ok(r#""John""#), ValueAst::String(_))); assert!(matches!(parse_value_ok("42"), ValueAst::Number(_))); assert!(matches!(parse_value_ok("true"), ValueAst::Boolean(value) if value.value())); assert!(matches!(parse_value_ok("false"), ValueAst::Boolean(value) if !value.value())); assert!(matches!(parse_value_ok("null"), ValueAst::Null(_))); assert!(matches!(parse_value_ok("workspace"), ValueAst::Identifier(_))); }
     #[test] fn parses_empty_structured_values() { let array = parse_value_ok("[]"); let object = parse_value_ok("{}"); assert!(matches!(array, ValueAst::Array(ref value) if value.is_empty())); assert!(matches!(object, ValueAst::Object(ref value) if value.is_empty())); }
     #[test] fn parses_array_with_trailing_comma() { let source = r#"["rust", 42, true, null,]"#; let ValueAst::Array(array) = parse_value_ok(source) else { panic!("expected array"); }; assert_eq!(array.len(), 4); assert_eq!(array.span().slice(source), Some(source)); assert!(matches!(array.value(0), Some(ValueAst::String(_)))); assert!(matches!(array.value(1), Some(ValueAst::Number(_)))); assert!(matches!(array.value(2), Some(ValueAst::Boolean(_)))); assert!(matches!(array.value(3), Some(ValueAst::Null(_)))); }
-    #[test] fn parses_object_with_identifier_and_string_keys() { let source = r#"{name: "John", "display-name": "Johnny",}"#; let ValueAst::Object(object) = parse_value_ok(source) else { panic!("expected object"); }; assert_eq!(object.len(), 2); assert_eq!( object.field(0).and_then(|field| field.key_text(source)), Some("name"), ); assert_eq!( object.field(1).and_then(|field| field.key_text(source)), Some(r#""display-name""#), ); }
+    #[test] fn parses_object_with_identifier_and_string_keys() { let source = r#"{name: "John", "display-name": "Johnny",}"#; let ValueAst::Object(object) = parse_value_ok(source) else { panic!("expected object"); }; assert_eq!(object.len(), 2); assert_eq!(object.field(0).and_then(|field| field.key_text(source)), Some("name")); assert_eq!(object.field(1).and_then(|field| field.key_text(source)), Some(r#""display-name""#)); }
     #[test] fn parses_nested_object_and_array() { let source = "{\n            user: {\n                name: \"John\",\n                tags: [\"rust\", \"database\"],\n                address: {city: \"Paris\"},\n            },\n            active: true,\n        }"; let value = parse_value_ok(source); assert!(value.is_object()); assert_eq!(value.text(source), Some(source)); }
-    #[test] fn rejects_missing_object_colon() { let error = parse_value_error(r#"{name "John"}"#); assert!(matches!( error.kind(), ParseErrorKind::ExpectedColonAfterObjectKey { found: TokenKind::String } )); }
-    #[test] fn rejects_missing_array_comma() { let error = parse_value_error("[1 2]"); assert!(matches!( error.kind(), ParseErrorKind::ExpectedCommaOrArrayEnd { found: TokenKind::Number } )); }
-    #[test] fn rejects_missing_object_comma() { let error = parse_value_error("{a: 1 b: 2}"); assert!(matches!( error.kind(), ParseErrorKind::ExpectedCommaOrObjectEnd { found: TokenKind::Identifier } )); }
+    #[test] fn rejects_missing_object_colon() { let error = parse_value_error(r#"{name "John"}"#); assert!(matches!(error.kind(), ParseErrorKind::ExpectedColonAfterObjectKey { found: TokenKind::String })); }
+    #[test] fn rejects_missing_array_comma() { let error = parse_value_error("[1 2]"); assert!(matches!(error.kind(), ParseErrorKind::ExpectedCommaOrArrayEnd { found: TokenKind::Number })); }
+    #[test] fn rejects_missing_object_comma() { let error = parse_value_error("{a: 1 b: 2}"); assert!(matches!(error.kind(), ParseErrorKind::ExpectedCommaOrObjectEnd { found: TokenKind::Identifier })); }
     #[test] fn rejects_unclosed_array_value() { let error = parse_value_error("[1, 2"); assert!(matches!(error.kind(), ParseErrorKind::UnclosedArray { .. })); }
-    #[test] fn rejects_unclosed_object_value() { let error = parse_value_error("{name: \"John\""); assert!(matches!( error.kind(), ParseErrorKind::UnclosedObject { .. } )); }
-    #[test] fn rejects_trailing_tokens_after_value() { let error = parse_value_error("42 true"); assert!(matches!( error.kind(), ParseErrorKind::UnexpectedToken { found: TokenKind::True } )); }
+    #[test] fn rejects_unclosed_object_value() { let error = parse_value_error("{name: \"John\""); assert!(matches!(error.kind(), ParseErrorKind::UnclosedObject { .. })); }
+    #[test] fn rejects_trailing_tokens_after_value() { let error = parse_value_error("42 true"); assert!(matches!(error.kind(), ParseErrorKind::UnexpectedToken { found: TokenKind::True })); }
     #[test] fn parses_minimal_from_query() { let source = "from users"; let pipeline = parse_ok(source); assert_eq!(pipeline.source.keyword(), SourceKeyword::From); assert_eq!(pipeline.source.collection_name(source), Some("users")); assert_eq!(pipeline.stage_count(), 0); assert!(pipeline.is_source_only()); assert_eq!(pipeline.span(), Span::new(0, 10)); assert_eq!(pipeline.text(source), Some(source)); }
     #[test] fn parses_minimal_on_query() { let source = "on users"; let pipeline = parse_ok(source); assert_eq!(pipeline.source.keyword(), SourceKeyword::On); assert_eq!(pipeline.source.collection_name(source), Some("users")); }
     #[test] fn parses_source_alias() { let source = "on users as u"; let pipeline = parse_ok(source); assert!(pipeline.source.alias().is_some()); assert_eq!(pipeline.source.alias_name(source), Some("u")); assert_eq!(pipeline.source.span(), Span::new(0, 13)); }
     #[test] fn preserves_source_keyword_in_ast() { let from = parse_ok("from users"); let on = parse_ok("on users"); assert_ne!(from.source.keyword(), on.source.keyword()); }
-    #[test] fn parses_system_collection() { let source = "from _og.operations"; let pipeline = parse_ok(source); assert_eq!( pipeline.source.collection_name(source), Some("_og.operations"), ); assert_eq!(pipeline.source.collection().span(), Span::new(5, 19)); }
-    #[test] fn parses_deeply_qualified_collection() { let source = "from tenant.analytics.events"; let pipeline = parse_ok(source); assert_eq!( pipeline.source.collection_name(source), Some("tenant.analytics.events"), ); }
+    #[test] fn parses_system_collection() { let source = "from _og.operations"; let pipeline = parse_ok(source); assert_eq!(pipeline.source.collection_name(source), Some("_og.operations")); assert_eq!(pipeline.source.collection().span(), Span::new(5, 19)); }
+    #[test] fn parses_deeply_qualified_collection() { let source = "from tenant.analytics.events"; let pipeline = parse_ok(source); assert_eq!(pipeline.source.collection_name(source), Some("tenant.analytics.events")); }
     #[test] fn parses_where_stage() { let source = "from users | where age > 18"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 1); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("where")); assert_eq!(stage.arguments_text(source), Some("age > 18")); assert_eq!(stage.pipe_span, Span::new(11, 12)); assert_eq!(stage.span(), Span::new(11, 27)); assert!(!stage.subpipeline().is_some()); }
     #[test] fn parses_set_stage() { let source = "from users | set active = true"; let pipeline = parse_ok(source); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("set")); assert_eq!(stage.arguments_text(source), Some("active = true")); }
-    #[test] fn parses_compact_load_stage() { let source = "from users | load profile with replace"; let pipeline = parse_ok(source); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("load")); assert_eq!(stage.arguments_text(source), Some("profile with replace"),); assert!(!stage.subpipeline().is_some()); }
+    #[test] fn parses_compact_load_stage() { let source = "from users | load profile with replace"; let pipeline = parse_ok(source); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("load")); assert_eq!(stage.arguments_text(source), Some("profile with replace")); assert!(!stage.subpipeline().is_some()); }
     #[test] fn parses_custom_stage() { let source = "from users | inspect verbose"; let pipeline = parse_ok(source); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("inspect")); assert_eq!(stage.arguments_text(source), Some("verbose")); }
     #[test] fn parses_stage_without_arguments() { let source = "from users | inspect"; let pipeline = parse_ok(source); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("inspect")); assert_eq!(stage.arguments_text(source), Some("")); assert!(!stage.has_arguments()); assert_eq!(stage.arguments_span, Span::at(source.len())); }
     #[test] fn parses_multiple_stages() { let source = "from users | where age > 18 | set active = true"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); let where_stage = pipeline.stage(0).unwrap(); let set_stage = pipeline.stage(1).unwrap(); assert_eq!(where_stage.name_text(source), Some("where")); assert_eq!(where_stage.arguments_text(source), Some("age > 18")); assert_eq!(set_stage.name_text(source), Some("set")); assert_eq!(set_stage.arguments_text(source), Some("active = true")); }
-    #[test] fn parses_lookup_subpipeline() { let source = concat!( "on users as u\n", "| lookup workspace as w\n", "    | where u._id in w.share\n", "    | where w.public == true\n", "    | into public\n", "| end", ); let pipeline = parse_ok(source); let lookup = pipeline.stage(0).expect("lookup stage"); assert_eq!(lookup.name_text(source), Some("lookup")); assert_eq!(lookup.arguments_text(source), Some("workspace as w")); assert!(lookup.subpipeline().is_some()); assert_eq!(lookup.header_span, Span::new(14, 37)); assert_eq!(lookup.span(), Span::new(14, source.len())); let body = lookup.subpipeline().expect("lookup body"); assert_eq!(body.stage_count(), 3); assert_eq!(body.stage(0).unwrap().name_text(source), Some("where")); assert_eq!(body.stage(1).unwrap().name_text(source), Some("where")); assert_eq!(body.stage(2).unwrap().name_text(source), Some("into")); assert_eq!( body.stage(2).unwrap().arguments_text(source), Some("public"), ); assert_eq!(body.end.text(source), Some("| end")); }
-    #[test] fn parses_union_subpipeline_with_internal_source() { let source = concat!( "on users\n", "| union\n", "    | on archived_users\n", "    | where active == true\n", "| end", ); let pipeline = parse_ok(source); let union = pipeline.stage(0).expect("union stage"); assert_eq!(union.name_text(source), Some("union")); assert!(!union.has_arguments()); assert!(union.subpipeline().is_some()); let body = union.subpipeline().expect("union body"); assert_eq!(body.stage_count(), 2); assert_eq!(body.stage(0).unwrap().name_text(source), Some("on")); assert_eq!( body.stage(0).unwrap().arguments_text(source), Some("archived_users"), ); assert_eq!(body.stage(1).unwrap().name_text(source), Some("where")); }
-    #[test] fn parses_streaming_load_subpipeline() { let source = concat!( "on users\n", "| load\n", "    | with replace\n", "    | chunk batch1\n", "    | chunk batch2\n", "| end", ); let pipeline = parse_ok(source); let load = pipeline.stage(0).expect("load stage"); assert_eq!(load.name_text(source), Some("load")); assert!(!load.has_arguments()); assert!(load.subpipeline().is_some()); let body = load.subpipeline().expect("load body"); assert_eq!(body.stage_count(), 3); assert_eq!(body.stage(0).unwrap().name_text(source), Some("with")); assert_eq!( body.stage(0).unwrap().arguments_text(source), Some("replace"), ); assert_eq!(body.stage(1).unwrap().name_text(source), Some("chunk")); assert_eq!(body.stage(2).unwrap().name_text(source), Some("chunk")); }
+    #[test] fn parses_lookup_subpipeline() { let source = concat!("on users as u\n", "| lookup workspace as w\n", "    | where u._id in w.share\n", "    | where w.public == true\n", "    | into public\n", "| end", ); let pipeline = parse_ok(source); let lookup = pipeline.stage(0).expect("lookup stage"); assert_eq!(lookup.name_text(source), Some("lookup")); assert_eq!(lookup.arguments_text(source), Some("workspace as w")); assert!(lookup.subpipeline().is_some()); assert_eq!(lookup.header_span, Span::new(14, 37)); assert_eq!(lookup.span(), Span::new(14, source.len())); let body = lookup.subpipeline().expect("lookup body"); assert_eq!(body.stage_count(), 3); assert_eq!(body.stage(0).unwrap().name_text(source), Some("where")); assert_eq!(body.stage(1).unwrap().name_text(source), Some("where")); assert_eq!(body.stage(2).unwrap().name_text(source), Some("into")); assert_eq!(body.stage(2).unwrap().arguments_text(source), Some("public")); assert_eq!(body.end.text(source), Some("| end")); }
+    #[test] fn parses_union_subpipeline_with_internal_source() { let source = concat!("on users\n", "| union\n", "    | on archived_users\n", "    | where active == true\n", "| end", ); let pipeline = parse_ok(source); let union = pipeline.stage(0).expect("union stage"); assert_eq!(union.name_text(source), Some("union")); assert!(!union.has_arguments()); assert!(union.subpipeline().is_some()); let body = union.subpipeline().expect("union body"); assert_eq!(body.stage_count(), 2); assert_eq!(body.stage(0).unwrap().name_text(source), Some("on")); assert_eq!(body.stage(0).unwrap().arguments_text(source), Some("archived_users")); assert_eq!(body.stage(1).unwrap().name_text(source), Some("where")); }
+    #[test] fn parses_streaming_load_subpipeline() { let source = concat!("on users\n", "| load\n", "    | with replace\n", "    | chunk batch1\n", "    | chunk batch2\n", "| end", ); let pipeline = parse_ok(source); let load = pipeline.stage(0).expect("load stage"); assert_eq!(load.name_text(source), Some("load")); assert!(!load.has_arguments()); assert!(load.subpipeline().is_some()); let body = load.subpipeline().expect("load body"); assert_eq!(body.stage_count(), 3); assert_eq!(body.stage(0).unwrap().name_text(source), Some("with")); assert_eq!(body.stage(0).unwrap().arguments_text(source), Some("replace")); assert_eq!(body.stage(1).unwrap().name_text(source), Some("chunk")); assert_eq!(body.stage(2).unwrap().name_text(source), Some("chunk")); }
     #[test] fn parses_empty_union_subpipeline() { let source = "on users | union | end"; let pipeline = parse_ok(source); let union = pipeline.stage(0).expect("union"); let body = union.subpipeline().expect("union body"); assert!(body.is_empty()); assert_eq!(body.stage_count(), 0); assert_eq!(body.end.text(source), Some("| end")); }
-    #[test] fn parses_nested_compound_stages() { let source = concat!( "on users\n", "| union\n", "    | on archived_users\n", "    | lookup workspace\n", "        | into workspaces\n", "    | end\n", "| end", ); let pipeline = parse_ok(source); let union = pipeline.stage(0).expect("union"); let union_body = union.subpipeline().expect("union body"); let lookup = union_body.stage(1).expect("lookup"); assert!(lookup.subpipeline().is_some()); assert_eq!(lookup.name_text(source), Some("lookup")); let lookup_body = lookup.subpipeline().expect("lookup body"); assert_eq!(lookup_body.stage_count(), 1); assert_eq!( lookup_body.stage(0).unwrap().name_text(source), Some("into"), ); }
-    #[test] fn stage_after_compound_stage_remains_at_root() { let source = concat!( "on users\n", "| lookup workspace\n", "    | into workspaces\n", "| end\n", "| where active == true", ); let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert!(pipeline.stage(0).unwrap().subpipeline().is_some()); assert_eq!(pipeline.stage(1).unwrap().name_text(source), Some("where"),); }
-    #[test] fn ignores_whitespace_between_pipeline_elements() { let source = " \n from   users \n |   where   age > 18 \n"; let pipeline = parse_ok(source); assert_eq!(pipeline.source.collection_name(source), Some("users")); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("where")); assert_eq!(stage.arguments_text(source), Some("age > 18")); assert_eq!( pipeline.text(source), Some("from   users \n |   where   age > 18"), ); }
-    #[test] fn stage_arguments_end_before_next_pipe() { let source = "from users | first alpha beta | second gamma"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!( pipeline.stage(0).unwrap().arguments_text(source), Some("alpha beta"), ); assert_eq!( pipeline.stage(1).unwrap().arguments_text(source), Some("gamma"), ); }
-    #[test] fn pipe_inside_parentheses_does_not_end_stage() { let source = "from users | custom (left | right) | inspect"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!( pipeline.stage(0).unwrap().arguments_text(source), Some("(left | right)"), ); assert_eq!( pipeline.stage(1).unwrap().name_text(source), Some("inspect"), ); }
-    #[test] fn handles_nested_parentheses() { let source = "from users | where (active and (age > 18))"; let pipeline = parse_ok(source); let stage = pipeline.stage(0).unwrap(); assert_eq!( stage.arguments_text(source), Some("(active and (age > 18))"), ); }
-    #[test] fn pipe_in_string_does_not_end_stage() { let source = r#"from users | where value == "left | right" | inspect"#; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!( pipeline.stage(0).unwrap().arguments_text(source), Some(r#"value == "left | right""#), ); }
-    #[test] fn parses_insert_document_as_complete_stage_arguments() { let source = "from users | insert {\n            _id: \"u1\",\n            name: \"John\",\n            tags: [\"rust\", \"database\"],\n        } | inspect"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!(pipeline.stage(0).unwrap().name_text(source), Some("insert")); assert_eq!( pipeline.stage(0).unwrap().arguments_text(source), Some( "{\n            _id: \"u1\",\n            name: \"John\",\n            tags: [\"rust\", \"database\"],\n        }", ), ); assert_eq!( pipeline.stage(1).unwrap().name_text(source), Some("inspect") ); }
-    #[test] fn balances_braces_and_brackets_in_stage_arguments() { let source = r#"from users | custom {items: [{value: 1}, {value: 2}]} | inspect"#; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!( pipeline.stage(0).unwrap().arguments_text(source), Some("{items: [{value: 1}, {value: 2}]}"), ); }
+    #[test] fn parses_nested_compound_stages() { let source = concat!("on users\n", "| union\n", "    | on archived_users\n", "    | lookup workspace\n", "        | into workspaces\n", "    | end\n", "| end", ); let pipeline = parse_ok(source); let union = pipeline.stage(0).expect("union"); let union_body = union.subpipeline().expect("union body"); let lookup = union_body.stage(1).expect("lookup"); assert!(lookup.subpipeline().is_some()); assert_eq!(lookup.name_text(source), Some("lookup")); let lookup_body = lookup.subpipeline().expect("lookup body"); assert_eq!(lookup_body.stage_count(), 1); assert_eq!(lookup_body.stage(0).unwrap().name_text(source), Some("into")); }
+    #[test] fn stage_after_compound_stage_remains_at_root() { let source = concat!("on users\n", "| lookup workspace\n", "    | into workspaces\n", "| end\n", "| where active == true", ); let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert!(pipeline.stage(0).unwrap().subpipeline().is_some()); assert_eq!(pipeline.stage(1).unwrap().name_text(source), Some("where")); }
+    #[test] fn ignores_whitespace_between_pipeline_elements() { let source = " \n from   users \n |   where   age > 18 \n"; let pipeline = parse_ok(source); assert_eq!(pipeline.source.collection_name(source), Some("users")); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.name_text(source), Some("where")); assert_eq!(stage.arguments_text(source), Some("age > 18")); assert_eq!(pipeline.text(source), Some("from   users \n |   where   age > 18")); }
+    #[test] fn stage_arguments_end_before_next_pipe() { let source = "from users | first alpha beta | second gamma"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!(pipeline.stage(0).unwrap().arguments_text(source), Some("alpha beta")); assert_eq!(pipeline.stage(1).unwrap().arguments_text(source), Some("gamma")); }
+    #[test] fn pipe_inside_parentheses_does_not_end_stage() { let source = "from users | custom (left | right) | inspect"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!(pipeline.stage(0).unwrap().arguments_text(source), Some("(left | right)")); assert_eq!(pipeline.stage(1).unwrap().name_text(source), Some("inspect")); }
+    #[test] fn handles_nested_parentheses() { let source = "from users | where (active and (age > 18))"; let pipeline = parse_ok(source); let stage = pipeline.stage(0).unwrap(); assert_eq!(stage.arguments_text(source), Some("(active and (age > 18))")); }
+    #[test] fn pipe_in_string_does_not_end_stage() { let source = r#"from users | where value == "left | right" | inspect"#; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!(pipeline.stage(0).unwrap().arguments_text(source), Some(r#"value == "left | right""#)); }
+    #[test] fn parses_insert_document_as_complete_stage_arguments() { let source = "from users | insert {\n            _id: \"u1\",\n            name: \"John\",\n            tags: [\"rust\", \"database\"],\n        } | inspect"; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!(pipeline.stage(0).unwrap().name_text(source), Some("insert")); assert_eq!(pipeline.stage(0).unwrap().arguments_text(source), Some("{\n            _id: \"u1\",\n            name: \"John\",\n            tags: [\"rust\", \"database\"],\n        }")); assert_eq!(pipeline.stage(1).unwrap().name_text(source), Some("inspect")); }
+    #[test] fn balances_braces_and_brackets_in_stage_arguments() { let source = r#"from users | custom {items: [{value: 1}, {value: 2}]} | inspect"#; let pipeline = parse_ok(source); assert_eq!(pipeline.stage_count(), 2); assert_eq!(pipeline.stage(0).unwrap().arguments_text(source), Some("{items: [{value: 1}, {value: 2}]}")); }
     #[test] fn rejects_unclosed_brace_in_stage_arguments() { let source = "from users | insert {name: \"John\""; let error = parse_error(source); assert!(matches!(error.kind(), ParseErrorKind::UnclosedBrace { .. })); }
-    #[test] fn rejects_unclosed_bracket_in_stage_arguments() { let source = "from users | custom [1, 2"; let error = parse_error(source); assert!(matches!( error.kind(), ParseErrorKind::UnclosedBracket { .. } )); }
-    #[test] fn preserves_exact_literal_arguments() { let first_source = "from users | where age > 18"; let second_source = "from users | where age > 42"; let first = parse_ok(first_source); let second = parse_ok(second_source); assert_eq!( first.stage(0).unwrap().name_text(first_source), second.stage(0).unwrap().name_text(second_source), ); assert_ne!( first.stage(0).unwrap().arguments_text(first_source), second.stage(0).unwrap().arguments_text(second_source), ); }
-    #[test] fn rejects_empty_query() { let error = parse_error(""); assert_eq!( error.kind(), &ParseErrorKind::ExpectedSourceKeyword { found: TokenKind::End, }, ); assert_eq!(error.span, Span::at(0)); }
-    #[test] fn rejects_query_without_source_keyword() { let error = parse_error("users"); assert_eq!( error.kind(), &ParseErrorKind::ExpectedSourceKeyword { found: TokenKind::Identifier, }, ); assert_eq!(error.span, Span::new(0, 5)); }
-    #[test] fn rejects_missing_collection() { let error = parse_error("from"); assert_eq!( error.kind(), &ParseErrorKind::ExpectedCollectionName { found: TokenKind::End, }, ); assert_eq!(error.span, Span::at(4)); }
-    #[test] fn rejects_missing_alias_name() { let source = "on users as"; let error = parse_error(source); assert_eq!( error.kind(), &ParseErrorKind::ExpectedAliasName { found: TokenKind::End, }, ); assert_eq!(error.span, Span::at(source.len())); }
-    #[test] fn rejects_keyword_as_alias_name() { let error = parse_error("on users as where"); assert_eq!( error.kind(), &ParseErrorKind::ExpectedAliasName { found: TokenKind::Where, }, ); }
-    #[test] fn rejects_literal_collection_name() { let error = parse_error("from \"users\""); assert_eq!( error.kind(), &ParseErrorKind::ExpectedCollectionName { found: TokenKind::String, }, ); }
-    #[test] fn rejects_collection_ending_with_dot() { let error = parse_error("from _og."); assert_eq!( error.kind(), &ParseErrorKind::ExpectedNameAfterDot { found: TokenKind::End, }, ); }
-    #[test] fn rejects_empty_collection_segment() { let error = parse_error("from _og..operations"); assert_eq!( error.kind(), &ParseErrorKind::ExpectedNameAfterDot { found: TokenKind::Dot, }, ); }
-    #[test] fn rejects_tokens_between_source_and_stage() { let error = parse_error("from users where age > 18"); assert_eq!( error.kind(), &ParseErrorKind::ExpectedPipe { found: TokenKind::Where, }, ); }
-    #[test] fn rejects_trailing_pipe() { let error = parse_error("from users |"); assert_eq!( error.kind(), &ParseErrorKind::ExpectedStageName { found: TokenKind::End, }, ); }
-    #[test] fn rejects_pipe_followed_by_literal() { let error = parse_error("from users | 18"); assert_eq!( error.kind(), &ParseErrorKind::ExpectedStageName { found: TokenKind::Number, }, ); }
+    #[test] fn rejects_unclosed_bracket_in_stage_arguments() { let source = "from users | custom [1, 2"; let error = parse_error(source); assert!(matches!(error.kind(), ParseErrorKind::UnclosedBracket { .. })); }
+    #[test] fn preserves_exact_literal_arguments() { let first_source = "from users | where age > 18"; let second_source = "from users | where age > 42"; let first = parse_ok(first_source); let second = parse_ok(second_source); assert_eq!(first.stage(0).unwrap().name_text(first_source), second.stage(0).unwrap().name_text(second_source)); assert_ne!(first.stage(0).unwrap().arguments_text(first_source), second.stage(0).unwrap().arguments_text(second_source)); }
+    #[test] fn rejects_empty_query() { let error = parse_error(""); assert_eq!(error.kind(), &ParseErrorKind::ExpectedSourceKeyword { found: TokenKind::End }); assert_eq!(error.span, Span::at(0)); }
+    #[test] fn rejects_query_without_source_keyword() { let error = parse_error("users"); assert_eq!(error.kind(), &ParseErrorKind::ExpectedSourceKeyword { found: TokenKind::Identifier }); assert_eq!(error.span, Span::new(0, 5)); }
+    #[test] fn rejects_missing_collection() { let error = parse_error("from"); assert_eq!(error.kind(), &ParseErrorKind::ExpectedCollectionName { found: TokenKind::End }); assert_eq!(error.span, Span::at(4)); }
+    #[test] fn rejects_missing_alias_name() { let source = "on users as"; let error = parse_error(source); assert_eq!(error.kind(), &ParseErrorKind::ExpectedAliasName { found: TokenKind::End }); assert_eq!(error.span, Span::at(source.len())); }
+    #[test] fn rejects_keyword_as_alias_name() { let error = parse_error("on users as where"); assert_eq!(error.kind(), &ParseErrorKind::ExpectedAliasName { found: TokenKind::Where }); }
+    #[test] fn rejects_literal_collection_name() { let error = parse_error("from \"users\""); assert_eq!(error.kind(), &ParseErrorKind::ExpectedCollectionName { found: TokenKind::String }); }
+    #[test] fn rejects_collection_ending_with_dot() { let error = parse_error("from _og."); assert_eq!(error.kind(), &ParseErrorKind::ExpectedNameAfterDot { found: TokenKind::End }); }
+    #[test] fn rejects_empty_collection_segment() { let error = parse_error("from _og..operations"); assert_eq!(error.kind(), &ParseErrorKind::ExpectedNameAfterDot { found: TokenKind::Dot }); }
+    #[test] fn rejects_tokens_between_source_and_stage() { let error = parse_error("from users where age > 18"); assert_eq!(error.kind(), &ParseErrorKind::ExpectedPipe { found: TokenKind::Where }); }
+    #[test] fn rejects_trailing_pipe() { let error = parse_error("from users |"); assert_eq!(error.kind(), &ParseErrorKind::ExpectedStageName { found: TokenKind::End }); }
+    #[test] fn rejects_pipe_followed_by_literal() { let error = parse_error("from users | 18"); assert_eq!(error.kind(), &ParseErrorKind::ExpectedStageName { found: TokenKind::Number }); }
     #[test] fn rejects_end_at_root() { let error = parse_error("from users | end"); assert_eq!(error.kind(), &ParseErrorKind::UnexpectedEndKeyword); assert_eq!(error.span, Span::new(13, 16)); }
-    #[test] fn parses_join_as_lookup_alias() { let source = concat!( "on users as u\n", "| join workspace as w\n", "    | where u._id in w.share\n", "    | into public\n", "| end", ); let pipeline = parse_ok(source); let join = pipeline.stage(0).expect("join stage"); assert_eq!(join.name_text(source), Some("join")); assert_eq!(join.arguments_text(source), Some("workspace as w")); assert!(join.subpipeline().is_some()); let body = join.subpipeline().expect("join body"); assert_eq!(body.stage_count(), 2); assert_eq!(body.stage(0).unwrap().name_text(source), Some("where")); assert_eq!(body.stage(1).unwrap().name_text(source), Some("into")); }
-    #[test] fn rejects_unclosed_lookup_subpipeline() { let source = "on users | lookup workspace | into public"; let error = parse_error(source); assert_eq!( error.kind(), &ParseErrorKind::UnclosedSubPipeline { stage_span: Span::new(9, 27), }, ); assert_eq!(error.span, Span::at(source.len())); }
-    #[test] fn rejects_unclosed_nested_subpipeline() { let source = concat!( "on users\n", "| union\n", "    | lookup workspace\n", "        | into public\n", "| end", ); let error = parse_error(source); assert!(matches!( error.kind(), ParseErrorKind::UnclosedSubPipeline { .. }, )); }
+    #[test] fn parses_join_as_lookup_alias() { let source = concat!("on users as u\n", "| join workspace as w\n", "    | where u._id in w.share\n", "    | into public\n", "| end", ); let pipeline = parse_ok(source); let join = pipeline.stage(0).expect("join stage"); assert_eq!(join.name_text(source), Some("join")); assert_eq!(join.arguments_text(source), Some("workspace as w")); assert!(join.subpipeline().is_some()); let body = join.subpipeline().expect("join body"); assert_eq!(body.stage_count(), 2); assert_eq!(body.stage(0).unwrap().name_text(source), Some("where")); assert_eq!(body.stage(1).unwrap().name_text(source), Some("into")); }
+    #[test] fn rejects_unclosed_lookup_subpipeline() { let source = "on users | lookup workspace | into public"; let error = parse_error(source); assert_eq!(error.kind(), &ParseErrorKind::UnclosedSubPipeline { stage_span: Span::new(9, 27) }); assert_eq!(error.span, Span::at(source.len())); }
+    #[test] fn rejects_unclosed_nested_subpipeline() { let source = concat!("on users\n", "| union\n", "    | lookup workspace\n", "        | into public\n", "| end", ); let error = parse_error(source); assert!(matches!(error.kind(), ParseErrorKind::UnclosedSubPipeline { .. })); }
     #[test] fn rejects_unexpected_right_parenthesis() { let error = parse_error("from users | where age > 18)"); assert_eq!(error.kind(), &ParseErrorKind::UnexpectedRightParenthesis); assert_eq!(error.span, Span::new(27, 28)); }
-    #[test] fn rejects_unclosed_parenthesis() { let source = "from users | where (age > 18"; let error = parse_error(source); assert_eq!( error.kind(), &ParseErrorKind::UnclosedParenthesis { opening_span: Span::new(19, 20), }, ); assert_eq!(error.span, Span::at(source.len())); }
+    #[test] fn rejects_unclosed_parenthesis() { let source = "from users | where (age > 18"; let error = parse_error(source); assert_eq!(error.kind(), &ParseErrorKind::UnclosedParenthesis { opening_span: Span::new(19, 20) }); assert_eq!(error.span, Span::at(source.len())); }
     #[test] fn reports_lexical_errors_separately() { let error = parse("from users @").unwrap_err(); assert!(error.as_lex_error().is_some()); assert!(error.as_parse_error().is_none()); assert!(matches!(error, QueryParseError::Lex(_))); }
     #[test] fn reports_parse_errors_separately() { let error = parse("users").unwrap_err(); assert!(error.as_lex_error().is_none()); assert!(error.as_parse_error().is_some()); assert!(matches!(error, QueryParseError::Parse(_))); }
-    #[test] fn parses_previously_lexed_stream() { let source = "from users | where active == true"; let stream = lex(source).unwrap(); let pipeline = parse_tokens(&stream).unwrap(); assert_eq!(pipeline.source.collection_name(source), Some("users")); assert_eq!( pipeline.stage(0).unwrap().arguments_text(source), Some("active == true"), ); }
+    #[test] fn parses_previously_lexed_stream() { let source = "from users | where active == true"; let stream = lex(source).unwrap(); let pipeline = parse_tokens(&stream).unwrap(); assert_eq!(pipeline.source.collection_name(source), Some("users")); assert_eq!(pipeline.stage(0).unwrap().arguments_text(source), Some("active == true")); }
     #[test] fn parser_position_starts_at_zero() { let stream = lex("from users").unwrap(); let parser = Parser::new(&stream); assert_eq!(parser.cursor, 0); assert_eq!(parser.stream.source, "from users"); }
-    #[test] fn parse_error_display_is_compact() { let error = ParseError::new( ParseErrorKind::ExpectedPipe { found: TokenKind::Where, }, Span::new(11, 16), ); assert_eq!( error.to_string(), "expected `|` before next stage, found `where` at 11..16", ); }
-    #[test] fn unclosed_subpipeline_error_mentions_opening_stage() { let error = ParseError::new( ParseErrorKind::UnclosedSubPipeline { stage_span: Span::new(9, 27), }, Span::at(42), ); assert_eq!( error.to_string(), "sub-pipeline opened by stage at 9..27 is missing `| end`; close it after its directives, then sort or limit: `group | by <field> | count as rows | end | sort <field> desc | limit 10` at 42..42", ); }
-    #[test] fn query_parse_error_display_distinguishes_layer() { let error = parse("users").unwrap_err(); assert_eq!( error.to_string(), "parse error: expected `from` or `on`, found identifier; a query is a pipeline: `on <collection> | where … | group | by … | sum … as … | end` at 0..5", ); }
-    #[test] fn parses_pivot_subpipeline() { let source = "on sales\n| pivot\n    | rows region\n    | columns month\n    | values revenue\n    | aggregate sum\n| end"; let pipeline = parse(source).unwrap(); let pivot = pipeline.stage(0).expect("pivot stage"); assert_eq!(pivot.name_text(source), Some("pivot")); assert!(pivot.subpipeline().is_some()); let subpipeline = pivot.subpipeline().expect("pivot sub-pipeline"); assert_eq!(subpipeline.stage_count(), 4); assert_eq!( subpipeline .stage(0) .and_then(|stage| stage.name_text(source)), Some("rows"), ); assert_eq!( subpipeline .stage(1) .and_then(|stage| stage.name_text(source)), Some("columns"), ); assert_eq!( subpipeline .stage(2) .and_then(|stage| stage.name_text(source)), Some("values"), ); assert_eq!( subpipeline .stage(3) .and_then(|stage| stage.name_text(source)), Some("aggregate"), ); }
+    #[test] fn parse_error_display_is_compact() { let error = ParseError::new(ParseErrorKind::ExpectedPipe { found: TokenKind::Where }, Span::new(11, 16)); assert_eq!(error.to_string(), "expected `|` before next stage, found `where` at 11..16"); }
+    #[test] fn unclosed_subpipeline_error_mentions_opening_stage() { let error = ParseError::new(ParseErrorKind::UnclosedSubPipeline { stage_span: Span::new(9, 27) }, Span::at(42)); assert_eq!(error.to_string(), "sub-pipeline opened by stage at 9..27 is missing `| end`; close it after its directives, then sort or limit: `group | by <field> | count as rows | end | sort <field> desc | limit 10` at 42..42"); }
+    #[test] fn query_parse_error_display_distinguishes_layer() { let error = parse("users").unwrap_err(); assert_eq!(error.to_string(), "parse error: expected `from` or `on`, found identifier; a query is a pipeline: `on <collection> | where … | group | by … | sum … as … | end` at 0..5"); }
+    #[test] fn parses_pivot_subpipeline() { let source = "on sales\n| pivot\n    | rows region\n    | columns month\n    | values revenue\n    | aggregate sum\n| end"; let pipeline = parse(source).unwrap(); let pivot = pipeline.stage(0).expect("pivot stage"); assert_eq!(pivot.name_text(source), Some("pivot")); assert!(pivot.subpipeline().is_some()); let subpipeline = pivot.subpipeline().expect("pivot sub-pipeline"); assert_eq!(subpipeline.stage_count(), 4); assert_eq!(subpipeline.stage(0).and_then(|stage| stage.name_text(source)), Some("rows")); assert_eq!(subpipeline.stage(1).and_then(|stage| stage.name_text(source)), Some("columns")); assert_eq!(subpipeline.stage(2).and_then(|stage| stage.name_text(source)), Some("values")); assert_eq!(subpipeline.stage(3).and_then(|stage| stage.name_text(source)), Some("aggregate")); }
 
-    #[test] fn rejects_unclosed_pivot_subpipeline() { let source = "on sales\n| pivot\n    | rows region\n    | columns month\n    | values revenue\n    | aggregate sum"; let error = parse(source).unwrap_err(); assert!(matches!( error.as_parse_error().map(ParseError::kind), Some(ParseErrorKind::UnclosedSubPipeline { .. }), )); }
+    #[test] fn rejects_unclosed_pivot_subpipeline() { let source = "on sales\n| pivot\n    | rows region\n    | columns month\n    | values revenue\n    | aggregate sum"; let error = parse(source).unwrap_err(); assert!(matches!(error.as_parse_error().map(ParseError::kind), Some(ParseErrorKind::UnclosedSubPipeline { .. }))); }
     #[test] fn subpipeline_policy_is_a_stage_property() { assert_eq!(SubPipelinePolicy::of_stage("lookup"), SubPipelinePolicy::UnlessHeaderHasInto); assert!(parse_ok("on users | lookup orders on user == name into orders | limit 1").stage(0).unwrap().subpipeline().is_none()); assert!(parse_ok("on users | lookup orders | into orders | end").stage(0).unwrap().subpipeline().is_some()); assert_eq!(SubPipelinePolicy::of_stage("pivot"), SubPipelinePolicy::Always); assert_eq!(SubPipelinePolicy::of_stage("group"), SubPipelinePolicy::WhenHeaderEmpty); assert_eq!(SubPipelinePolicy::of_stage("load"), SubPipelinePolicy::WhenHeaderEmpty); assert_eq!(SubPipelinePolicy::of_stage("where"), SubPipelinePolicy::Never); assert!(SubPipelinePolicy::WhenHeaderEmpty.opens(Span::at(3))); assert!(!SubPipelinePolicy::WhenHeaderEmpty.opens(Span::new(3, 5))); }
     #[test] fn group_without_header_opens_a_subpipeline() { let compound = parse_ok("on orders | group | by region | sum qty | sum price | end | sort qty"); assert_eq!(compound.stage_count(), 2); let group = compound.stage(0).unwrap(); assert_eq!(group.subpipeline().map(SubPipelineAst::stage_count), Some(3)); let compact = parse_ok("on orders | group region, qty"); assert!(compact.stage(0).unwrap().subpipeline().is_none()); }
     #[test] fn symbolic_operators_are_not_stage_names() { let error = parse_error("on users | + x"); assert!(matches!(error.kind(), ParseErrorKind::ExpectedStageName { found: TokenKind::Operator })); }

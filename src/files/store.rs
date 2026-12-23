@@ -26,27 +26,16 @@ pub struct FileWrite<'a> {
 /// `length == None` means "from offset to end". Suffix ranges are resolved by
 /// the protocol adapter after `stat`, keeping provider implementations simple.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileRange {
-    pub offset: u64,
-    pub length: Option<u64>,
-}
+pub struct FileRange { pub offset: u64, pub length: Option<u64> }
 
 impl FileRange {
     #[must_use]
-    pub const fn new(offset: u64, length: Option<u64>) -> Self {
-        Self { offset, length }
-    }
+    pub const fn new(offset: u64, length: Option<u64>) -> Self { Self { offset, length } }
 }
 
 /// Provider-facing entry. It intentionally contains no Place/App scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileStoreEntry {
-    pub remote_id: String,
-    pub parent_remote_id: Option<String>,
-    pub name: String,
-    pub kind: FileKind,
-    pub metadata: FileMetadata,
-}
+pub struct FileStoreEntry { pub remote_id: String, pub parent_remote_id: Option<String>, pub name: String, pub kind: FileKind, pub metadata: FileMetadata }
 
 /// Backend contract implemented by native, `WebDAV`, S3, Drive, `OneDrive`, etc.
 ///
@@ -72,10 +61,10 @@ pub trait FileStore: Send + Sync {
     fn mkdir(&self, parent_remote_id: Option<&str>, name: &str) -> FileResult<FileStoreEntry>;
 
     /// Moves/renames one entry without assuming path-based addressing.
-    fn move_entry( &self, remote_id: &str, new_parent_remote_id: Option<&str>, new_name: &str, ) -> FileResult<FileStoreEntry>;
+    fn move_entry(&self, remote_id: &str, new_parent_remote_id: Option<&str>, new_name: &str) -> FileResult<FileStoreEntry>;
 
     /// Copies one entry without assuming server-side copy support.
-    fn copy( &self, remote_id: &str, new_parent_remote_id: Option<&str>, new_name: &str, ) -> FileResult<FileStoreEntry>;
+    fn copy(&self, remote_id: &str, new_parent_remote_id: Option<&str>, new_name: &str) -> FileResult<FileStoreEntry>;
 
     /// Deletes one provider entry.
     fn delete(&self, remote_id: &str) -> FileResult<()>;
@@ -99,18 +88,11 @@ pub enum FileStoreError {
 }
 
 impl StdError for FileStoreError {
-    fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            _ => None,
-        }
-    }
+    fn source(&self) -> Option<&(dyn StdError + 'static)> { match self { Self::Io(error) => Some(error), _ => None } }
 }
 
 impl From<std::io::Error> for FileStoreError {
-    fn from(value: std::io::Error) -> Self {
-        Self::Io(value)
-    }
+    fn from(value: std::io::Error) -> Self { Self::Io(value) }
 }
 
 #[cfg(test)]
@@ -119,33 +101,15 @@ mod tests {
 
     struct ContractOnlyStore;
     impl FileStore for ContractOnlyStore {
-        fn capabilities(&self) -> FileCapabilities {
-            FileCapabilities::default()
-        }
-        fn stat(&self, _: &str) -> FileResult<FileStoreEntry> {
-            Err(FileStoreError::NotFound)
-        }
-        fn list(&self, _: Option<&str>) -> FileResult<Vec<FileStoreEntry>> {
-            Ok(Vec::new())
-        }
-        fn read(&self, _: &str, _: Option<FileRange>) -> FileResult<FileReader> {
-            Err(FileStoreError::Unsupported("read"))
-        }
-        fn write(&self, _: FileWrite<'_>, _: &mut dyn Read) -> FileResult<FileStoreEntry> {
-            Err(FileStoreError::Unsupported("write"))
-        }
-        fn mkdir(&self, _: Option<&str>, _: &str) -> FileResult<FileStoreEntry> {
-            Err(FileStoreError::Unsupported("mkdir"))
-        }
-        fn move_entry(&self, _: &str, _: Option<&str>, _: &str) -> FileResult<FileStoreEntry> {
-            Err(FileStoreError::Unsupported("move"))
-        }
-        fn copy(&self, _: &str, _: Option<&str>, _: &str) -> FileResult<FileStoreEntry> {
-            Err(FileStoreError::Unsupported("copy"))
-        }
-        fn delete(&self, _: &str) -> FileResult<()> {
-            Err(FileStoreError::Unsupported("delete"))
-        }
+        fn capabilities(&self) -> FileCapabilities { FileCapabilities::default() }
+        fn stat(&self, _: &str) -> FileResult<FileStoreEntry> { Err(FileStoreError::NotFound) }
+        fn list(&self, _: Option<&str>) -> FileResult<Vec<FileStoreEntry>> { Ok(Vec::new()) }
+        fn read(&self, _: &str, _: Option<FileRange>) -> FileResult<FileReader> { Err(FileStoreError::Unsupported("read")) }
+        fn write(&self, _: FileWrite<'_>, _: &mut dyn Read) -> FileResult<FileStoreEntry> { Err(FileStoreError::Unsupported("write")) }
+        fn mkdir(&self, _: Option<&str>, _: &str) -> FileResult<FileStoreEntry> { Err(FileStoreError::Unsupported("mkdir")) }
+        fn move_entry(&self, _: &str, _: Option<&str>, _: &str) -> FileResult<FileStoreEntry> { Err(FileStoreError::Unsupported("move")) }
+        fn copy(&self, _: &str, _: Option<&str>, _: &str) -> FileResult<FileStoreEntry> { Err(FileStoreError::Unsupported("copy")) }
+        fn delete(&self, _: &str) -> FileResult<()> { Err(FileStoreError::Unsupported("delete")) }
     }
 
     #[test] fn contract_is_object_safe() { let store: Box<dyn FileStore> = Box::new(ContractOnlyStore); assert!(store.list(None).expect("list root").is_empty()); }

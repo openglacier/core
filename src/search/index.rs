@@ -30,9 +30,7 @@ impl Part {
     #[must_use]
     pub fn new(origins: Vec<Origin>, entries: Vec<Entry>) -> Self {
         let mut index: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
-        for (at, entry) in entries.iter().enumerate() {
-            for (word, times) in counted(&entry.text) { index.entry(word).or_default().push((at as u32, times)); }
-        }
+        for (at, entry) in entries.iter().enumerate() { for (word, times) in counted(&entry.text) { index.entry(word).or_default().push((at as u32, times)); } }
         Self { origins, entries, words: index }
     }
     #[must_use]
@@ -96,9 +94,7 @@ pub fn search<'a>(parts: &[&'a Part], text: &str, scope: &[String], visible: &dy
         let typos = !parts.iter().any(|part| part.words.contains_key(word));
         let matches: Vec<Vec<(&str, f32)>> = parts.iter().map(|part| part.matching(word, typos)).collect();
         let mut frequency: HashMap<&str, usize> = HashMap::new();
-        for (part, found) in parts.iter().zip(&matches) {
-            for (known, _) in found { *frequency.entry(known).or_default() += part.words[*known].len(); }
-        }
+        for (part, found) in parts.iter().zip(&matches) { for (known, _) in found { *frequency.entry(known).or_default() += part.words[*known].len(); } }
         let mut best: HashMap<(usize, u32), f32> = HashMap::new();
         for (at, (part, found)) in parts.iter().zip(&matches).enumerate() {
             for &(known, weight) in found {

@@ -15,12 +15,7 @@
 //! the encoded objects. A leaf is listed from the first group holding it on;
 //! a group without its chunk holds no value at that path.
 
-use std::{
-    fs::File,
-    io::{BufWriter, Write},
-    path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc},
-};
+use std::{ fs::File, io::{BufWriter, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc} };
 
 use super::{
     codec::{checksum, corrupt, put_bytes, put_u128, put_u32, put_u64, put_var, Reader},
@@ -48,11 +43,7 @@ pub(super) fn io_error<'a>(operation: &'static str, path: &'a Path) -> impl FnOn
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ChunkRef {
-    offset: u64,
-    len: u32,
-    checksum: u64,
-}
+struct ChunkRef { offset: u64, len: u32, checksum: u64 }
 
 #[derive(Debug)]
 struct GroupMeta {
@@ -75,10 +66,7 @@ struct GroupMeta {
 
 /// A scalar leaf of an object field: the field, then the names below it.
 #[derive(Debug)]
-struct Leaf {
-    field: usize,
-    path: Vec<FieldName>,
-}
+struct Leaf { field: usize, path: Vec<FieldName> }
 
 /// Value at `path` below `value`, walking objects only (as
 /// [`super::codec::value_at_path`] does).
@@ -88,10 +76,7 @@ fn value_below<'v>(value: &'v Value, path: &[FieldName]) -> Option<&'v Value> {
 
 /// How a group's cells are gathered, field by field in name order: by a walk that must follow that order, or
 /// by any thread.
-enum Cells<'c, 'v> {
-    InOrder(&'c mut dyn FnMut(&str, &mut Vec<LoadCell<'v>>)),
-    Any(&'c (dyn Fn(&str, &mut Vec<LoadCell<'v>>) + Sync)),
-}
+enum Cells<'c, 'v> { InOrder(&'c mut dyn FnMut(&str, &mut Vec<LoadCell<'v>>)), Any(&'c (dyn Fn(&str, &mut Vec<LoadCell<'v>>) + Sync)) }
 
 /// Lists in `leaves` each path below `value` that holds a scalar, up to the
 /// limits.
@@ -143,13 +128,9 @@ impl SegmentWriter {
     pub(super) fn push(&mut self, id: DocumentId, version: DocumentVersion, document: Arc<Document>) -> StorageResult<()> {
         let id = u128::from_be_bytes(id.into_bytes());
         let last = self.pending.last().map(|row| row.0).or_else(|| self.groups.last().map(|group| group.max_id));
-        if last.is_some_and(|last| last >= id) {
-            return Err(StorageError::backend("Glacier segment rows must be strictly increasing by identifier"));
-        }
+        if last.is_some_and(|last| last >= id) { return Err(StorageError::backend("Glacier segment rows must be strictly increasing by identifier")); }
         self.pending.push((id, version.get(), document));
-        if self.pending.len() == GROUP_ROWS {
-            self.flush_group()?;
-        }
+        if self.pending.len() == GROUP_ROWS { self.flush_group()?; }
         Ok(())
     }
 
@@ -161,13 +142,9 @@ impl SegmentWriter {
     }
 
     fn flush_group(&mut self) -> StorageResult<()> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
+        if self.pending.is_empty() { return Ok(()); }
         let rows = std::mem::take(&mut self.pending);
-        for (_, _, document) in &rows {
-            self.register(document.iter().map(|(name, _)| name));
-        }
+        for (_, _, document) in &rows { self.register(document.iter().map(|(name, _)| name)); }
         // One cursor per row, walked in name order: each cell is taken once.
         let mut cursors: Vec<_> = rows.iter().map(|(_, _, document)| document.iter().peekable()).collect();
         let (ids, versions): (Vec<u128>, Vec<u64>) = rows.iter().map(|row| (row.0, row.1)).unzip();
@@ -251,9 +228,7 @@ impl SegmentWriter {
             };
             let mut taken = Vec::with_capacity(fields.len());
             for (&index, (cells, present, objects)) in fields.iter().zip(gathered) {
-                if !present {
-                    continue;
-                }
+                if !present { continue; }
                 let mut prefix = Vec::new();
                 for value in cells.iter().take(if objects { cells.len() } else { 0 }).filter_map(|cell| match cell { LoadCell::Nested(value @ Value::Object(_)) => Some(*value), _ => None }) {
                     discover_leaves(index, value, &mut prefix, &mut self.leaves);
@@ -264,9 +239,7 @@ impl SegmentWriter {
             let encoded = crate::helpers::on_threads(taken.len(), &|at| -> StorageResult<_> {
                 let (index, cells) = &taken[at];
                 let mut facts = [0u64; FACTS];
-                for cell in cells.iter().filter(|cell| **cell != LoadCell::Missing) {
-                    facts[cell_fact(*cell)] += 1;
-                }
+                for cell in cells.iter().filter(|cell| **cell != LoadCell::Missing) { facts[cell_fact(*cell)] += 1; }
                 let mut bytes = Vec::new();
                 let stats = write_column(cells, &mut bytes);
                 let gained = ColumnReader::open(&bytes).map_or(0, |column| column.expanded_bytes());
@@ -290,10 +263,7 @@ impl SegmentWriter {
                 self.facts[*index].iter_mut().zip(facts).for_each(|(slot, count)| *slot += count);
                 stats[*index] = Some(column_stats);
                 columns[*index] = Some(self.write_chunk(&bytes)?);
-                for (leaf, found, bytes) in below {
-                    leaf_stats[leaf] = Some(found);
-                    leaf_columns[leaf] = Some(self.write_chunk(&bytes)?);
-                }
+                for (leaf, found, bytes) in below { leaf_stats[leaf] = Some(found); leaf_columns[leaf] = Some(self.write_chunk(&bytes)?); }
             }
         }
         leaf_columns.resize(self.leaves.len(), None);
@@ -311,11 +281,7 @@ impl SegmentWriter {
     /// (the file is removed).
     pub(super) fn finish(mut self) -> StorageResult<Option<u64>> {
         self.flush_group()?;
-        if self.rows == 0 {
-            drop(self.file);
-            std::fs::remove_file(&self.path).map_err(io_error("remove empty segment", &self.path))?;
-            return Ok(None);
-        }
+        if self.rows == 0 { drop(self.file); std::fs::remove_file(&self.path).map_err(io_error("remove empty segment", &self.path))?; return Ok(None); }
         let mut footer = Vec::new();
         footer.push(FOOTER_VERSION);
         put_bytes(&mut footer, self.collection.as_bytes());
@@ -323,17 +289,13 @@ impl SegmentWriter {
         put_var(&mut footer, self.fields.len() as u64);
         for (field, facts) in self.fields.iter().zip(&self.facts) {
             put_bytes(&mut footer, field.as_str().as_bytes());
-            for count in facts {
-                put_var(&mut footer, *count);
-            }
+            for count in facts { put_var(&mut footer, *count); }
         }
         put_var(&mut footer, self.leaves.len() as u64);
         for leaf in &self.leaves {
             put_var(&mut footer, leaf.field as u64);
             put_var(&mut footer, leaf.path.len() as u64);
-            for name in &leaf.path {
-                put_bytes(&mut footer, name.as_str().as_bytes());
-            }
+            for name in &leaf.path { put_bytes(&mut footer, name.as_str().as_bytes()); }
         }
         put_var(&mut footer, self.groups.len() as u64);
         for group in &self.groups {
@@ -348,10 +310,7 @@ impl SegmentWriter {
                 put_u64(&mut footer, chunk.offset); put_u32(&mut footer, chunk.len); put_u64(&mut footer, chunk.checksum);
             }
             for stats in (0..self.fields.len()).map(|field| group.stats.get(field)).chain((0..self.leaves.len()).map(|leaf| group.leaf_stats.get(leaf))) {
-                match stats.and_then(Option::as_ref) {
-                    Some(stats) => { footer.push(1); stats.encode(&mut footer); }
-                    None => footer.push(0),
-                }
+                match stats.and_then(Option::as_ref) { Some(stats) => { footer.push(1); stats.encode(&mut footer); } None => footer.push(0) }
             }
             put_var(&mut footer, group.expanded);
         }
@@ -466,12 +425,7 @@ impl Drop for Segment {
 
 /// Identifier, version and field readers of one row group.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Group<'a> {
-    pub(super) rows: usize,
-    pub(super) first_row: u64,
-    pub(super) ids: IdsReader<'a>,
-    pub(super) versions: Ints<'a>,
-}
+pub(super) struct Group<'a> { pub(super) rows: usize, pub(super) first_row: u64, pub(super) ids: IdsReader<'a>, pub(super) versions: Ints<'a> }
 
 impl Segment {
     /// `texts`: the store's decompressed texts, shared by its segments.
@@ -485,17 +439,13 @@ impl Segment {
         let footer_checksum = trailer.u64()?;
         let footer_start = (bytes.len() - TRAILER_BYTES).checked_sub(footer_len).filter(|start| *start >= MAGIC.len()).ok_or_else(|| corrupt("footer length"))?;
         let footer = &bytes[footer_start..bytes.len() - TRAILER_BYTES];
-        if checksum(footer) != footer_checksum {
-            return Err(corrupt("segment footer checksum"));
-        }
+        if checksum(footer) != footer_checksum { return Err(corrupt("segment footer checksum")); }
         let mut reader = Reader::new(footer);
         let version = reader.u8()?;
         if version > FOOTER_VERSION {
             return Err(StorageError::backend(format!("Glacier segment {} of version {version} was written by a newer ogd (this one reads up to {FOOTER_VERSION}): upgrade ogd or restore a backup", path.display())));
         }
-        if version == 0 {
-            return Err(corrupt("segment footer version"));
-        }
+        if version == 0 { return Err(corrupt("segment footer version")); }
         let collection = reader.str()?.to_owned();
         let rows = reader.var()?;
         let field_count = reader.len()?;
@@ -503,17 +453,13 @@ impl Segment {
         for _ in 0..field_count {
             fields.push(FieldName::from(reader.str()?));
             // Before version 4, no dates: six facts.
-            for _ in 0..if version >= 4 { FACTS } else { 6 } {
-                reader.var()?;
-            }
+            for _ in 0..if version >= 4 { FACTS } else { 6 } { reader.var()?; }
         }
         let mut leaves = Vec::new();
         if version >= 3 {
             for _ in 0..reader.len()? {
                 let field = reader.len()?;
-                if field >= field_count {
-                    return Err(corrupt("leaf field"));
-                }
+                if field >= field_count { return Err(corrupt("leaf field")); }
                 let path = (0..reader.len()?).map(|_| reader.str().map(FieldName::from)).collect::<StorageResult<Vec<_>>>()?;
                 leaves.push(Leaf { field, path });
             }
@@ -524,13 +470,9 @@ impl Segment {
         let mut first_row = 0u64;
         let chunk = |reader: &mut Reader<'_>| -> StorageResult<Option<ChunkRef>> {
             let chunk = ChunkRef { offset: reader.u64()?, len: reader.u32()?, checksum: reader.u64()? };
-            if chunk.len == 0 {
-                return Ok(None);
-            }
+            if chunk.len == 0 { return Ok(None); }
             let end = chunk.offset.checked_add(u64::from(chunk.len)).ok_or_else(|| corrupt("chunk range"))?;
-            if chunk.offset < MAGIC.len() as u64 || end > footer_start as u64 {
-                return Err(corrupt("chunk range"));
-            }
+            if chunk.offset < MAGIC.len() as u64 || end > footer_start as u64 { return Err(corrupt("chunk range")); }
             Ok(Some(chunk))
         };
         for _ in 0..group_count {
@@ -542,16 +484,12 @@ impl Segment {
             let columns = (0..column_count).map(|_| chunk(&mut reader)).collect::<StorageResult<Vec<_>>>()?;
             let stats = if version >= 2 {
                 (0..column_count).map(|_| if reader.u8()? == 0 { Ok(None) } else { ChunkStats::decode(&mut reader).map(Some) }).collect::<StorageResult<Vec<_>>>()?
-            } else {
-                vec![None; column_count]
-            };
+            } else { vec![None; column_count] };
             let expanded = if version >= 5 { reader.var()? } else { 0 };
             groups.push(GroupMeta { rows, first_row, min_id, max_id, ids, versions, columns, stats, leaf_columns: Vec::new(), leaf_stats: Vec::new(), expanded });
             first_row += u64::from(rows);
         }
-        if first_row != rows || groups.windows(2).any(|pair| pair[0].max_id >= pair[1].min_id) {
-            return Err(corrupt("segment row groups"));
-        }
+        if first_row != rows || groups.windows(2).any(|pair| pair[0].max_id >= pair[1].min_id) { return Err(corrupt("segment row groups")); }
         let verified = (0..group_count * (column_count + 2)).map(|_| AtomicBool::new(false)).collect();
         Ok(Arc::new(Self { number, path: path.to_owned(), collection, bytes, rows, fields, leaves, groups, verified, version, id: NEXT_ID.fetch_add(1, Ordering::Relaxed), texts: Arc::clone(texts), bounds: std::sync::OnceLock::new() }))
     }
@@ -605,9 +543,7 @@ impl Segment {
         let meta = &self.groups[index];
         let ids = IdsReader::open(self.chunk(index, 0, meta.ids)?)?;
         let versions = Ints::read(&mut Reader::new(self.chunk(index, 1, meta.versions)?), meta.rows as usize)?;
-        if ids.rows() != meta.rows as usize {
-            return Err(corrupt("identifier chunk rows"));
-        }
+        if ids.rows() != meta.rows as usize { return Err(corrupt("identifier chunk rows")); }
         Ok(Group { rows: meta.rows as usize, first_row: meta.first_row, ids, versions })
     }
 
@@ -638,13 +574,9 @@ impl Segment {
 
     pub(super) fn column(&self, group: usize, field: usize) -> StorageResult<Option<ColumnReader<'_>>> {
         let meta = &self.groups[group];
-        let Some(chunk) = meta.columns.get(field).copied().flatten() else {
-            return Ok(None);
-        };
+        let Some(chunk) = meta.columns.get(field).copied().flatten() else { return Ok(None); };
         let column = ColumnReader::open(self.chunk(group, field + 2, chunk)?)?.with_texts(&self.texts, (self.id, group, field));
-        if column.rows() != meta.rows as usize {
-            return Err(corrupt("column chunk rows"));
-        }
+        if column.rows() != meta.rows as usize { return Err(corrupt("column chunk rows")); }
         Ok(Some(column))
     }
 
@@ -659,9 +591,7 @@ impl Segment {
 
     /// Whether a field has a chunk in a group (some row of it holds the field).
     #[must_use]
-    pub(super) fn has_column(&self, group: usize, field: usize) -> bool {
-        self.groups[group].columns.get(field).is_some_and(Option::is_some)
-    }
+    pub(super) fn has_column(&self, group: usize, field: usize) -> bool { self.groups[group].columns.get(field).is_some_and(Option::is_some) }
 
     /// Per field, its bounds over the segment's groups, in group order (a segment never changes: made once).
     pub(super) fn field_bounds(&self) -> &[FieldSummary] {
@@ -685,15 +615,11 @@ impl Segment {
     /// Statistics of a field's chunk in a group; `None` when the chunk is
     /// absent or the segment predates statistics.
     #[must_use]
-    pub(super) fn stats(&self, group: usize, field: usize) -> Option<&ChunkStats> {
-        self.groups[group].stats.get(field).and_then(Option::as_ref)
-    }
+    pub(super) fn stats(&self, group: usize, field: usize) -> Option<&ChunkStats> { self.groups[group].stats.get(field).and_then(Option::as_ref) }
 
     /// Group and row (segment-wide) holding `id`.
     pub(super) fn find(&self, id: u128, scratch: &mut Scratch) -> StorageResult<Option<u64>> {
-        let Some(index) = self.group_holding(id) else {
-            return Ok(None);
-        };
+        let Some(index) = self.group_holding(id) else { return Ok(None); };
         let first_row = self.groups[index].first_row;
         // Ascending identifiers mostly fall in the block decoded last: found there, the group is not opened again.
         let row = match scratch.find_in_block(self.chunk(index, 0, self.groups[index].ids)?, id) { Some(found) => found, None => self.group(index)?.ids.find(id, scratch) };
@@ -736,15 +662,11 @@ impl Segment {
 
     /// First segment-wide row and row count of a group.
     #[must_use]
-    pub(super) fn group_rows(&self, index: usize) -> (u64, usize) {
-        self.groups.get(index).map_or((0, 0), |group| (group.first_row, group.rows as usize))
-    }
+    pub(super) fn group_rows(&self, index: usize) -> (u64, usize) { self.groups.get(index).map_or((0, 0), |group| (group.first_row, group.rows as usize)) }
 
     /// Group index of a segment-wide row.
     #[must_use]
-    pub(super) fn group_of(&self, row: u64) -> usize {
-        self.groups.partition_point(|group| group.first_row + u64::from(group.rows) <= row)
-    }
+    pub(super) fn group_of(&self, row: u64) -> usize { self.groups.partition_point(|group| group.first_row + u64::from(group.rows) <= row) }
 
     /// Bytes of the file (for size accounting).
     #[must_use]

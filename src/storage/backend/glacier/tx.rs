@@ -43,9 +43,7 @@ impl<'a> Transaction<'a> {
     }
 
     fn watch(&self, collection: &CollectionId) {
-        if let Some(watched) = self.watched.borrow_mut().as_mut() {
-            if !watched.contains(collection) { watched.insert(collection.clone()); }
-        }
+        if let Some(watched) = self.watched.borrow_mut().as_mut() { if !watched.contains(collection) { watched.insert(collection.clone()); } }
     }
 
     fn watched(&self) -> Watch {
@@ -55,15 +53,10 @@ impl<'a> Transaction<'a> {
         Watch::of(&self.snapshot.state, watched, inserted, all)
     }
 
-    const fn ensure_open(&self) -> StorageResult<()> {
-        if self.closed { Err(StorageError::transaction_closed()) } else { Ok(()) }
-    }
+    const fn ensure_open(&self) -> StorageResult<()> { if self.closed { Err(StorageError::transaction_closed()) } else { Ok(()) } }
 
     fn current(&self, collection: &CollectionId, id: &DocumentId) -> StorageResult<Option<StoredDocument>> {
-        match self.staged(collection, id)? {
-            Some(staged) => Ok(staged),
-            None => self.snapshot.get(collection, id),
-        }
+        match self.staged(collection, id)? { Some(staged) => Ok(staged), None => self.snapshot.get(collection, id) }
     }
 
     /// Version of `id` in this transaction, its document left unread.
@@ -71,8 +64,7 @@ impl<'a> Transaction<'a> {
         match self.staged.get(&(collection.clone(), *id)) {
             Some(at) => match &self.entries[*at] { LogEntry::Put { version, .. } => Some(*version), LogEntry::Delete { .. } => None },
             None => self.snapshot.version(collection, id, &mut self.scratch)?,
-        }
-        .ok_or_else(|| StorageError::document_not_found(collection.clone(), *id))
+        }.ok_or_else(|| StorageError::document_not_found(collection.clone(), *id))
     }
 
     /// The document `id` as this transaction last wrote it (`Some(None)`: deleted); `None` when it did not.
@@ -105,30 +97,17 @@ impl StorageRead for Transaction<'_> {
         self.watch(collection);
         let mut documents = self.snapshot.scan(collection, ScanOptions::default())?.into_iter().map(|stored| (*stored.id(), stored)).collect::<BTreeMap<_, _>>();
         for ((staged_collection, id), at) in &self.staged {
-            if staged_collection != collection {
-                continue;
-            }
-            match self.entry(*at)? {
-                Some(stored) => { documents.insert(*id, stored); }
-                None => { documents.remove(id); }
-            }
+            if staged_collection != collection { continue; }
+            match self.entry(*at)? { Some(stored) => { documents.insert(*id, stored); } None => { documents.remove(id); } }
         }
         let mut documents = documents.into_values().collect::<Vec<_>>();
-        if options.direction() == ScanDirection::Reverse {
-            documents.reverse();
-        }
-        if let Some(limit) = options.limit() {
-            documents.truncate(limit);
-        }
+        if options.direction() == ScanDirection::Reverse { documents.reverse(); }
+        if let Some(limit) = options.limit() { documents.truncate(limit); }
         Ok(documents)
     }
 
     fn scan_each(&self, collection: &CollectionId, options: ScanOptions, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
-        for stored in self.scan(collection, options)? {
-            if !visitor(stored)? {
-                break;
-            }
-        }
+        for stored in self.scan(collection, options)? { if !visitor(stored)? { break; } }
         Ok(())
     }
 
@@ -137,9 +116,7 @@ impl StorageRead for Transaction<'_> {
         self.watch(collection);
         let mut count = self.snapshot.count(collection)?;
         for ((staged_collection, id), at) in &self.staged {
-            if staged_collection != collection {
-                continue;
-            }
+            if staged_collection != collection { continue; }
             let before = self.snapshot.get(collection, id)?.is_some();
             match (before, matches!(self.entries[*at], LogEntry::Put { .. })) {
                 (false, true) => count += 1,
@@ -155,19 +132,11 @@ impl StorageRead for Transaction<'_> {
     fn collections(&self) -> StorageResult<Vec<CollectionId>> {
         *self.watched.borrow_mut() = None;
         let mut names = self.snapshot.collections()?;
-        for (collection, _) in self.staged.keys() {
-            if !names.contains(collection) {
-                names.push(collection.clone());
-            }
-        }
+        for (collection, _) in self.staged.keys() { if !names.contains(collection) { names.push(collection.clone()); } }
         names.sort();
         names.dedup();
         let mut visible = Vec::with_capacity(names.len());
-        for name in names {
-            if self.count(&name)? > 0 {
-                visible.push(name);
-            }
-        }
+        for name in names { if self.count(&name)? > 0 { visible.push(name); } }
         Ok(visible)
     }
 }
@@ -176,9 +145,7 @@ impl StorageTransaction for Transaction<'_> {
     fn insert(&mut self, collection: &CollectionId, id: DocumentId, document: Arc<Document>) -> StorageResult<InsertResult> {
         self.ensure_open()?;
         if !self.inserted.contains(collection) { self.inserted.insert(collection.clone()); }
-        if self.current(collection, &id)?.is_some() {
-            return Err(StorageError::document_already_exists(collection.clone(), id));
-        }
+        if self.current(collection, &id)?.is_some() { return Err(StorageError::document_already_exists(collection.clone(), id)); }
         let stored = StoredDocument::new(id, DocumentVersion::INITIAL, document)?;
         self.put(collection, &stored);
         self.counts.0 += 1;
@@ -242,9 +209,5 @@ impl StorageTransaction for Transaction<'_> {
 }
 
 impl Drop for Transaction<'_> {
-    fn drop(&mut self) {
-        if let Some(spilled) = self.spilled.take() {
-            spilled.discard(self.backend);
-        }
-    }
+    fn drop(&mut self) { if let Some(spilled) = self.spilled.take() { spilled.discard(self.backend); } }
 }

@@ -10,16 +10,9 @@
 //! connections (the admin CLI) go before Gateway channels, so an operator can
 //! still reach a node that is being flooded through its Gateway.
 #![cfg_attr(rustfmt, rustfmt_skip)]
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Condvar, Mutex, PoisonError},
-    time::{Duration, Instant},
-};
+use std::{ collections::VecDeque, sync::{Arc, Condvar, Mutex, PoisonError}, time::{Duration, Instant} };
 
-use crate::{
-    helpers::lock_unpoisoned,
-    memory::{MemoryClass, MemoryGovernor, MemoryProfileConfig, MemoryReservation},
-};
+use crate::{ helpers::lock_unpoisoned, memory::{MemoryClass, MemoryGovernor, MemoryProfileConfig, MemoryReservation} };
 
 /// Estimated resident cost of one connection thread: committed stack, the
 /// buffered reader, the retained request buffer and bridge buffers.
@@ -30,18 +23,10 @@ pub(super) const CONNECTION_THREAD_FOOTPRINT_BYTES: usize = 256 * 1024;
 const ADMISSION_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AdmissionPriority {
-    Local,
-    Gateway,
-}
+pub(super) enum AdmissionPriority { Local, Gateway }
 
 #[derive(Debug)]
-pub(super) struct ConnectionAdmission {
-    governor: MemoryGovernor,
-    budget_bytes: usize,
-    state: Mutex<AdmissionState>,
-    changed: Condvar,
-}
+pub(super) struct ConnectionAdmission { governor: MemoryGovernor, budget_bytes: usize, state: Mutex<AdmissionState>, changed: Condvar }
 
 #[derive(Debug, Default)]
 struct AdmissionState {
@@ -56,26 +41,16 @@ struct AdmissionState {
 
 impl AdmissionState {
     fn head(&self) -> Option<u64> {
-        self.waiting
-            .iter()
-            .find(|(_, priority)| *priority == AdmissionPriority::Local)
-            .or_else(|| self.waiting.front())
-            .map(|(ticket, _)| *ticket)
+        self.waiting.iter().find(|(_, priority)| *priority == AdmissionPriority::Local).or_else(|| self.waiting.front()).map(|(ticket, _)| *ticket)
     }
 
-    fn leave(&mut self, ticket: u64) {
-        self.waiting.retain(|(waiting, _)| *waiting != ticket);
-    }
+    fn leave(&mut self, ticket: u64) { self.waiting.retain(|(waiting, _)| *waiting != ticket); }
 }
 
 /// Admitted connection. Dropping it returns the footprint to the governor and
 /// wakes the queue.
 #[derive(Debug)]
-pub(super) struct ConnectionPermit {
-    admission: Arc<ConnectionAdmission>,
-    bytes: usize,
-    reservation: Option<MemoryReservation>,
-}
+pub(super) struct ConnectionPermit { admission: Arc<ConnectionAdmission>, bytes: usize, reservation: Option<MemoryReservation> }
 
 impl Drop for ConnectionPermit {
     fn drop(&mut self) {
@@ -101,22 +76,16 @@ fn connection_budget_bytes(profile: MemoryProfileConfig) -> usize {
 
 impl ConnectionAdmission {
     pub(super) fn new(governor: MemoryGovernor) -> Self {
-        Self {
-            budget_bytes: connection_budget_bytes(governor.profile()),
-            governor,
-            state: Mutex::new(AdmissionState::default()),
-            changed: Condvar::new(),
-        }
+        Self { budget_bytes: connection_budget_bytes(governor.profile()), governor, state: Mutex::new(AdmissionState::default()), changed: Condvar::new() }
     }
 
     /// Waits as long as needed for capacity.
     pub(super) fn acquire(self: &Arc<Self>, threads: usize, priority: AdmissionPriority) -> ConnectionPermit {
-        self.acquire_until(threads, priority, None)
-            .expect("admission without deadline always succeeds")
+        self.acquire_until(threads, priority, None).expect("admission without deadline always succeeds")
     }
 
     /// Waits for capacity until `deadline`, or indefinitely without one.
-    pub(super) fn acquire_until( self: &Arc<Self>, threads: usize, priority: AdmissionPriority, deadline: Option<Instant>, ) -> Option<ConnectionPermit> {
+    pub(super) fn acquire_until(self: &Arc<Self>, threads: usize, priority: AdmissionPriority, deadline: Option<Instant>) -> Option<ConnectionPermit> {
         let bytes = CONNECTION_THREAD_FOOTPRINT_BYTES.saturating_mul(threads);
         let mut state = lock_unpoisoned(&self.state);
         let ticket = state.next_ticket;
@@ -129,57 +98,29 @@ impl ConnectionAdmission {
                     state.active_bytes = state.active_bytes.saturating_add(bytes);
                     drop(state);
                     self.changed.notify_all();
-                    return Some(ConnectionPermit {
-                        admission: Arc::clone(self),
-                        bytes,
-                        reservation: Some(reservation),
-                    });
+                    return Some(ConnectionPermit { admission: Arc::clone(self), bytes, reservation: Some(reservation) });
                 }
             }
             let mut wait = ADMISSION_RECHECK_INTERVAL;
             if let Some(deadline) = deadline {
                 let now = Instant::now();
-                if now >= deadline {
-                    state.leave(ticket);
-                    drop(state);
-                    self.changed.notify_all();
-                    return None;
-                }
+                if now >= deadline { state.leave(ticket); drop(state); self.changed.notify_all(); return None; }
                 wait = wait.min(deadline - now);
             }
-            state = self
-                .changed
-                .wait_timeout(state, wait)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            state = self.changed.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
     fn try_reserve(&self, state: &mut AdmissionState, bytes: usize) -> Option<MemoryReservation> {
         // An idle node always admits one connection, whatever the profile.
-        if state.active_bytes > 0 && state.active_bytes.saturating_add(bytes) > self.budget_bytes {
-            return None;
-        }
-        if state
-            .refused_at_reserved_bytes
-            .is_some_and(|refused| self.governor.reserved_bytes() >= refused)
-        {
-            return None;
-        }
+        if state.active_bytes > 0 && state.active_bytes.saturating_add(bytes) > self.budget_bytes { return None; }
+        if state.refused_at_reserved_bytes.is_some_and(|refused| self.governor.reserved_bytes() >= refused) { return None; }
         // Under process pressure only while operations run: an idle node,
         // whose retained memory waiting would not free, still admits.
-        if self.governor.running_operations() > 0 {
-            self.governor.ensure_process_capacity(MemoryClass::Network, bytes).ok()?;
-        }
+        if self.governor.running_operations() > 0 { self.governor.ensure_process_capacity(MemoryClass::Network, bytes).ok()?; }
         match self.governor.reserve(MemoryClass::Network, bytes) {
-            Ok(reservation) => {
-                state.refused_at_reserved_bytes = None;
-                Some(reservation)
-            }
-            Err(_) => {
-                state.refused_at_reserved_bytes = Some(self.governor.reserved_bytes());
-                None
-            }
+            Ok(reservation) => { state.refused_at_reserved_bytes = None; Some(reservation) }
+            Err(_) => { state.refused_at_reserved_bytes = Some(self.governor.reserved_bytes()); None }
         }
     }
 }

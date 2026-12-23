@@ -26,12 +26,7 @@ impl Drop for TempDir {
 struct Rng(u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
+    fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
     fn below(&mut self, n: u64) -> u64 { self.next() % n }
 }
 
@@ -57,11 +52,7 @@ fn random_value(rng: &mut Rng, depth: u32) -> Value {
 
 fn random_document(rng: &mut Rng) -> Arc<Document> {
     let mut document = Document::new();
-    for name in ["a", "b", "c", "n"] {
-        if rng.below(5) != 0 {
-            document.insert(name, random_value(rng, 0));
-        }
-    }
+    for name in ["a", "b", "c", "n"] { if rng.below(5) != 0 { document.insert(name, random_value(rng, 0)); } }
     Arc::new(document)
 }
 
@@ -75,9 +66,7 @@ fn assert_same(expected: &dyn StorageRead, actual: &dyn StorageRead, collections
         let want = expected.scan(collection, ScanOptions::default()).unwrap();
         let got = actual.scan(collection, ScanOptions::default()).unwrap();
         assert_eq!(got.len(), want.len(), "{collection} scan length");
-        for (got, want) in got.iter().zip(&want) {
-            assert_eq!((got.id(), got.version(), got.document()), (want.id(), want.version(), want.document()));
-        }
+        for (got, want) in got.iter().zip(&want) { assert_eq!((got.id(), got.version(), got.document()), (want.id(), want.version(), want.document())); }
         let reverse = actual.scan(collection, ScanOptions::new().with_direction(ScanDirection::Reverse).with_limit(7)).unwrap();
         assert_eq!(reverse.iter().map(|stored| *stored.id()).collect::<Vec<_>>(), want.iter().rev().take(7).map(|stored| *stored.id()).collect::<Vec<_>>());
         assert_eq!(actual.count(collection).unwrap(), want.len() as u64);
@@ -206,10 +195,7 @@ fn random_run(seed: u64) {
             0..=3 => {
                 let count = if rng.below(6) == 0 { 40 + rng.below(30) } else { 1 + rng.below(8) };
                 let mut mutations = Vec::new();
-                for _ in 0..count {
-                    ordinal += 1;
-                    mutations.push(StorageMutation::insert(DocumentId::synthetic(7, ordinal), random_document(&mut rng)));
-                }
+                for _ in 0..count { ordinal += 1; mutations.push(StorageMutation::insert(DocumentId::synthetic(7, ordinal), random_document(&mut rng))); }
                 if !existing.is_empty() && rng.below(3) == 0 {
                     let pick = &existing[rng.below(existing.len() as u64) as usize];
                     mutations.push(StorageMutation::replace(*pick.id(), random_document(&mut rng), VersionPrecondition::Exact(pick.version())));
@@ -233,9 +219,7 @@ fn random_run(seed: u64) {
             6..=8 if !existing.is_empty() => {
                 let mut deletes = Vec::new();
                 let bound = if rng.below(4) == 0 { 40 } else { 4 };
-                for _ in 0..1 + rng.below(bound) {
-                    deletes.push(*existing[rng.below(existing.len() as u64) as usize].id());
-                }
+                for _ in 0..1 + rng.below(bound) { deletes.push(*existing[rng.below(existing.len() as u64) as usize].id()); }
                 deletes.sort();
                 deletes.dedup();
                 ordinal += 1;
@@ -243,9 +227,7 @@ fn random_run(seed: u64) {
                 let fresh_document = random_document(&mut rng);
                 for backend in [&store as &dyn crate::storage::StorageEngine, &memory as &dyn crate::storage::StorageEngine] {
                     let mut tx = backend.begin().unwrap();
-                    for id in &deletes {
-                        tx.delete(collection, id, VersionPrecondition::Any).unwrap();
-                    }
+                    for id in &deletes { tx.delete(collection, id, VersionPrecondition::Any).unwrap(); }
                     tx.insert(collection, fresh, fresh_document.clone()).unwrap();
                     assert!(tx.get(collection, &fresh).unwrap().is_some());
                     tx.replace(collection, &fresh, random_document(&mut Rng(ordinal)), VersionPrecondition::Exact(DocumentVersion::INITIAL)).unwrap();
@@ -258,9 +240,7 @@ fn random_run(seed: u64) {
                     let duplicate = store.apply_batch_atomic_summary(collection, vec![StorageMutation::insert(pick, random_document(&mut rng))]);
                     assert!(matches!(duplicate.unwrap_err().kind(), StorageErrorKind::DocumentAlreadyExists { .. }));
                 }
-                if rng.below(3) == 0 {
-                    store.checkpoint().unwrap();
-                }
+                if rng.below(3) == 0 { store.checkpoint().unwrap(); }
             }
         }
         if step % 25 == 24 {
@@ -327,6 +307,10 @@ fn batch(rows: std::ops::Range<i64>, fields: &[&str]) -> crate::storage::ColumnB
 fn loaded(store: &dyn StorageEngine, collection: &CollectionId) -> BTreeSet<String> { store.read().unwrap().scan(collection, ScanOptions::default()).unwrap().iter().map(|stored| { let mut document = stored.document().clone(); document.remove("_id"); format!("{document:?}") }).collect() }
 #[test] fn column_loads_write_segments_and_commit_once() { let dir = TempDir::new("column-load"); let store = GlacierBackend::open_with(&dir.0, TINY).unwrap(); let collection = CollectionId::parse("ana").unwrap(); let mut tx = store.begin().unwrap(); tx.insert(&collection, DocumentId::synthetic(9, 1), Arc::new(Document::from_fields([("n", Value::signed(-1))]))).unwrap(); tx.commit().unwrap(); let mut load = store.column_load(&collection).unwrap().unwrap(); load.push(batch(0..100, &["n", "s"])).unwrap(); load.push(batch(100..130, &["s", "x"])).unwrap(); assert!(load.push(crate::storage::ColumnBatch { rows: 2, columns: vec![(FieldName::from("n"), crate::storage::LoadCells::Values(vec![None]))] }).is_err()); assert_eq!(store.read().unwrap().count(&collection).unwrap(), 1, "nothing visible before finish"); assert_eq!(load.finish().unwrap().inserted(), 130); let memory = crate::storage::MemoryBackend::new(); let mut rows = crate::storage::load(Arc::new(memory.clone()), &collection).unwrap(); rows.push(batch(0..100, &["n", "s"])).unwrap(); rows.push(batch(100..130, &["s", "x"])).unwrap(); rows.finish().unwrap(); let mut expected = loaded(&memory, &collection); expected.insert(format!("{:?}", Document::from_fields([("n", Value::signed(-1))]))); assert_eq!(loaded(&store, &collection), expected); assert_eq!(store.read().unwrap().count(&collection).unwrap(), 131); drop(store); let store = GlacierBackend::open_with(&dir.0, TINY).unwrap(); assert_eq!(loaded(&store, &collection), expected); }
 #[test] fn an_unfinished_column_load_leaves_no_segment() { let dir = TempDir::new("column-drop"); let store = GlacierBackend::open_with(&dir.0, TINY).unwrap(); let collection = CollectionId::parse("ana").unwrap(); let segments = || std::fs::read_dir(&dir.0).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|ext| ext == "g6")).count(); let before = segments(); let mut load = store.column_load(&collection).unwrap().unwrap(); load.push(batch(0..140_000, &["n"])).unwrap(); let started = std::time::Instant::now(); while segments() < before + 2 && started.elapsed().as_secs() < 10 { std::thread::sleep(std::time::Duration::from_millis(5)) } assert_eq!(segments(), before + 2, "two groups written by the load's writer, one segment each"); drop(load); assert_eq!((segments(), store.read().unwrap().count(&collection).unwrap()), (before, 0)); }
+/// The history is sized per Place beside the live rows: a segment both hold counts once, by the rows no longer live; a
+/// segment only the history keeps counts whole; an archived log adds up to its file; what a purge removes leaves.
+#[test] fn usage_of_the_history_counts_a_shared_segment_once_and_a_log_whole() { use crate::storage::history::Retention; let dir = TempDir::new("usage-history"); let store = GlacierBackend::open(&dir.0).unwrap(); let collection = CollectionId::parse("ana").unwrap(); let hist = dir.0.join(history::HIST); let document = |ordinal: u64, v: u64| Arc::new(Document::from_fields([("_place", Value::string(["p1", "p1", "p1", "p2"][ordinal as usize % 4])), ("v", Value::unsigned(v))])); let mut rows = (0..4000u64).map(|ordinal| StoredDocument::new(DocumentId::synthetic(5, ordinal), DocumentVersion::INITIAL, document(ordinal, ordinal)).unwrap()).collect::<Vec<_>>(); rows.sort_by_key(|stored| *stored.id()); store.import(&collection, &mut |sink| rows.iter().try_for_each(|row| sink(row.clone()))).unwrap(); assert_eq!((store.history_usage_by("_place").unwrap(), store.stats().unwrap().history_bytes), (None, 0), "no history kept"); store.record_history().unwrap(); let live = store.usage_by("_place").unwrap(); let history = || store.history_usage_by("_place").unwrap().unwrap(); assert_eq!(history().values().sum::<u64>(), 0, "the baseline is the live segment"); assert!(store.stats().unwrap().history_bytes < store.stats().unwrap().segment_bytes / 10, "a hard link takes no room"); /* The rows of p2 deleted: its bytes go from the live rows to the history; the log in use is not history yet. */ let mut tx = store.begin().unwrap(); for stored in rows.iter().filter(|stored| stored.document().get("_place") == Some(&Value::string("p2"))) { tx.delete(&collection, stored.id(), VersionPrecondition::Any).unwrap(); } tx.commit().unwrap(); assert_eq!((history().get("p1"), history()["p2"]), (None, live["p2"])); /* Archived, the log adds its deletes, which name no Place, and the summary of the commit for p2 (`_commits`). */ store.checkpoint().unwrap(); let logs = || std::fs::read_dir(&hist).unwrap().flatten().filter(|entry| entry.file_name().to_str().unwrap().starts_with("w-")).map(|entry| entry.metadata().unwrap().len()).sum::<u64>(); let after = history(); assert_eq!((after["p2"] + after[""], after.get("p1")), (live["p2"] + logs(), None)); assert!(after["p2"] > live["p2"] && after[""] > 1000 * 16, "{after:?}"); /* More than half the segment dead: compacted, the history alone keeps the first file, whole, and the logged versions. */ let mut tx = store.begin().unwrap(); for stored in rows.iter().filter(|stored| stored.document().get("_place") == Some(&Value::string("p1"))) { tx.replace(&collection, stored.id(), document(0, 7), VersionPrecondition::Any).unwrap(); } tx.commit().unwrap(); store.checkpoint().unwrap(); let whole = history(); assert!(whole["p1"] > live["p1"] && whole["p2"] == after["p2"], "{whole:?} of {live:?}"); assert_eq!(whole.values().sum::<u64>(), live["p1"] + live["p2"] + logs()); assert!(store.stats().unwrap().history_bytes > logs() + live["p1"]); assert_eq!(history(), whole, "the results kept say the same"); /* The versions of p2 purged (the summary of its commit, still current, stays), then all of them. */ store.purge_history(&|place| (place == Some("p2")).then_some(Retention::Since(i64::MAX)), &|_| Vec::new()).unwrap(); let purged = history(); assert_eq!(purged["p2"], after["p2"] - live["p2"], "{purged:?}"); assert!(purged["p1"].abs_diff(whole["p1"]) < whole["p1"] / 10, "{purged:?} of {whole:?}"); let before = store.stats().unwrap().history_bytes; store.purge_history(&|_| Some(Retention::Since(i64::MAX)), &|_| Vec::new()).unwrap(); assert!(history().values().sum::<u64>() < purged.values().sum() && store.stats().unwrap().history_bytes < before); }
+
 #[test] fn usage_counts_compressed_texts_at_their_decompressed_length() { let dir = TempDir::new("usage-zstd"); let store = GlacierBackend::open(&dir.0).unwrap(); let collection = CollectionId::parse("ana").unwrap(); let mut rows = (0..4000u64).map(|ordinal| { let mut document = Document::new(); document.insert("_place", Value::string("p1")); document.insert("t", Value::string(format!("{} {ordinal}", "a long and repeated text".repeat(8)))); StoredDocument::new(DocumentId::synthetic(5, ordinal), DocumentVersion::INITIAL, Arc::new(document)).unwrap() }).collect::<Vec<_>>(); rows.sort_by_key(|stored| *stored.id()); store.import(&collection, &mut |sink| rows.iter().try_for_each(|row| sink(row.clone()))).unwrap(); let texts = 4000 * (24 * 8 + 5); /* The texts alone outweigh the compressed file. */ assert!(store.stats().unwrap().segment_bytes < texts as u64); assert!(store.usage_by("_place").unwrap()["p1"] > texts as u64); }
 /// Document `n` of the 2.0.x store fixture (`tests/fixtures/glacier-2.0.5`, written by ogd 2.0.5 with [`fixture_writes`]).
 fn fixture_document(n: u64) -> Arc<Document> { let mut document = Document::new(); document.insert("n", Value::signed(n as i64)); document.insert("q", Value::float(n as f64 / 4.0).unwrap()); document.insert("s", Value::string(format!("cat{}", n % 7))); document.insert("u", Value::string(format!("item-{n}"))); document.insert("t", Value::string(["delivered to the north warehouse, pallet of the spring campaign", "returned", "lost in transit somewhere between two depots", "pending", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"][n as usize % 5])); let mut inner = Document::new(); inner.insert("k", Value::signed((n % 5) as i64)); inner.insert("w", Value::string(format!("w{}", n % 3))); document.insert("d", Value::object(inner)); document.insert("a", Value::array([Value::signed((n % 3) as i64), Value::string("v")])); for (field, value) in [("z", (n % 13 == 0).then_some(Value::Null)), ("m", (n % 2 == 0).then(|| Value::Bool(n % 4 == 0)))] { if let Some(value) = value { document.insert(field, value); } } Arc::new(document) }
@@ -339,31 +323,5 @@ fn fixture_writes(store: &dyn StorageEngine, checkpoint: &dyn Fn()) { let logs =
 
 /// A column load, a commit moved out of memory and a plain one write what they change to `_commits` in the commit,
 /// by owner, as the history read again tells it.
-#[test] fn every_write_path_writes_its_changes_as_the_history_tells_them() {
-    use crate::storage::{history::{read_commit_changes, CHANGE_OPS}, VersionPrecondition};
-    let dir = TempDir::new("changes"); let store = GlacierBackend::open_with(&dir.0, TINY).unwrap(); store.record_history().unwrap();
-    let collection = CollectionId::parse("ana").unwrap(); let place = |n: i64| Value::string(if n % 3 == 0 { "p1" } else { "p2" });
-    let mut load = store.column_load(&collection).unwrap().unwrap();
-    load.push(crate::storage::ColumnBatch { rows: 30, columns: vec![(FieldName::from("n"), crate::storage::LoadCells::Values((0..30).map(|n| Some(Value::signed(n))).collect())), (FieldName::from(crate::helpers::PLACE_SCOPE_FIELD), crate::storage::LoadCells::Values((0..30).map(|n| Some(place(n))).collect()))] }).unwrap();
-    load.finish().unwrap();
-    let rows = store.read().unwrap().scan(&collection, crate::storage::ScanOptions::default()).unwrap();
-    let mut tx = store.begin().unwrap();
-    for row in rows.iter().take(4) { tx.delete(&collection, row.id(), VersionPrecondition::Any).unwrap(); }
-    for row in rows.iter().skip(4).take(5) { let mut changed = row.document().clone(); changed.insert("n", Value::signed(-1)); tx.replace(&collection, row.id(), Arc::new(changed), VersionPrecondition::Any).unwrap(); }
-    tx.insert(&collection, DocumentId::synthetic(9, 1), Arc::new(Document::from_fields([("n", Value::signed(99)), (crate::helpers::PLACE_SCOPE_FIELD, Value::string("p1"))]))).unwrap();
-    tx.commit().unwrap();
-    let mut big = store.begin().unwrap();
-    for n in 0..(TINY.direct_rows as u64 + 5) { big.insert(&collection, DocumentId::synthetic(10, n + 1), Arc::new(Document::from_fields([("n", Value::signed(n as i64)), (crate::helpers::PLACE_SCOPE_FIELD, Value::string("p2"))]))).unwrap(); }
-    big.commit().unwrap();
-    let key = |generation: u64, place: Option<&str>, counts: [u64; 3]| format!("{generation} {place:?} {counts:?}");
-    let commits = CollectionId::parse(crate::helpers::COMMITS_COLLECTION).unwrap();
-    let mut written = store.read().unwrap().scan(&commits, crate::storage::ScanOptions::default()).unwrap().iter().filter(|row| row.document().get("collection").is_some()).map(|row| { let document = row.document(); let number = |field: &str| match document.get(field) { Some(Value::Number(crate::Number::Unsigned(value))) => *value, other => panic!("{field}: {other:?}") }; key(number("_generation"), document.get("_place").and_then(Value::as_str), CHANGE_OPS.map(number)) }).collect::<Vec<_>>();
-    written.sort();
-    let (_, source) = store.history().unwrap();
-    let mut told = read_commit_changes(&*source, source.floor(), source.generation()).unwrap().into_iter().map(|change| key(change.generation, change.owner.0.as_deref(), change.counts)).collect::<Vec<_>>();
-    told.sort();
-    assert_eq!(written, told);
-    let total = |op: usize| told.iter().map(|row| row.split(['[', ']']).nth(1).unwrap().split(", ").nth(op).unwrap().parse::<u64>().unwrap()).sum::<u64>();
-    assert_eq!([total(0), total(1), total(2)], [31 + TINY.direct_rows as u64 + 5, 5, 4], "{told:?}");
-}
+#[test] fn every_write_path_writes_its_changes_as_the_history_tells_them() { use crate::storage::{history::{read_commit_changes, CHANGE_OPS}, VersionPrecondition}; let dir = TempDir::new("changes"); let store = GlacierBackend::open_with(&dir.0, TINY).unwrap(); store.record_history().unwrap(); let collection = CollectionId::parse("ana").unwrap(); let place = |n: i64| Value::string(if n % 3 == 0 { "p1" } else { "p2" }); let mut load = store.column_load(&collection).unwrap().unwrap(); load.push(crate::storage::ColumnBatch { rows: 30, columns: vec![(FieldName::from("n"), crate::storage::LoadCells::Values((0..30).map(|n| Some(Value::signed(n))).collect())), (FieldName::from(crate::helpers::PLACE_SCOPE_FIELD), crate::storage::LoadCells::Values((0..30).map(|n| Some(place(n))).collect()))] }).unwrap(); load.finish().unwrap(); let rows = store.read().unwrap().scan(&collection, crate::storage::ScanOptions::default()).unwrap(); let mut tx = store.begin().unwrap(); for row in rows.iter().take(4) { tx.delete(&collection, row.id(), VersionPrecondition::Any).unwrap(); } for row in rows.iter().skip(4).take(5) { let mut changed = row.document().clone(); changed.insert("n", Value::signed(-1)); tx.replace(&collection, row.id(), Arc::new(changed), VersionPrecondition::Any).unwrap(); } tx.insert(&collection, DocumentId::synthetic(9, 1), Arc::new(Document::from_fields([("n", Value::signed(99)), (crate::helpers::PLACE_SCOPE_FIELD, Value::string("p1"))]))).unwrap(); tx.commit().unwrap(); let mut big = store.begin().unwrap(); for n in 0..(TINY.direct_rows as u64 + 5) { big.insert(&collection, DocumentId::synthetic(10, n + 1), Arc::new(Document::from_fields([("n", Value::signed(n as i64)), (crate::helpers::PLACE_SCOPE_FIELD, Value::string("p2"))]))).unwrap(); } big.commit().unwrap(); let key = |generation: u64, place: Option<&str>, counts: [u64; 3]| format!("{generation} {place:?} {counts:?}"); let commits = CollectionId::parse(crate::helpers::COMMITS_COLLECTION).unwrap(); let mut written = store.read().unwrap().scan(&commits, crate::storage::ScanOptions::default()).unwrap().iter().filter(|row| row.document().get("collection").is_some()).map(|row| { let document = row.document(); let number = |field: &str| match document.get(field) { Some(Value::Number(crate::Number::Unsigned(value))) => *value, other => panic!("{field}: {other:?}") }; key(number("_generation"), document.get("_place").and_then(Value::as_str), CHANGE_OPS.map(number)) }).collect::<Vec<_>>(); written.sort(); let (_, source) = store.history().unwrap(); let mut told = read_commit_changes(&*source, source.floor(), source.generation()).unwrap().into_iter().map(|change| key(change.generation, change.owner.0.as_deref(), change.counts)).collect::<Vec<_>>(); told.sort(); assert_eq!(written, told); let total = |op: usize| told.iter().map(|row| row.split(['[', ']']).nth(1).unwrap().split(", ").nth(op).unwrap().parse::<u64>().unwrap()).sum::<u64>(); assert_eq!([total(0), total(1), total(2)], [31 + TINY.direct_rows as u64 + 5, 5, 4], "{told:?}"); }
 impl super::GlacierBackend { pub(crate) fn import(&self, collection: &CollectionId, source: &mut dyn FnMut(&mut dyn FnMut(StoredDocument) -> StorageResult<()>) -> StorageResult<()>) -> StorageResult<u64> { let mut writer = self.writer()?; let state = self.state()?; if state.collections.get(collection).is_some_and(|existing| existing.live > 0) { return Err(StorageError::backend(format!("Glacier import target {collection} is not empty"))); } let mut facts = BTreeMap::new(); let mut sink = SegmentSink::new(&self.inner.dir, collection, self.inner.limits.segment_rows); let mut total = 0u64; let counted = self.inner.history.get().is_some_and(history::History::records_changes) && summarized(collection.as_str()); let mut counts = ChangeCounts::default(); source(&mut |row| { add_facts(&mut facts, facts_of(row.document())); if counted { counts.add(collection.as_str(), owner_of(row.document()), usize::from(row.version() != DocumentVersion::INITIAL)); } let (id, version, document) = row.into_parts(); sink.push(&mut writer, key(&id), version.get(), document)?; total += 1; Ok(()) })?; let numbers = sink.finish(&mut writer)?; sync_dir(&self.inner.dir)?; let mut next = (*state).clone(); next.generation = next_generation(state.generation)?; let mut target = Collection { facts: Arc::new(facts), live: total, changed: next.generation, ..Collection::default() }; for number in numbers { target.segments.push(self.inner.segment(number)?); } target.refresh_overlap(); next.collections.insert(collection.clone(), Arc::new(target)); let generation = next.generation; let made = CommitRecord::now(generation); if let Some(recorded) = self.inner.history.get() { for part in &next.collections[collection].segments { recorded.link_segment(&self.inner.dir, part.segment.number, generation)?; } if let Some((name, spill)) = self.spill_summary(&mut writer, &state, &made, counts)? { self.install_spill(&mut next, name, spill, Some(recorded))?; } recorded.sync()?; } self.install(&mut writer, next, Vec::new())?; if let Some(recorded) = self.inner.history.get() { recorded.record(made); } Ok(total) } }

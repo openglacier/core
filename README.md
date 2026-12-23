@@ -10,7 +10,7 @@
 
 <p align="center">
 
-![Version](https://img.shields.io/badge/version-2.0.11-blue)
+![Version](https://img.shields.io/badge/version-2.0.12-blue)
 [![Build](https://github.com/openglacier/core/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/openglacier/core/actions/workflows/build.yml)
 [![Tests](https://github.com/openglacier/core/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/openglacier/core/actions/workflows/tests.yml)
 [![Clippy](https://github.com/openglacier/core/actions/workflows/clippy.yml/badge.svg?branch=main)](https://github.com/openglacier/core/actions/workflows/clippy.yml)
@@ -1688,6 +1688,8 @@ Important variables include:
 | `OGD_LOCAL_BIND` | Optional local bind address |
 | `OGD_STORAGE` | `memory` or `glacier` |
 | `OGD_STORAGE_PATH` | Glacier store path |
+| `OGD_HISTORY` | `on`: keep the history (`as of`, `history`); `journal`: only what backup diffs need |
+| `OGD_HISTORY_PATH` | directory the history is moved to, on another disk for instance; `off` brings it back into the store |
 | `OGD_MEMORY_LIMIT` | Process memory limit; unset, the control group limit or 3/4 of the machine memory; `unlimited` for none |
 | `OGD_MAX_THREADS` | Threads of the whole daemon (default 1): set it to the machine's logical threads (`nproc`). They are shared among the operations running, rounded down, at least one each: alone a query takes them all, under load each has one. Measured on an R730 (2 × 8 cores, 32 threads): 32 beats 16 and 8 at every load |
 | `OGD_THREADS_BY_LOAD` | Share `OGD_MAX_THREADS` among the operations running (on by default); `off`: every operation takes `OGD_MAX_THREADS` |

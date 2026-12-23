@@ -26,9 +26,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
     let arguments = if reads_text(function) && arguments.iter().any(|argument| argument.instant().is_some()) {
         rendered = arguments.iter().map(|argument| argument.time_text().map_or_else(|| argument.clone(), Value::string)).collect::<Vec<_>>();
         &rendered[..]
-    } else {
-        arguments
-    };
+    } else { arguments };
     let argument = |index: usize| &arguments[index];
     let optional = |index: usize| arguments.get(index);
     Ok(match function {
@@ -39,9 +37,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         },
         F::Sqrt => {
             let value = number(name, argument(0))?.to_f64();
-            if value < 0.0 {
-                return Err(error(format!("`sqrt` expects a non-negative number, found {value}")));
-            }
+            if value < 0.0 { return Err(error(format!("`sqrt` expects a non-negative number, found {value}"))); }
             float(value.sqrt())?
         }
         F::Floor | F::Ceil | F::Round | F::Trunc => {
@@ -52,14 +48,11 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
                 Some(other) => return Err(error(format!("`{name}` mode must be \"half_up\" or \"half_even\", found {other:?}"))),
             };
             let digits = match optional(1) {
-                Some(digits) => number(name, digits)?.to_i64()
-                    .filter(|digits| (0..=15).contains(digits))
+                Some(digits) => number(name, digits)?.to_i64().filter(|digits| (0..=15).contains(digits))
                     .ok_or_else(|| error(format!("`{name}` digits must be an integer between 0 and 15")))?,
                 None => 0,
             };
-            if value.is_integer() {
-                Value::Number(value)
-            } else {
+            if value.is_integer() { Value::Number(value) } else {
                 let scale = 10_f64.powi(digits as i32);
                 let scaled = value.to_f64() * scale;
                 let rounded = match function { F::Floor => scaled.floor(), F::Ceil => scaled.ceil(), F::Trunc => scaled.trunc(), _ => round_half(scaled, even) };
@@ -75,22 +68,16 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         }
         F::Min | F::Max => {
             // One array argument aggregates its elements: `max(scores)`.
-            let values = match arguments {
-                [Value::Array(items)] => items.as_ref(),
-                _ => arguments,
-            };
+            let values = match arguments { [Value::Array(items)] => items.as_ref(), _ => arguments };
             let wanted = if function == F::Min { Ordering::Less } else { Ordering::Greater };
             let mut best: Option<&Value> = None;
             for value in values {
                 let replace = match best {
                     None => true,
-                    Some(current) => compare(value, current)
-                        .map_err(|failure| error(format!("`{name}` cannot compare {value:?} and {current:?}: {failure}")))?
+                    Some(current) => compare(value, current).map_err(|failure| error(format!("`{name}` cannot compare {value:?} and {current:?}: {failure}")))?
                         == wanted,
                 };
-                if replace {
-                    best = Some(value);
-                }
+                if replace { best = Some(value); }
             }
             best.cloned().unwrap_or_else(Value::null)
         }
@@ -156,52 +143,33 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         // Mathematics.
         F::Ln | F::Log10 | F::Log => {
             let value = number(name, argument(0))?.to_f64();
-            let base = match function {
-                F::Ln => std::f64::consts::E,
-                F::Log10 => 10.0,
-                _ => number(name, argument(1))?.to_f64(),
-            };
+            let base = match function { F::Ln => std::f64::consts::E, F::Log10 => 10.0, _ => number(name, argument(1))?.to_f64() };
             if value <= 0.0 || base <= 0.0 || base == 1.0 {
                 return Err(error(format!("`{name}` expects a positive number and a positive base other than 1, found {value} and {base}")));
             }
             // Dedicated routines are exact on powers of their base.
             #[allow(clippy::float_cmp)]
-            let result = if function == F::Ln {
-                value.ln()
-            } else if base == 2.0 {
-                value.log2()
-            } else if base == 10.0 {
-                value.log10()
-            } else {
+            let result = if function == F::Ln { value.ln() } else if base == 2.0 { value.log2() } else if base == 10.0 { value.log10() } else {
                 value.log(base)
             };
             float(result)?
         }
         F::Exp => float(number(name, argument(0))?.to_f64().exp())?,
-        F::Sign => {
-            let value = number(name, argument(0))?.to_f64();
-            Value::signed(if value > 0.0 { 1 } else if value < 0.0 { -1 } else { 0 })
-        }
+        F::Sign => { let value = number(name, argument(0))?.to_f64(); Value::signed(if value > 0.0 { 1 } else if value < 0.0 { -1 } else { 0 }) }
         F::Sum | F::Avg => {
             let values = numbers_or_array(arguments);
             let values = values.iter().filter(|value| !value.is_null()).collect::<Vec<_>>();
             if function == F::Avg {
-                if values.is_empty() {
-                    return Ok(Value::null());
-                }
+                if values.is_empty() { return Ok(Value::null()); }
                 let mut total = super::total::Total::ZERO;
                 values.iter().try_for_each(|value| number(name, value).map(|number| total.add(number)))?;
                 float(total.to_f64() / values.len() as f64)?
-            } else {
-                sum(values.into_iter())?
-            }
+            } else { sum(values.into_iter())? }
         }
         F::Median | F::Percentile | F::Stddev => {
             let (values, fraction) = match function { F::Percentile => (&arguments[..1], number(name, &arguments[1])?.to_f64()), F::Median => (arguments, 0.5), _ => (arguments, 0.0) };
             let mut values = numbers_or_array(values).iter().filter(|value| !value.is_null()).map(|value| number(name, value).map(Number::to_f64)).collect::<ExecutionResult<Vec<_>>>()?;
-            if !(0.0..=1.0).contains(&fraction) {
-                return Err(error(format!("`{name}` expects a fraction between 0 and 1, found {fraction}")));
-            }
+            if !(0.0..=1.0).contains(&fraction) { return Err(error(format!("`{name}` expects a fraction between 0 and 1, found {fraction}"))); }
             let count = values.len() as f64;
             match function {
                 F::Stddev if values.len() < 2 => Value::null(),
@@ -236,25 +204,18 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         }
         F::Split => {
             let (value, separator) = (text(name, argument(0))?, text(name, argument(1))?);
-            if separator.is_empty() {
-                Value::array(value.chars().map(|character| Value::string(character.to_string())))
-            } else {
+            if separator.is_empty() { Value::array(value.chars().map(|character| Value::string(character.to_string()))) } else {
                 Value::array(value.split(separator).map(Value::string))
             }
         }
         F::Replace => {
             let (value, from, to) = (text(name, argument(0))?, text(name, argument(1))?, text(name, argument(2))?);
-            if from.is_empty() {
-                return Err(error("`replace` expects a non-empty search string"));
-            }
+            if from.is_empty() { return Err(error("`replace` expects a non-empty search string")); }
             Value::string(value.replace(from, to))
         }
         F::IndexOf => Value::signed(match argument(0) {
             Value::Array(items) => items.iter().position(|item| equals(item, argument(1)).unwrap_or(false)),
-            value => {
-                let (value, needle) = (text(name, value)?, text(name, argument(1))?);
-                value.find(needle).map(|byte| value[..byte].chars().count())
-            }
+            value => { let (value, needle) = (text(name, value)?, text(name, argument(1))?); value.find(needle).map(|byte| value[..byte].chars().count()) }
         }.map_or(-1, |index| index as i64)),
         F::PadLeft | F::PadRight => {
             let value = text(name, argument(0))?;
@@ -301,26 +262,15 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
             let mut failure = None;
             items.sort_by(|left, right| match compare(left, right) {
                 Ok(comparison) => comparison,
-                Err(_) => {
-                    failure.get_or_insert_with(|| error(format!("`sort_array` cannot compare {left:?} and {right:?}")));
-                    Ordering::Equal
-                }
+                Err(_) => { failure.get_or_insert_with(|| error(format!("`sort_array` cannot compare {left:?} and {right:?}"))); Ordering::Equal }
             });
-            if let Some(failure) = failure {
-                return Err(failure);
-            }
-            if descending {
-                items.reverse();
-            }
+            if let Some(failure) = failure { return Err(failure); }
+            if descending { items.reverse(); }
             Value::array(items)
         }
         F::Unique => {
             let mut kept: Vec<Value> = Vec::new();
-            for item in array(name, argument(0))? {
-                if !kept.iter().any(|existing| equals(existing, item).unwrap_or(false)) {
-                    kept.push(item.clone());
-                }
-            }
+            for item in array(name, argument(0))? { if !kept.iter().any(|existing| equals(existing, item).unwrap_or(false)) { kept.push(item.clone()); } }
             Value::array(kept)
         }
         F::Flatten => Value::array(array(name, argument(0))?.iter().flat_map(|item| match item {
@@ -330,17 +280,11 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         F::Range => {
             let (start, end) = (integer(name, argument(0))?, integer(name, argument(1))?);
             let step = optional(2).map(|step| integer(name, step)).transpose()?.unwrap_or(1);
-            if step == 0 {
-                return Err(error("`range` step must not be 0"));
-            }
+            if step == 0 { return Err(error("`range` step must not be 0")); }
             let length = if (step > 0 && end > start) || (step < 0 && end < start) {
                 (i128::from(end) - i128::from(start)).unsigned_abs().div_ceil(u128::from(step.unsigned_abs()))
-            } else {
-                0
-            };
-            if length > MAX_RANGE_ITEMS as u128 {
-                return Err(error(format!("`range` would build {length} items; the limit is {MAX_RANGE_ITEMS}")));
-            }
+            } else { 0 };
+            if length > MAX_RANGE_ITEMS as u128 { return Err(error(format!("`range` would build {length} items; the limit is {MAX_RANGE_ITEMS}"))); }
             Value::array((0..length as i64).map(|index| Value::signed(start + index * step)))
         }
 
@@ -350,9 +294,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         F::Merge => {
             let mut merged = Document::new();
             for value in arguments.iter().filter(|value| !value.is_null()) {
-                for (key, value) in object(name, value)?.iter() {
-                    merged.insert(key.clone(), value.clone());
-                }
+                for (key, value) in object(name, value)?.iter() { merged.insert(key.clone(), value.clone()); }
             }
             Value::object(merged)
         }
@@ -375,14 +317,10 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         }
         F::Bucket => {
             let bounds = array(name, argument(1))?;
-            if bounds.len() < 2 {
-                return Err(error("`bucket` expects at least two boundaries"));
-            }
+            if bounds.len() < 2 { return Err(error("`bucket` expects at least two boundaries")); }
             for pair in bounds.windows(2) {
                 let ascending = compare(&pair[0], &pair[1]).map_err(|failure| error(format!("`bucket` boundaries must be comparable: {failure}")))?;
-                if ascending != Ordering::Less {
-                    return Err(error("`bucket` boundaries must be strictly ascending"));
-                }
+                if ascending != Ordering::Less { return Err(error("`bucket` boundaries must be strictly ascending")); }
             }
             // The value falls in the range [bounds[i], bounds[i + 1]) holding
             // it; a comparison that fails puts it in no range starting or
@@ -394,14 +332,8 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
             let above = bounds.partition_point(|bound| not_below(bound).unwrap_or_else(|_| { failed.set(true); false }));
             let found = if failed.get() {
                 bounds.windows(2).find(|pair| not_below(&pair[0]).unwrap_or(false) && not_below(&pair[1]).is_ok_and(|not_below| !not_below)).map(|pair| pair[0].clone())
-            } else {
-                (above > 0 && above < bounds.len()).then(|| bounds[above - 1].clone())
-            };
-            match (found, optional(2)) {
-                (Some(bound), _) => bound,
-                (None, Some(default)) => default.clone(),
-                (None, None) => Value::null(),
-            }
+            } else { (above > 0 && above < bounds.len()).then(|| bounds[above - 1].clone()) };
+            match (found, optional(2)) { (Some(bound), _) => bound, (None, Some(default)) => default.clone(), (None, None) => Value::null() }
         }
 
         // Dates.
@@ -419,10 +351,7 @@ pub(super) fn call(function: Function, arguments: &[Value]) -> ExecutionResult<V
         F::DaysIn => Value::signed(dates::span(timestamp(name, argument(0))?, unit(name, argument(1))?).map_err(error)?.1),
         F::DateFormat => {
             let millis = timestamp(name, argument(0))?;
-            Value::string(match optional(1) {
-                Some(pattern) => dates::format(millis, text(name, pattern)?).map_err(error)?,
-                None => dates::to_iso(millis),
-            })
+            Value::string(match optional(1) { Some(pattern) => dates::format(millis, text(name, pattern)?).map_err(error)?, None => dates::to_iso(millis) })
         }
 
         lazy => return Err(error(format!("function `{lazy}` evaluates its own arguments"))),
@@ -443,10 +372,7 @@ fn to_int(value: &Value) -> ExecutionResult<Value> {
             let text = text.trim();
             match text.parse::<i64>() {
                 Ok(integer) => Value::signed(integer),
-                Err(_) => {
-                    let parsed = text.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(failure)?;
-                    integral(parsed.trunc())?
-                }
+                Err(_) => { let parsed = text.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(failure)?; integral(parsed.trunc())? }
             }
         }
         Value::Array(_) | Value::Object(_) | Value::Date(_) | Value::Timestamp(_) => return Err(failure()),
@@ -483,22 +409,12 @@ fn to_bool(value: &Value) -> ExecutionResult<Value> {
 /// Sums numbers exactly ([`super::total::Total`]): an integer while every term is one and the total fits in i64.
 pub(super) fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> ExecutionResult<Value> {
     let mut total = super::total::Total::ZERO;
-    for value in values {
-        total.add(number("sum", value)?);
-    }
-    match total.number() {
-        Number::Float(total) => float(total),
-        number => Ok(Value::Number(number)),
-    }
+    for value in values { total.add(number("sum", value)?); }
+    match total.number() { Number::Float(total) => float(total), number => Ok(Value::Number(number)) }
 }
 
 /// One array argument aggregates its elements; several arguments are the values.
-fn numbers_or_array(arguments: &[Value]) -> Vec<Value> {
-    match arguments {
-        [Value::Array(items)] => items.to_vec(),
-        _ => arguments.to_vec(),
-    }
-}
+fn numbers_or_array(arguments: &[Value]) -> Vec<Value> { match arguments { [Value::Array(items)] => items.to_vec(), _ => arguments.to_vec() } }
 
 fn integer(name: &str, value: &Value) -> ExecutionResult<i64> {
     number(name, value)?.to_i64().ok_or_else(|| error(format!("`{name}` expects an integer, found {value:?}")))
@@ -522,10 +438,7 @@ fn window(name: &str, len: usize, start: &Value, length: Option<&Value>) -> Exec
     let len = len as i64;
     let start = integer(name, start)?;
     let start = if start < 0 { (len + start).max(0) } else { start.min(len) };
-    let end = match length {
-        Some(length) => start.saturating_add(count(name, length)? as i64).min(len),
-        None => len,
-    };
+    let end = match length { Some(length) => start.saturating_add(count(name, length)? as i64).min(len), None => len };
     Ok((start as usize, end as usize))
 }
 
@@ -544,11 +457,7 @@ fn timestamp(name: &str, value: &Value) -> ExecutionResult<i64> {
             Some(millis) => Ok(millis),
             None => {
                 let millis = number.to_f64().floor();
-                if millis.is_finite() && millis.abs() < 9.0e15 {
-                    Ok(millis as i64)
-                } else {
-                    Err(error(format!("`{name}` timestamp {millis} is out of range")))
-                }
+                if millis.is_finite() && millis.abs() < 9.0e15 { Ok(millis as i64) } else { Err(error(format!("`{name}` timestamp {millis} is out of range"))) }
             }
         },
         // `date_trunc("month", date)`, as SQL writes it.
@@ -563,13 +472,9 @@ fn timestamp(name: &str, value: &Value) -> ExecutionResult<i64> {
 /// 100 (`267.49999999999997`) rounds as the decimal it was written as.
 pub(super) fn round_half(scaled: f64, even: bool) -> f64 {
     let floor = scaled.floor();
-    if (scaled - floor - 0.5).abs() > scaled.abs().max(1.0) * 4.0 * f64::EPSILON {
-        return scaled.round();
-    }
+    if (scaled - floor - 0.5).abs() > scaled.abs().max(1.0) * 4.0 * f64::EPSILON { return scaled.round(); }
     if if even { floor.rem_euclid(2.0) == 1.0 } else { scaled > 0.0 } { floor + 1.0 } else { floor }
 }
 
-fn unit(name: &str, value: &Value) -> ExecutionResult<DateUnit> {
-    DateUnit::parse(text(name, value)?).map_err(|message| error(format!("`{name}`: {message}")))
-}
+fn unit(name: &str, value: &Value) -> ExecutionResult<DateUnit> { DateUnit::parse(text(name, value)?).map_err(|message| error(format!("`{name}`: {message}"))) }
 

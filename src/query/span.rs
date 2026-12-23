@@ -8,104 +8,62 @@ use std::fmt;
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Span {
-    start: usize,
-    end: usize,
-}
+pub struct Span { start: usize, end: usize }
 
 impl Span {
     #[must_use]
     #[inline]
-    pub const fn new(start: usize, end: usize) -> Self {
-        assert!(start <= end, "span start must not exceed span end");
-        Self { start, end }
-    }
+    pub const fn new(start: usize, end: usize) -> Self { assert!(start <= end, "span start must not exceed span end"); Self { start, end } }
 
     #[must_use]
-    pub const fn at(offset: usize) -> Self {
-        Self::new(offset, offset)
-    }
+    pub const fn at(offset: usize) -> Self { Self::new(offset, offset) }
 
     #[must_use]
-    pub const fn start(self) -> usize {
-        self.start
-    }
+    pub const fn start(self) -> usize { self.start }
 
     #[must_use]
-    pub const fn end(self) -> usize {
-        self.end
-    }
+    pub const fn end(self) -> usize { self.end }
 
     #[must_use]
     #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.start == self.end
-    }
+    pub const fn is_empty(self) -> bool { self.start == self.end }
 
     #[must_use]
-    pub const fn contains_span(self, other: Self) -> bool {
-        self.start <= other.start && other.end <= self.end
-    }
+    pub const fn contains_span(self, other: Self) -> bool { self.start <= other.start && other.end <= self.end }
 
     #[must_use]
-    pub const fn join(self, other: Self) -> Self {
-        Self::new(min(self.start, other.start), max(self.end, other.end))
-    }
+    pub const fn join(self, other: Self) -> Self { Self::new(min(self.start, other.start), max(self.end, other.end)) }
 
     #[must_use]
-    pub const fn range(self) -> Range<usize> {
-        self.start..self.end
-    }
+    pub const fn range(self) -> Range<usize> { self.start..self.end }
 
     #[must_use]
-    pub fn slice(self, source: &str) -> Option<&str> {
-        source.get(self.range())
-    }
+    pub fn slice(self, source: &str) -> Option<&str> { source.get(self.range()) }
 }
 
 impl fmt::Debug for Span {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}..{}", self.start, self.end)
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { write!(formatter, "{}..{}", self.start, self.end) }
 }
 
 impl fmt::Display for Span {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}..{}", self.start, self.end)
-    }
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { write!(formatter, "{}..{}", self.start, self.end) }
 }
 
 impl From<Range<usize>> for Span {
-    fn from(range: Range<usize>) -> Self {
-        Self::new(range.start, range.end)
-    }
+    fn from(range: Range<usize>) -> Self { Self::new(range.start, range.end) }
 }
 
 impl From<Span> for Range<usize> {
-    fn from(span: Span) -> Self {
-        span.range()
-    }
+    fn from(span: Span) -> Self { span.range() }
 }
 
-const fn min(left: usize, right: usize) -> usize {
-    if left < right {
-        left
-    } else {
-        right
-    }
-}
+const fn min(left: usize, right: usize) -> usize { if left < right { left } else { right } }
 
-const fn max(left: usize, right: usize) -> usize {
-    if left > right {
-        left
-    } else {
-        right
-    }
-}
+const fn max(left: usize, right: usize) -> usize { if left > right { left } else { right } }
 
 #[cfg(test)]
 mod tests {
-    impl super::Span { pub(crate) const EMPTY: Self = Self::new(0, 0); pub(crate) const fn contains(self, offset: usize) -> bool { self.start <= offset && offset < self.end } pub(crate) const fn len(self) -> usize { self.end - self.start } pub(crate) const fn offset(self, amount: usize) -> Self { let start = match self.start.checked_add(amount) { Some(value) => value, None => panic!("span start overflow"), }; let end = match self.end.checked_add(amount) { Some(value) => value, None => panic!("span end overflow"), }; Self::new(start, end) } pub(crate) const fn overlaps(self, other: Self) -> bool { !self.is_empty() && !other.is_empty() && self.start < other.end && other.start < self.end } }
+    impl super::Span { pub(crate) const EMPTY: Self = Self::new(0, 0); pub(crate) const fn contains(self, offset: usize) -> bool { self.start <= offset && offset < self.end } pub(crate) const fn len(self) -> usize { self.end - self.start } pub(crate) const fn offset(self, amount: usize) -> Self { let start = match self.start.checked_add(amount) { Some(value) => value, None => panic!("span start overflow") }; let end = match self.end.checked_add(amount) { Some(value) => value, None => panic!("span end overflow") }; Self::new(start, end) } pub(crate) const fn overlaps(self, other: Self) -> bool { !self.is_empty() && !other.is_empty() && self.start < other.end && other.start < self.end } }
     impl super::Span { pub(crate) const fn with_end(self, end: usize) -> Self { Self::new(self.start, end) } }
     use super::*;
 
@@ -116,17 +74,17 @@ mod tests {
     #[test] fn empty_span_contains_no_offset() { let span = Span::at(3); assert!(!span.contains(3)); }
     #[test] fn contains_nested_span() { let outer = Span::new(2, 10); assert!(outer.contains_span(Span::new(4, 8))); assert!(outer.contains_span(Span::at(10))); assert!(!outer.contains_span(Span::new(1, 8))); assert!(!outer.contains_span(Span::new(4, 11))); }
     #[test] fn detects_overlap() { let left = Span::new(2, 6); assert!(left.overlaps(Span::new(4, 8))); assert!(left.overlaps(Span::new(1, 3))); assert!(!left.overlaps(Span::new(6, 8))); assert!(!left.overlaps(Span::new(0, 2))); assert!(!left.overlaps(Span::at(4))); }
-    #[test] fn joins_disjoint_spans() { assert_eq!(Span::new(2, 5).join(Span::new(8, 10)), Span::new(2, 10),); }
+    #[test] fn joins_disjoint_spans() { assert_eq!(Span::new(2, 5).join(Span::new(8, 10)), Span::new(2, 10)); }
     #[test] fn joins_spans_independently_of_order() { let left = Span::new(8, 10); let right = Span::new(2, 5); assert_eq!(left.join(right), Span::new(2, 10)); assert_eq!(right.join(left), Span::new(2, 10)); }
-    #[test] fn extends_end() { assert_eq!(Span::new(2, 5).with_end(8), Span::new(2, 8),); }
-    #[test] fn offsets_span() { assert_eq!(Span::new(2, 5).offset(10), Span::new(12, 15),); }
+    #[test] fn extends_end() { assert_eq!(Span::new(2, 5).with_end(8), Span::new(2, 8)); }
+    #[test] fn offsets_span() { assert_eq!(Span::new(2, 5).offset(10), Span::new(12, 15)); }
     #[test] fn converts_to_and_from_range() { let span = Span::from(2..5); let range: Range<usize> = span.into(); assert_eq!(span, Span::new(2, 5)); assert_eq!(range, 2..5); }
     #[test] fn slices_ascii_source() { let source = "from users"; let span = Span::new(5, 10); assert_eq!(span.slice(source), Some("users")); }
-    #[test] fn slices_utf8_source_using_byte_offsets() { let source = "où âge"; let start = source.find("âge").unwrap(); let end = start + "âge".len(); assert_eq!(Span::new(start, end).slice(source), Some("âge"),); }
+    #[test] fn slices_utf8_source_using_byte_offsets() { let source = "où âge"; let start = source.find("âge").unwrap(); let end = start + "âge".len(); assert_eq!(Span::new(start, end).slice(source), Some("âge")); }
     #[test] fn invalid_utf8_boundary_returns_none() { let source = "é"; assert_eq!(Span::new(0, 1).slice(source), None); }
-    #[test] fn out_of_bounds_slice_returns_none() { assert_eq!(Span::new(0, 20).slice("from users"), None,); }
+    #[test] fn out_of_bounds_slice_returns_none() { assert_eq!(Span::new(0, 20).slice("from users"), None); }
     #[test] fn debug_and_display_are_compact() { let span = Span::new(2, 8); assert_eq!(format!("{span:?}"), "2..8"); assert_eq!(span.to_string(), "2..8"); }
     #[test] fn default_is_empty_start_span() { assert_eq!(Span::default(), Span::EMPTY); }
-    #[test] fn span_remains_compact() { assert_eq!( std::mem::size_of::<Span>(), 2 * std::mem::size_of::<usize>(), ); }
+    #[test] fn span_remains_compact() { assert_eq!(std::mem::size_of::<Span>(), 2 * std::mem::size_of::<usize>()); }
     #[test] fn spans_overlap() { assert!(Span::new(0, 5).overlaps(Span::new(4, 8))); assert!(Span::new(4, 8).overlaps(Span::new(0, 5))); assert!(!Span::new(0, 5).overlaps(Span::new(5, 8))); assert!(!Span::new(0, 0).overlaps(Span::new(0, 5))); }
 }

@@ -213,10 +213,7 @@ pub(super) fn run(args: &ImportArgs, channel: &mut dyn Channel, mut progress: im
         loop {
             let record = match reader.record() { Ok(record) => record, Err(error) => { let _ = raw_tx.send((sequence, Err(error))); return } };
             let done = record.is_none();
-            if let Some(record) = record.filter(|r| !r.iter().all(|b| b.is_ascii_whitespace())) {
-                raw.extend_from_slice(&record);
-                ends.push(raw.len());
-            }
+            if let Some(record) = record.filter(|r| !r.iter().all(|b| b.is_ascii_whitespace())) { raw.extend_from_slice(&record); ends.push(raw.len()); }
             if (done && !ends.is_empty()) || raw.len() >= BATCH_BYTES {
                 if raw_tx.send((sequence, Ok((std::mem::take(&mut raw), std::mem::take(&mut ends), reader.bytes_read)))).is_err() { return }
                 sequence += 1;
@@ -288,15 +285,10 @@ fn sender(args: &ImportArgs, channel: &mut dyn Channel, names: &[String], (text,
     let (mut imported, mut batches) = (0u64, 0u64);
     fn batch<'b>(args: &'b ImportArgs, names: &'b [String], decimal_comma: bool, number: u64, columns: &'b [Column], end: bool) -> Batch<'b> { Batch { collection: &args.collection, batch: number, names, columns, decimal_comma, end } }
     let mut waiting: Option<(u64, u64)> = None;
-    if rx.peek().is_none() {
-        waiting = Some((channel.send(&batch(args, names, decimal_comma, 0, &[], true))?, 0));
-    }
+    if rx.peek().is_none() { waiting = Some((channel.send(&batch(args, names, decimal_comma, 0, &[], true))?, 0)); }
     while let Some(next) = rx.next() {
         let (mut columns, read) = next?;
-        for (column, kind) in columns.iter_mut().zip(&mut kinds) {
-            *kind = kind.join(column.kind);
-            column.kind = *kind;
-        }
+        for (column, kind) in columns.iter_mut().zip(&mut kinds) { *kind = kind.join(column.kind); column.kind = *kind; }
         let sent = channel.send(&batch(args, names, decimal_comma, batches, &columns, rx.peek().is_none()))?;
         batches += 1;
         if let Some((id, read)) = waiting.replace((sent, read)) {
@@ -306,9 +298,7 @@ fn sender(args: &ImportArgs, channel: &mut dyn Channel, names: &[String], (text,
             progress(format!("import {}: {rows} rows ({share}{:.0} rows/s)", args.collection, rows as f64 / started.elapsed().as_secs_f64().max(1e-3)))?;
         }
     }
-    if let Some((id, _)) = waiting {
-        imported = channel.receive(id)?.get("inserted").and_then(Value::as_u64).unwrap_or(0);
-    }
+    if let Some((id, _)) = waiting { imported = channel.receive(id)?.get("inserted").and_then(Value::as_u64).unwrap_or(0); }
     Ok((imported, batches))
 }
 
@@ -405,9 +395,7 @@ fn split_text(record: &str, separator: u8, escaped: bool, unescaped: &mut String
                     unescaped.clear();
                     match String::from_utf8(out) { Ok(text) => unescaped.push_str(&text), Err(error) => unescaped.extend(error.as_bytes().iter().map(|&b| char::from(b))) }
                     push(unescaped);
-                } else {
-                    push(cell);
-                }
+                } else { push(cell); }
                 (start, escapes) = (i + 1, false);
             }
         }
@@ -430,10 +418,7 @@ impl<R: BufRead> Reader<R> {
             if read == 0 { return Ok((!record.is_empty()).then_some(record)) }
             if self.escaped || record.iter().filter(|b| **b == b'"').count() % 2 == 0 { break }
         }
-        if std::mem::take(&mut self.first) {
-            if record.starts_with(b"\xEF\xBB\xBF") { record.drain(..3); }
-            self.raw_header = record.clone();
-        }
+        if std::mem::take(&mut self.first) { if record.starts_with(b"\xEF\xBB\xBF") { record.drain(..3); } self.raw_header = record.clone(); }
         Ok(Some(record))
     }
 }

@@ -10,13 +10,7 @@
 //! much later.
 #![cfg_attr(rustfmt, rustfmt_skip)]
 
-use std::{
-    io::{self, Write},
-    net::TcpStream,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
-};
+use std::{ io::{self, Write}, net::TcpStream, sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError}, thread::{self, JoinHandle}, time::{Duration, Instant} };
 
 use serde::Serialize;
 
@@ -36,43 +30,23 @@ const FLUSH_DELAY: Duration = Duration::from_millis(1);
 pub(super) struct Writer(Arc<Mutex<TcpStream>>);
 
 impl Writer {
-    pub(super) fn new(stream: TcpStream) -> Self {
-        Self(Arc::new(Mutex::new(stream)))
-    }
+    pub(super) fn new(stream: TcpStream) -> Self { Self(Arc::new(Mutex::new(stream))) }
 
     /// The stream itself, for a raw transfer: nothing else is written until it is given back.
-    pub(super) fn raw(&self) -> MutexGuard<'_, TcpStream> {
-        crate::helpers::lock_unpoisoned(&self.0)
-    }
+    pub(super) fn raw(&self) -> MutexGuard<'_, TcpStream> { crate::helpers::lock_unpoisoned(&self.0) }
 }
 
 impl Write for Writer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        super::activity::note_bytes(bytes.len());
-        self.raw().write_all(bytes).map(|()| bytes.len())
-    }
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> { super::activity::note_bytes(bytes.len()); self.raw().write_all(bytes).map(|()| bytes.len()) }
 
-    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        super::activity::note_bytes(bytes.len());
-        self.raw().write_all(bytes)
-    }
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> { super::activity::note_bytes(bytes.len()); self.raw().write_all(bytes) }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.raw().flush()
-    }
+    fn flush(&mut self) -> io::Result<()> { self.raw().flush() }
 }
 
-pub(super) struct FrameWriter<'a> {
-    stream: &'a mut Writer,
-    frames: u64,
-    scratch: Vec<u8>,
-    flusher: Option<(Arc<Shared>, JoinHandle<()>)>,
-}
+pub(super) struct FrameWriter<'a> { stream: &'a mut Writer, frames: u64, scratch: Vec<u8>, flusher: Option<(Arc<Shared>, JoinHandle<()>)> }
 
-struct Shared {
-    pending: Mutex<Pending>,
-    wake: Condvar,
-}
+struct Shared { pending: Mutex<Pending>, wake: Condvar }
 
 /// Frames not written yet, on a clone of the connection's writer.
 struct Pending {
@@ -86,9 +60,7 @@ struct Pending {
 
 impl Pending {
     fn write(&mut self) -> Result<(), ConnectionError> {
-        if let Some(error) = self.failed.take() {
-            return Err(ConnectionError::Write(error));
-        }
+        if let Some(error) = self.failed.take() { return Err(ConnectionError::Write(error)); }
         // Counted when buffered, by the request: the flusher writes some of them.
         let written = self.stream.raw().write_all(&self.bytes);
         self.bytes.clear();
@@ -98,33 +70,22 @@ impl Pending {
 }
 
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Pending> {
-        crate::helpers::lock_unpoisoned(&self.pending)
-    }
+    fn lock(&self) -> MutexGuard<'_, Pending> { crate::helpers::lock_unpoisoned(&self.pending) }
 
     fn flush_until_closed(&self) {
         let mut pending = self.lock();
         while !pending.closed {
-            let Some(since) = pending.since else {
-                pending = self.wake.wait(pending).unwrap_or_else(PoisonError::into_inner);
-                continue;
-            };
+            let Some(since) = pending.since else { pending = self.wake.wait(pending).unwrap_or_else(PoisonError::into_inner); continue; };
             let wait = FLUSH_DELAY.saturating_sub(since.elapsed());
             if wait.is_zero() {
-                if let Err(ConnectionError::Write(error)) = pending.write() {
-                    pending.failed = Some(error);
-                }
-            } else {
-                pending = self.wake.wait_timeout(pending, wait).unwrap_or_else(PoisonError::into_inner).0;
-            }
+                if let Err(ConnectionError::Write(error)) = pending.write() { pending.failed = Some(error); }
+            } else { pending = self.wake.wait_timeout(pending, wait).unwrap_or_else(PoisonError::into_inner).0; }
         }
     }
 }
 
 impl<'a> FrameWriter<'a> {
-    pub(super) fn new(stream: &'a mut Writer) -> Self {
-        Self { stream, frames: 0, scratch: Vec::new(), flusher: None }
-    }
+    pub(super) fn new(stream: &'a mut Writer) -> Self { Self { stream, frames: 0, scratch: Vec::new(), flusher: None } }
 
     /// Queues one response frame holding `value`.
     pub(super) fn push<T: Serialize>(&mut self, value: &T) -> Result<(), ConnectionError> {
@@ -139,13 +100,8 @@ impl<'a> FrameWriter<'a> {
         let buffered = pending.bytes.len();
         encode_frame(&mut pending.bytes, value)?;
         super::activity::note_bytes(pending.bytes.len() - buffered);
-        if pending.bytes.len() >= FLUSH_BYTES {
-            return pending.write();
-        }
-        if pending.since.is_none() {
-            pending.since = Some(Instant::now());
-            shared.wake.notify_one();
-        }
+        if pending.bytes.len() >= FLUSH_BYTES { return pending.write(); }
+        if pending.since.is_none() { pending.since = Some(Instant::now()); shared.wake.notify_one(); }
         Ok(())
     }
 
@@ -153,9 +109,7 @@ impl<'a> FrameWriter<'a> {
     pub(super) fn finish(mut self, response: &StreamResponse) -> Result<(), ConnectionError> {
         super::activity::note_last_frame(response);
         let encoded = crate::protocol::encode_stream_response(response).map_err(ConnectionError::Encode)?;
-        let Some((shared, _)) = &self.flusher else {
-            return self.stream.write_all(&encoded).map_err(ConnectionError::Write);
-        };
+        let Some((shared, _)) = &self.flusher else { return self.stream.write_all(&encoded).map_err(ConnectionError::Write); };
         let mut pending = shared.lock();
         super::activity::note_bytes(encoded.len());
         pending.bytes.extend_from_slice(&encoded);
@@ -166,41 +120,24 @@ impl<'a> FrameWriter<'a> {
     }
 
     fn shared(&mut self) -> Result<Arc<Shared>, ConnectionError> {
-        if let Some((shared, _)) = &self.flusher {
-            return Ok(Arc::clone(shared));
-        }
-        let pending = Pending {
-            stream: self.stream.clone(),
-            bytes: Vec::with_capacity(2 * FLUSH_BYTES),
-            since: None,
-            failed: None,
-            closed: false,
-        };
+        if let Some((shared, _)) = &self.flusher { return Ok(Arc::clone(shared)); }
+        let pending = Pending { stream: self.stream.clone(), bytes: Vec::with_capacity(2 * FLUSH_BYTES), since: None, failed: None, closed: false };
         let shared = Arc::new(Shared { pending: Mutex::new(pending), wake: Condvar::new() });
         let flusher = {
             let shared = Arc::clone(&shared);
-            thread::Builder::new()
-                .name("og-frames".into())
-                .spawn(move || shared.flush_until_closed())
-                .map_err(ConnectionError::Write)?
+            thread::Builder::new().name("og-frames".into()).spawn(move || shared.flush_until_closed()).map_err(ConnectionError::Write)?
         };
         self.flusher = Some((Arc::clone(&shared), flusher));
         Ok(shared)
     }
 
     fn stop(&mut self) {
-        if let Some((shared, flusher)) = self.flusher.take() {
-            shared.lock().closed = true;
-            shared.wake.notify_one();
-            let _ = flusher.join();
-        }
+        if let Some((shared, flusher)) = self.flusher.take() { shared.lock().closed = true; shared.wake.notify_one(); let _ = flusher.join(); }
     }
 }
 
 impl Drop for FrameWriter<'_> {
-    fn drop(&mut self) {
-        self.stop();
-    }
+    fn drop(&mut self) { self.stop(); }
 }
 
 /// Appends one length-prefixed `MessagePack` frame to `buffer`; on error the
@@ -208,8 +145,7 @@ impl Drop for FrameWriter<'_> {
 fn encode_frame<T: Serialize>(buffer: &mut Vec<u8>, value: &T) -> Result<(), ConnectionError> {
     let start = buffer.len();
     buffer.extend_from_slice(&[0; LENGTH_PREFIX_BYTES]);
-    let encoded = rmp_serde::encode::write_named(buffer, value)
-        .map_err(|error| ConnectionError::Encode(ProtocolError::InvalidMessagePackEncode(error)))
+    let encoded = rmp_serde::encode::write_named(buffer, value).map_err(|error| ConnectionError::Encode(ProtocolError::InvalidMessagePackEncode(error)))
         .and_then(|()| {
             let length = buffer.len() - start - LENGTH_PREFIX_BYTES;
             ensure_payload_size(MessageKind::Response, length, MAX_RESPONSE_BYTES).map_err(ConnectionError::Encode)?;
@@ -218,14 +154,8 @@ fn encode_frame<T: Serialize>(buffer: &mut Vec<u8>, value: &T) -> Result<(), Con
             })
         });
     match encoded {
-        Ok(length) => {
-            buffer[start..start + LENGTH_PREFIX_BYTES].copy_from_slice(&length.to_be_bytes());
-            Ok(())
-        }
-        Err(error) => {
-            buffer.truncate(start);
-            Err(error)
-        }
+        Ok(length) => { buffer[start..start + LENGTH_PREFIX_BYTES].copy_from_slice(&length.to_be_bytes()); Ok(()) }
+        Err(error) => { buffer.truncate(start); Err(error) }
     }
 }
 
@@ -249,9 +179,7 @@ mod tests {
             let value = serde_json::json!({ "index": index, "text": "x".repeat(40) });
             encode_frame(&mut expected, &value).unwrap();
             writer.push(&value).unwrap();
-            if pause_after == Some(index) {
-                thread::sleep(FLUSH_DELAY * 20);
-            }
+            if pause_after == Some(index) { thread::sleep(FLUSH_DELAY * 20); }
         }
         let last = StreamResponse::error(None, crate::protocol::WireError::new("query.execution_failed", "late"));
         expected.extend_from_slice(&crate::protocol::encode_stream_response(&last).unwrap());

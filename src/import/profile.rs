@@ -4,7 +4,7 @@
 use super::convert::{date, month, number, Format, Order};
 use super::pattern::{collapse, pattern, Pattern};
 use super::scalar::{casefold, py_strip, Cell};
-use crate::describe::Evidence;
+use crate::profiler::describe::Evidence;
 use serde_json::{json, Value as JsonValue};
 use std::collections::HashSet;
 

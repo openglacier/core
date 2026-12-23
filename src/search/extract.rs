@@ -121,10 +121,7 @@ mod documents {
         for name in book.sheet_names().clone() {
             let Ok(range) = book.worksheet_range(&name) else { continue };
             out.push_str(&name); out.push('\n');
-            for row in range.rows() {
-                for cell in row { out.push_str(&cell.to_string()); out.push('\t'); }
-                out.push('\n');
-            }
+            for row in range.rows() { for cell in row { out.push_str(&cell.to_string()); out.push('\t'); } out.push('\n'); }
         }
         Some(out)
     }

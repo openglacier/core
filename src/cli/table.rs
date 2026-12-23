@@ -15,10 +15,7 @@ const MAX_CELL: usize = 48;
 pub(super) struct Rows { rows: Vec<Value>, pub total: u64 }
 
 impl Rows {
-    pub fn push(&mut self, row: Value) {
-        self.total += 1;
-        if self.rows.len() < MAX_ROWS { self.rows.push(row) }
-    }
+    pub fn push(&mut self, row: Value) { self.total += 1; if self.rows.len() < MAX_ROWS { self.rows.push(row) } }
 
     /// The table, then one footer line from the statistics and the elapsed time.
     pub fn render(&self, statistics: &Value, elapsed_ms: f64) -> String {

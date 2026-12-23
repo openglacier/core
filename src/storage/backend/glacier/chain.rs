@@ -68,10 +68,7 @@ fn digest(collection: &CollectionId, id: &DocumentId, put: Option<(DocumentVersi
         bytes.push(u8::from(put.is_none()));
         super::codec::put_bytes(bytes, collection.as_str().as_bytes());
         bytes.extend_from_slice(id.as_bytes());
-        if let Some((version, document)) = put {
-            bytes.extend_from_slice(&version.get().to_le_bytes());
-            super::codec::encode_document(bytes, document);
-        }
+        if let Some((version, document)) = put { bytes.extend_from_slice(&version.get().to_le_bytes()); super::codec::encode_document(bytes, document); }
         Sha256::digest(&bytes[..]).into()
     })
 }
@@ -86,11 +83,7 @@ pub(super) fn event(entry: &LogEntry) -> Hash {
 }
 
 /// The content of a commit: the sum of the digests of its events.
-pub(super) fn content(entries: &[LogEntry]) -> Sum {
-    let mut sum = Sum::default();
-    entries.iter().for_each(|entry| sum.add(&event(entry)));
-    sum
-}
+pub(super) fn content(entries: &[LogEntry]) -> Sum { let mut sum = Sum::default(); entries.iter().for_each(|entry| sum.add(&event(entry))); sum }
 
 /// One record of the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -8,9 +8,7 @@ mod request;
 mod response;
 mod router;
 pub use catalog::*;
-pub use catalog::{
-    operation_by_name, AccessPolicy, OperationDescriptor, OperationKind, OPERATION_CATALOG,
-};
+pub use catalog::{ operation_by_name, AccessPolicy, OperationDescriptor, OperationKind, OPERATION_CATALOG };
 pub use event::{Audience, Event};
 pub use payload::*;
 pub use request::{decode_operation_request, IncomingRequest, OperationRequest};

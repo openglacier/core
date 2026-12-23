@@ -36,10 +36,7 @@ impl Layout {
         let end = self.trailing.unwrap_or(text.len());
         let mut start = 0;
         let mut ranges = Vec::with_capacity(self.separators.len() + 1);
-        for &separator in &self.separators {
-            ranges.push(start..separator);
-            start = separator + 1;
-        }
+        for &separator in &self.separators { ranges.push(start..separator); start = separator + 1; }
         ranges.push(start..end);
         ranges
     }
@@ -54,9 +51,7 @@ impl Layout {
 /// lines, a block no `end` closes or an `end` closing no block.
 pub(crate) fn layout(text: &str) -> Result<Layout, String> {
     let (pipes, semicolons) = top_level_marks(text)?;
-    if pipes.is_empty() {
-        return Lines::new(text).scan();
-    }
+    if pipes.is_empty() { return Lines::new(text).scan(); }
     if let Some(&at) = semicolons.first() {
         return Err(format!("`;` at line {} in a query separated by `|`: separate its stages with `|`, or with `;` and line breaks, not both", line(text, at)));
     }
@@ -71,29 +66,19 @@ pub(crate) fn layout(text: &str) -> Result<Layout, String> {
 /// [`layout`].
 pub fn normalize(text: &str) -> Result<Cow<'_, str>, String> {
     // Unbalanced brackets are left to the parser, which says where.
-    if top_level_marks(text).is_err() {
-        return Ok(Cow::Borrowed(text));
-    }
+    if top_level_marks(text).is_err() { return Ok(Cow::Borrowed(text)); }
     let layout = layout(text)?;
-    if !layout.lines || (layout.separators.is_empty() && layout.trailing.is_none()) {
-        return Ok(Cow::Borrowed(text));
-    }
+    if !layout.lines || (layout.separators.is_empty() && layout.trailing.is_none()) { return Ok(Cow::Borrowed(text)); }
     let mut bytes = text.as_bytes().to_vec();
-    for &separator in &layout.separators {
-        bytes[separator] = b'|';
-    }
-    if let Some(trailing) = layout.trailing {
-        bytes[trailing] = b' ';
-    }
+    for &separator in &layout.separators { bytes[separator] = b'|'; }
+    if let Some(trailing) = layout.trailing { bytes[trailing] = b' '; }
     // Only ASCII `;` and `\n` were replaced by ASCII bytes.
     Ok(Cow::Owned(String::from_utf8(bytes).map_err(|error| error.to_string())?))
 }
 
 /// True when `text` separates its stages by `;` and line breaks.
 #[must_use]
-pub fn separated_by_lines(text: &str) -> bool {
-    layout(text).is_ok_and(|layout| layout.lines)
-}
+pub fn separated_by_lines(text: &str) -> bool { layout(text).is_ok_and(|layout| layout.lines) }
 
 /// The top-level single `|` and `;` of `text` (strings and brackets aside,
 /// `||` is the `or` operator).
@@ -103,13 +88,9 @@ fn top_level_marks(text: &str) -> Result<(Vec<usize>, Vec<usize>), String> {
     let mut characters = text.char_indices().peekable();
     while let Some((index, character)) = characters.next() {
         state.consume(character)?;
-        if !state.is_top_level() {
-            continue;
-        }
+        if !state.is_top_level() { continue; }
         match character {
-            '|' if characters.peek().is_some_and(|(_, next)| *next == '|') => {
-                characters.next();
-            }
+            '|' if characters.peek().is_some_and(|(_, next)| *next == '|') => { characters.next(); }
             '|' => pipes.push(index),
             ';' => semicolons.push(index),
             _ => {}
@@ -119,9 +100,7 @@ fn top_level_marks(text: &str) -> Result<(Vec<usize>, Vec<usize>), String> {
 }
 
 /// The line (from 1) of the byte at `offset`.
-fn line(text: &str, offset: usize) -> usize {
-    text.as_bytes()[..offset.min(text.len())].iter().filter(|byte| **byte == b'\n').count() + 1
-}
+fn line(text: &str, offset: usize) -> usize { text.as_bytes()[..offset.min(text.len())].iter().filter(|byte| **byte == b'\n').count() + 1 }
 
 /// Directives of the blocks whose sub-pipeline is not made of stages.
 const GROUP: &[&str] = &["by", "sum", "avg", "min", "max", "list", "median", "stddev", "percentile", "first", "last", "firstby", "lastby", "count"];
@@ -133,21 +112,14 @@ const VIEW: &[&str] = &["description", "version", "materialized", "exec"];
 /// Words a stage cannot end on: the next line goes on with it.
 const CONTINUATIONS: &[&str] = &["and", "or", "not", "in", "as", "between", "by", "on", "into", "with", "from", "to", "step", "default", "version", "of", "keep", "index", "view"];
 
-fn is_stage(word: &str) -> bool {
-    STAGE_CATALOG.iter().any(|entry| entry.name == word || entry.aliases.contains(&word))
-}
+fn is_stage(word: &str) -> bool { STAGE_CATALOG.iter().any(|entry| entry.name == word || entry.aliases.contains(&word)) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Block { Group, Pivot, Window, Load, Lookup, Union, View, Exec }
 
 /// An open block: the stage that opened it and the first stage inside.
 #[derive(Debug)]
-struct Open<'a> {
-    block: Block,
-    word: &'a str,
-    at: usize,
-    inside: Option<(&'a str, usize)>,
-}
+struct Open<'a> { block: Block, word: &'a str, at: usize, inside: Option<(&'a str, usize)> }
 
 #[derive(Clone, Copy, Debug)]
 enum Token<'a> {
@@ -158,12 +130,7 @@ enum Token<'a> {
 }
 
 #[derive(Debug, Default)]
-struct Stage<'a> {
-    first: Option<&'a str>,
-    start: usize,
-    tokens: usize,
-    into: bool,
-}
+struct Stage<'a> { first: Option<&'a str>, start: usize, tokens: usize, into: bool }
 
 /// The scan of a query separated by `;` and line breaks.
 struct Lines<'a> {
@@ -187,44 +154,26 @@ impl<'a> Lines<'a> {
         let mut characters = text.char_indices().peekable();
         let mut first = true;
         while let Some((index, character)) = characters.next() {
-            if character == '\n' {
-                self.newline = Some(index);
-                continue;
-            }
-            if character.is_whitespace() {
-                continue;
-            }
-            if character == ';' {
-                self.separate(index)?;
-                first = false;
-                continue;
-            }
+            if character == '\n' { self.newline = Some(index); continue; }
+            if character.is_whitespace() { continue; }
+            if character == ';' { self.separate(index)?; first = false; continue; }
             let token = if is_identifier_start(character) {
                 let mut end = index + character.len_utf8();
-                while let Some((at, next)) = characters.next_if(|(_, next)| is_identifier_continue(*next)) {
-                    end = at + next.len_utf8();
-                }
+                while let Some((at, next)) = characters.next_if(|(_, next)| is_identifier_continue(*next)) { end = at + next.len_utf8(); }
                 Token::Word(&text[index..end])
             } else if matches!(character, '"' | '\'' | '(' | '[' | '{') {
                 let mut state = ScanState::default();
                 state.consume(character)?;
-                while !state.is_top_level() {
-                    let Some((_, next)) = characters.next() else { break };
-                    state.consume(next)?;
-                }
+                while !state.is_top_level() { let Some((_, next)) = characters.next() else { break }; state.consume(next)?; }
                 Token::Other
             } else if matches!(character, ')' | ']' | '}') {
                 return Err(format!("unexpected `{character}` at line {}", line(text, index)));
             } else if character.is_ascii_digit() {
                 while characters.next_if(|(_, next)| next.is_ascii_alphanumeric() || *next == '.').is_some() {}
                 Token::Other
-            } else {
-                Token::Symbol(character)
-            };
+            } else { Token::Symbol(character) };
             // `explain` is a prefix, not a stage.
-            if std::mem::take(&mut first) && matches!(token, Token::Word("explain")) {
-                continue;
-            }
+            if std::mem::take(&mut first) && matches!(token, Token::Word("explain")) { continue; }
             self.token(index, token)?;
         }
         self.finish()
@@ -233,21 +182,14 @@ impl<'a> Lines<'a> {
     fn token(&mut self, index: usize, token: Token<'a>) -> Result<(), String> {
         if let Some(newline) = self.newline.take() {
             if let Token::Word(word) = token {
-                if self.stage.tokens > 0 && !self.continues() && self.starts(word) {
-                    self.separators.push(newline);
-                    self.end_stage()?;
-                }
+                if self.stage.tokens > 0 && !self.continues() && self.starts(word) { self.separators.push(newline); self.end_stage()?; }
             }
         }
         if self.stage.tokens == 0 {
             self.stage.first = match token { Token::Word(word) => Some(word), _ => None };
             self.stage.start = index;
-            if let (Some(open), Some(word)) = (self.blocks.last_mut(), self.stage.first) {
-                open.inside.get_or_insert((word, index));
-            }
-        } else if matches!(token, Token::Word("into")) {
-            self.stage.into = true;
-        }
+            if let (Some(open), Some(word)) = (self.blocks.last_mut(), self.stage.first) { open.inside.get_or_insert((word, index)); }
+        } else if matches!(token, Token::Word("into")) { self.stage.into = true; }
         self.stage.tokens += 1;
         self.last = Some(token);
         Ok(())
@@ -256,9 +198,7 @@ impl<'a> Lines<'a> {
     /// A `;` at `index`.
     fn separate(&mut self, index: usize) -> Result<(), String> {
         self.newline = None;
-        if self.stage.tokens == 0 {
-            return Err(format!("empty stage before `;` at line {}", line(self.text, index)));
-        }
+        if self.stage.tokens == 0 { return Err(format!("empty stage before `;` at line {}", line(self.text, index))); }
         self.separators.push(index);
         self.semicolon = Some(index);
         self.end_stage()
@@ -292,12 +232,8 @@ impl<'a> Lines<'a> {
     /// True when a line starting with `word` starts a stage, once the
     /// current stage ends.
     fn starts(&self, word: &str) -> bool {
-        if word == "end" {
-            return true;
-        }
-        let context = if self.stage.first == Some("end") {
-            self.blocks.len().checked_sub(2).map(|index| self.blocks[index].block)
-        } else {
+        if word == "end" { return true; }
+        let context = if self.stage.first == Some("end") { self.blocks.len().checked_sub(2).map(|index| self.blocks[index].block) } else {
             self.opens(&self.stage).or_else(|| self.blocks.last().map(|open| open.block))
         };
         match context {
@@ -318,9 +254,7 @@ impl<'a> Lines<'a> {
     fn end_stage(&mut self) -> Result<(), String> {
         let stage = std::mem::take(&mut self.stage);
         if stage.first == Some("end") {
-            if self.blocks.pop().is_none() {
-                return Err(format!("`end` at line {} closes no block", line(self.text, stage.start)));
-            }
+            if self.blocks.pop().is_none() { return Err(format!("`end` at line {} closes no block", line(self.text, stage.start))); }
         } else if let Some(block) = self.opens(&stage) {
             self.blocks.push(Open { block, word: stage.first.unwrap_or_default(), at: stage.start, inside: None });
         }
@@ -330,9 +264,7 @@ impl<'a> Lines<'a> {
 
     fn finish(mut self) -> Result<Layout, String> {
         let mut trailing = None;
-        if self.stage.tokens > 0 {
-            self.end_stage()?;
-        } else if self.semicolon.is_some() && self.separators.last() == self.semicolon.as_ref() {
+        if self.stage.tokens > 0 { self.end_stage()?; } else if self.semicolon.is_some() && self.separators.last() == self.semicolon.as_ref() {
             trailing = self.separators.pop();
         }
         // `define view` without its final `end` is said by the view statement itself.
@@ -352,9 +284,7 @@ impl<'a> Lines<'a> {
 mod tests {
     use super::*;
 
-    fn normalized(text: &str) -> String {
-        normalize(text).unwrap().into_owned()
-    }
+    fn normalized(text: &str) -> String { normalize(text).unwrap().into_owned() }
 
     #[test] fn a_query_with_a_pipe_is_left_as_written() { for text in ["on t | where a > 1\nand b < 2", "on t\n| where a || b\n| sort a", "let $x = (on u\nwhere a) | on t", "on t | where s == \"a;b\""] { assert_eq!(normalized(text), text); assert!(!separated_by_lines(text)); } }
     #[test] fn semicolons_and_lines_separate_stages() { assert_eq!(normalized("on t; where a > 1; sort a"), "on t| where a > 1| sort a"); assert_eq!(normalized("on t\nwhere a > 1\nsort a desc"), "on t|where a > 1|sort a desc"); assert_eq!(normalized("on t\r\nwhere a\r\n"), "on t\r|where a\r\n"); assert!(separated_by_lines("on t\nwhere a")); }

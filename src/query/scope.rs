@@ -19,9 +19,7 @@ use std::sync::Arc;
 /// [`scoped_read_plan`] whose sources also keep only the rows whose field,
 /// when present, holds one of the values of each of `filters`.
 pub(crate) fn scoped_plan(plan: &PhysicalPlan, place: &str, app_instance: Option<&str>, filters: &[(Arc<str>, Arc<[Value]>)]) -> Option<PhysicalPlan> {
-    if plan.is_write() {
-        return None;
-    }
+    if plan.is_write() { return None; }
     let scope = Scope { place, app_instance, filters };
     let operators = scoped_operators(plan.operators().to_vec(), None, plan.source.collection.as_str(), &scope)?;
     plan.with_operators(operators).ok()
@@ -39,11 +37,7 @@ pub(crate) fn filters_of<'s>(filters: &'s [(Arc<str>, Arc<[Value]>)], collection
     })
 }
 
-struct Scope<'s> {
-    place: &'s str,
-    app_instance: Option<&'s str>,
-    filters: &'s [(Arc<str>, Arc<[Value]>)],
-}
+struct Scope<'s> { place: &'s str, app_instance: Option<&'s str>, filters: &'s [(Arc<str>, Arc<[Value]>)] }
 
 /// `operators` reading `collection`; the constant rows of `values […]`
 /// belong to every scope and are not filtered.
@@ -55,9 +49,7 @@ fn scoped_operators(operators: Vec<PhysicalOperator>, alias: Option<&str>, colle
     // A leading `_id == "…"` stays first, so the source is still read by
     // identifier: it never fails, so the two filters commute.
     if let Some(PhysicalOperator::Filter { predicate }) = operators.peek() {
-        if is_identifier_equality(predicate) {
-            scoped.push(operators.next().expect("peeked"));
-        }
+        if is_identifier_equality(predicate) { scoped.push(operators.next().expect("peeked")); }
     }
     if !constant {
         scoped.push(predicate);
@@ -67,9 +59,7 @@ fn scoped_operators(operators: Vec<PhysicalOperator>, alias: Option<&str>, colle
             let values = crate::helpers::value_to_json(&Value::array(values.iter().cloned()));
             if strict { format!("{} in {values}", path(field)) } else { format!("({0} == null or {0} in {values})", path(field)) }
         }).collect::<Vec<_>>();
-        if !text.is_empty() {
-            scoped.push(PhysicalOperator::filter(parse_expression(&text.join(" and ")).ok()?));
-        }
+        if !text.is_empty() { scoped.push(PhysicalOperator::filter(parse_expression(&text.join(" and ")).ok()?)); }
     }
     for operator in operators {
         scoped.push(match operator {
@@ -98,13 +88,8 @@ fn scope_predicate(alias: Option<&str>, place: &str, app_instance: Option<&str>)
     let mut values = vec![(PLACE_SCOPE_FIELD, place)];
     values.extend(app_instance.map(|app_instance| (APP_INSTANCE_SCOPE_FIELD, app_instance)));
     for (field, value) in &values {
-        let path = match alias {
-            Some(alias) => format!("{alias}.{field}?"),
-            None => format!("{field}?"),
-        };
-        if !text.is_empty() {
-            text.push_str(" and ");
-        }
+        let path = match alias { Some(alias) => format!("{alias}.{field}?"), None => format!("{field}?") };
+        if !text.is_empty() { text.push_str(" and "); }
         let literal = serde_json::to_string(value).ok()?;
         text.push_str(&format!("type({path}) == \"string\" and {path} == {literal}"));
     }
@@ -120,52 +105,35 @@ fn scope_predicate(alias: Option<&str>, place: &str, app_instance: Option<&str>)
 pub fn scope_restriction(predicate: &Expression) -> Option<Vec<(String, String)>> {
     let mut conjuncts = Vec::new();
     crate::helpers::collect_conjuncts(predicate, &mut conjuncts);
-    if conjuncts.is_empty() || conjuncts.len() % 2 != 0 {
-        return None;
-    }
-    conjuncts
-        .chunks(2)
-        .map(|pair| {
+    if conjuncts.is_empty() || conjuncts.len() % 2 != 0 { return None; }
+    conjuncts.chunks(2).map(|pair| {
             let guarded = type_guard(pair[0])?;
             let (field, value) = optional_equality(pair[1])?;
             (guarded == field).then(|| (field.last().to_owned(), value.to_owned()))
-        })
-        .collect()
+        }).collect()
 }
 
 /// Whether `predicate` is a scope filter: it keeps rows without ever
 /// failing, whatever they hold.
 #[must_use]
-pub fn is_scope_restriction(predicate: &Expression) -> bool {
-    scope_restriction(predicate).is_some()
-}
+pub fn is_scope_restriction(predicate: &Expression) -> bool { scope_restriction(predicate).is_some() }
 
 /// `f?` → `f`.
 fn optional_field(expression: &Expression) -> Option<&super::ExpressionFieldPath> {
-    match expression.ungrouped().view() {
-        ExpressionView::Call { function: "optional", arguments: [field] } => field.as_field(),
-        _ => None,
-    }
+    match expression.ungrouped().view() { ExpressionView::Call { function: "optional", arguments: [field] } => field.as_field(), _ => None }
 }
 
 /// `type(f?) == "string"` → `f`.
 pub(crate) fn type_guard(expression: &Expression) -> Option<&super::ExpressionFieldPath> {
     let (left, operator, right) = expression.as_binary()?;
-    if operator != BinaryOperator::Equal || !matches!(right.ungrouped().as_literal(), Some(Literal::String(kind)) if kind.as_ref() == "string") {
-        return None;
-    }
-    match left.ungrouped().view() {
-        ExpressionView::Call { function: "type", arguments: [argument] } => optional_field(argument),
-        _ => None,
-    }
+    if operator != BinaryOperator::Equal || !matches!(right.ungrouped().as_literal(), Some(Literal::String(kind)) if kind.as_ref() == "string") { return None; }
+    match left.ungrouped().view() { ExpressionView::Call { function: "type", arguments: [argument] } => optional_field(argument), _ => None }
 }
 
 /// `f? == "value"` → (`f`, value).
 pub(crate) fn optional_equality(expression: &Expression) -> Option<(&super::ExpressionFieldPath, &str)> {
     let (left, operator, right) = expression.as_binary()?;
-    if operator != BinaryOperator::Equal {
-        return None;
-    }
+    if operator != BinaryOperator::Equal { return None; }
     let Some(Literal::String(value)) = right.ungrouped().as_literal() else { return None };
     Some((optional_field(left)?, value.as_ref()))
 }

@@ -11,7 +11,7 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
     let RoutedOperation::QueryExecute(Routed { id, input: QueryExecuteInput { query, context, read_only, params, .. } }) = operation else {
         return diverged(operation.id());
     };
-    debug::log( DebugTopic::Query, Some(connection_id), format!("id={id} {}", query), );
+    debug::log(DebugTopic::Query, Some(connection_id), format!("id={id} {}", query));
     let started = (Instant::now(), crate::helpers::now_millis());
     let traced = debug::enabled(DebugTopic::QueryTrace).then(|| (query.clone(), params.clone()));
     // The text as asked (its parameters apart): the same hash for every run of one query.
@@ -19,10 +19,7 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
 
     // `explain <query>` goes through the same checks as `<query>`
     // but returns its plan instead of running it.
-    let (explain, query) = match crate::query::split_explain(&query) {
-        Some(inner) => (true, inner.to_owned()),
-        None => (false, query),
-    };
+    let (explain, query) = match crate::query::split_explain(&query) { Some(inner) => (true, inner.to_owned()), None => (false, query) };
 
     // Place context is optional for backward compatibility; AppInstance is an optional sub-scope.
     // When supplied, it is untrusted wire data until og-core resolves it
@@ -41,17 +38,12 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
         },
         None => query,
     };
-    let query = match crate::view::literals(engine, &query) {
-        Ok(query) => query,
-        Err(message) => reject!(id, "query.invalid", message),
-    };
+    let query = match crate::view::literals(engine, &query) { Ok(query) => query, Err(message) => reject!(id, "query.invalid", message) };
     let prepare_us = elapsed_micros(started.0);
 
     // A Place read at a point of its past writes nothing, `into` and views included.
     let as_of_read_only = || -> Handled { reject!(id, "query.as_of_read_only", "a Place read at a point of its past (context.asOf) is read-only") };
-    if as_of.is_some() && crate::view::Statement::is_statement(&query) {
-        return as_of_read_only();
-    }
+    if as_of.is_some() && crate::view::Statement::is_statement(&query) { return as_of_read_only(); }
 
     // `define view` / `undefine view` write `_views` for the Place Owner, or a
     // standard view for a principal allowed to write `_views`.
@@ -60,12 +52,8 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
             Some(context) => context.access.role() == Some(PlaceRole::Owner),
             None => !settings.authorization_mode.is_enforced() || authorize_connection(engine, principal, AuthorizationAction::QueryWrite, crate::view::VIEWS_COLLECTION),
         };
-        if read_only && !explain {
-            reject!(id, "query.read_only_violation", "readOnly query attempted to define a view");
-        }
-        if !allowed {
-            reject!(id, "view.forbidden", "views are defined by the Owner of the Place");
-        }
+        if read_only && !explain { reject!(id, "query.read_only_violation", "readOnly query attempted to define a view"); }
+        if !allowed { reject!(id, "view.forbidden", "views are defined by the Owner of the Place"); }
         let author = principal_actor(execution_context.as_ref().map_or(principal, |context| &context.principal));
         return match statement.and_then(|statement| statement.run(engine, execution_context.as_ref().map(|context| context.place_id.as_str()), &author, explain)) {
             Ok(view) => Err(QueryResponse::success(id, vec![view], None).into()),
@@ -74,11 +62,8 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
     }
 
     if read_only {
-        let readonly_plan = parse_pipeline(&query)
-            .and_then(|pipeline| {
-                crate::query::Planner::new()
-                    .plan(&pipeline)
-                    .map_err(|error| QueryTextError::Planning(error.to_string()))
+        let readonly_plan = parse_pipeline(&query).and_then(|pipeline| {
+                crate::query::Planner::new().plan(&pipeline).map_err(|error| QueryTextError::Planning(error.to_string()))
             });
         match readonly_plan {
             Ok(plan) if !plan.is_write() => {}
@@ -96,27 +81,19 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
         reject!(id, "query.invalid", "the cache of materialized views is written by og-core only");
     }
     let grows = analyzed_access.as_ref().is_some_and(|access| access.grows);
-    let scoped_write_collection = analyzed_access.as_ref()
-        .filter(|access| access.action == AuthorizationAction::QueryWrite)
+    let scoped_write_collection = analyzed_access.as_ref().filter(|access| access.action == AuthorizationAction::QueryWrite)
         .map(|access| access.collection.clone());
 
     // The resolved Place grant is the capability ceiling for a scoped Place
     // query: every grant reads; writes need a writing role (Resident, Owner)
     // or a read/write public policy, before the scoped grant is considered.
-    if let (Some(context), Some(access)) =
-        (execution_context.as_ref(), analyzed_access.as_ref())
-    {
-        if access.action == AuthorizationAction::QueryWrite
-            && !context.access.can_write()
-        {
-            return deny_place_role(writer, event_engine, id, principal, context, access.action, &access.collection);
-        }
+    if let (Some(context), Some(access)) = (execution_context.as_ref(), analyzed_access.as_ref()) {
+        if access.action == AuthorizationAction::QueryWrite && !context.access.can_write()
+        { return deny_place_role(writer, event_engine, id, principal, context, access.action, &access.collection); }
     }
 
     if settings.authorization_mode.is_enforced() {
-        let Some(access) = analyzed_access else {
-            return Err(execute_request(engine, QueryRequest::new(id, query)).into());
-        };
+        let Some(access) = analyzed_access else { return Err(execute_request(engine, QueryRequest::new(id, query)).into()); };
 
         // A validated Place context is itself the grant for ordinary App
         // collections. When an AppInstance is supplied it narrows the scope.
@@ -136,15 +113,12 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
             let scoped_app_collection = execution_context.is_some()
                 && (!resource.starts_with('_') || (reading && (resource == crate::view::VIEWS_COLLECTION || resource == crate::query::vcollections::COMMITS || resource.starts_with(crate::view::CACHE_PREFIX))));
             if !scoped_app_collection && !(reading && resource.starts_with(crate::view::VALUES_PREFIX))
-                && !authorize_connection(engine, principal, action, resource)
-            {
+                && !authorize_connection(engine, principal, action, resource) {
                 return deny(writer, event_engine, id, principal, execution_context.as_ref(), action, resource);
             }
         }
     }
-    if explain {
-        return Err(explain_request(cx, &query).into());
-    }
+    if explain { return Err(explain_request(cx, &query).into()); }
     check_place_write(settings, cx, execution_context.as_ref(), grows, scoped_write_collection.as_deref())?;
     // The past a Place reads is bound by its pool (`historyDays`, `historyVersions`); only a query naming `as of` or `history` pays
     // for the lookup.
@@ -197,14 +171,9 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
     let streaming = bound(history_floor, &snapshots, &as_of, || try_write_streaming_request(engine, writer, &request, scope.as_ref(), &mut capture));
     match streaming {
         Ok(true) => {
-            if let Some(lead) = lead {
-                lead.finish(capture);
-            }
+            if let Some(lead) = lead { lead.finish(capture); }
             trace(cache, true);
-            event_engine.publish_global(
-                "query.finished",
-                serde_json::json!({ "requestId": id }),
-            );
+            event_engine.publish_global("query.finished", serde_json::json!({ "requestId": id }));
         }
         Ok(false) => {
             // Commits made by this query are recorded with its author
@@ -232,27 +201,17 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
             };
             trace(cache, ok);
             let event_type = if ok { "query.finished" } else { "query.failed" };
-            event_engine.publish_global(
-                event_type,
-                serde_json::json!({ "requestId": id }),
-            );
+            event_engine.publish_global(event_type, serde_json::json!({ "requestId": id }));
             if ok {
-                if let (Some(context), Some(collection)) =
-                    (execution_context.as_ref(), scoped_write_collection.as_ref())
-                {
+                if let (Some(context), Some(collection)) = (execution_context.as_ref(), scoped_write_collection.as_ref()) {
                     #[cfg(feature = "auth")]
                     if !grows { super::usage_ops::note_shrink(&context.place_id); }
-                    let audience = place_audience(cx, &context.place_id)
-                        .unwrap_or(Audience::Global);
+                    let audience = place_audience(cx, &context.place_id).unwrap_or(Audience::Global);
                     publish_durable_event(
                         engine,
                         audience,
                         "app.data.changed",
-                        serde_json::json!({
-                            "placeId": context.place_id,
-                            "appInstanceId": context.app_instance_id,
-                            "collection": collection,
-                        }),
+                        serde_json::json!({ "placeId": context.place_id, "appInstanceId": context.app_instance_id, "collection": collection }),
                     );
                 }
             }
@@ -267,21 +226,13 @@ pub(super) fn handle_query_operation(writer: &mut Writer, principal: &Principal,
 
 #[cfg(feature = "events")]
 pub(super) fn handle_subscription_operation(connection: &mut Connection, settings: &ConnectionSettings, event_engine: &EventEngine, operation: RoutedOperation) -> Handled {
-    let RoutedOperation::EventsSubscribe(Routed { id, input: EventsSubscribeInput { mut types } }) = operation else {
-        return diverged(operation.id());
-    };
-    if settings.authenticated_keepalive
-        && !matches!(connection.authentication.principal, Principal::Anonymous)
-    {
-        ensure_authenticated_keepalive_type(&mut types);
-    }
-    debug::log( DebugTopic::Events, Some(connection.id), format!("subscribe types={types:?}"), );
+    let RoutedOperation::EventsSubscribe(Routed { id, input: EventsSubscribeInput { mut types } }) = operation else { return diverged(operation.id()); };
+    if settings.authenticated_keepalive && !matches!(connection.authentication.principal, Principal::Anonymous)
+    { ensure_authenticated_keepalive_type(&mut types); }
+    debug::log(DebugTopic::Events, Some(connection.id), format!("subscribe types={types:?}"));
     let subscription_id = connection.subscribe(event_engine.subscribe(types))?;
     reply(&mut connection.writer, id, serde_json::json!({ "subscribed": true, "subscriptionId": subscription_id }))?;
-    event_engine.publish_global(
-        "core.started",
-        serde_json::json!({ "subscriptionId": subscription_id }),
-    );
+    event_engine.publish_global("core.started", serde_json::json!({ "subscriptionId": subscription_id }));
     Ok(())
 }
 
@@ -295,13 +246,9 @@ fn bound<R>(floor: Option<crate::storage::history::HistoryBound>, snapshots: &Op
 /// the collections it reads. `None` when its rows cannot be kept: it writes,
 /// calls `now()`, or the storage cannot tell what changed.
 pub(super) fn result_key(engine: &Engine, query: &str, context: &ExecutionContext, as_of: Option<&crate::storage::history::AsOf>) -> Option<String> {
-    if query.split("now").skip(1).any(|rest| rest.trim_start().starts_with('(')) {
-        return None;
-    }
+    if query.split("now").skip(1).any(|rest| rest.trim_start().starts_with('(')) { return None; }
     let planned = engine.plan(&parse_pipeline(query).ok()?).ok()?;
-    if planned.physical().is_write() {
-        return None;
-    }
+    if planned.physical().is_write() { return None; }
     let mut reads = vec![planned.physical().source.collection.to_string()];
     crate::view::collect_reads(planned.physical().operators(), &mut reads);
     // A snapshot taken or deleted changes what `as of "name"` reads.
@@ -384,9 +331,7 @@ fn deny(writer: &mut Writer, event_engine: &EventEngine, id: RequestId, principa
 fn check_place_write(settings: &ConnectionSettings, cx: Cx<'_>, context: Option<&ExecutionContext>, grows: bool, collection: Option<&str>) -> Result<(), Stop> {
     #[cfg(feature = "auth")]
     if let Some(context) = context {
-        if grows {
-            super::usage_ops::check_storage(cx, &context.place_id, 0)?;
-        }
+        if grows { super::usage_ops::check_storage(cx, &context.place_id, 0)?; }
         if settings.enrollment_mode.is_policy() && collection.is_some() {
             match (context.app_instance_id.as_deref(), collection) {
                 (Some(instance_id), _) => super::policy_ops::check_instance_write(cx, &context.place_id, instance_id)?,
@@ -439,9 +384,7 @@ pub(super) fn handle_load_operation(connection: &mut Connection, settings: &Conn
     }
     session.rows += rows as u64;
     session.batches += 1;
-    if !end {
-        return Ok(reply(&mut connection.writer, id, serde_json::json!({ "collection": collection, "rows": session.rows }))?);
-    }
+    if !end { return Ok(reply(&mut connection.writer, id, serde_json::json!({ "collection": collection, "rows": session.rows }))?); }
     let Some(session) = connection.load.take() else { return diverged(id) };
     match session.load.finish() {
         Ok(commit) => Ok(reply(&mut connection.writer, id, serde_json::json!({ "collection": collection, "rows": session.rows, "inserted": commit.inserted(), "end": true }))?),
@@ -451,13 +394,7 @@ pub(super) fn handle_load_operation(connection: &mut Connection, settings: &Conn
 
 /// The load open on a connection (`collection.load`).
 #[cfg(feature = "database")]
-pub(super) struct LoadSession {
-    collection: String,
-    context: Option<RequestedExecutionContext>,
-    load: crate::engine::EngineLoad,
-    rows: u64,
-    batches: u64,
-}
+pub(super) struct LoadSession { collection: String, context: Option<RequestedExecutionContext>, load: crate::engine::EngineLoad, rows: u64, batches: u64 }
 
 #[cfg(test)]
 mod past_tests {

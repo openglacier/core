@@ -36,9 +36,7 @@ fn into_collection(physical: &PhysicalPlan, target: &str) -> EngineResult<Collec
     if target.as_str().starts_with('_') && !target.as_str().starts_with(crate::view::CACHE_PREFIX) {
         return Err(unsupported("into", "into cannot target a system collection"));
     }
-    if target == physical.source.collection {
-        return Err(unsupported("into", "into target must differ from the source collection"));
-    }
+    if target == physical.source.collection { return Err(unsupported("into", "into target must differ from the source collection")); }
     Ok(target)
 }
 
@@ -67,9 +65,7 @@ pub(super) fn unsupported(operator: impl Into<Arc<str>>, reason: impl Into<Arc<s
 
 impl Engine {
     /// Executes an already validated physical plan.
-    pub fn execute_physical(&self, physical: &PhysicalPlan) -> EngineResult<ExecutionOutput> {
-        self.run(physical, None, false)
-    }
+    pub fn execute_physical(&self, physical: &PhysicalPlan) -> EngineResult<ExecutionOutput> { self.run(physical, None, false) }
 
     /// Executes a physical plan under a trusted Place or `AppInstance` document scope.
     pub fn execute_physical_scoped(&self, physical: &PhysicalPlan, scope: &DocumentScope) -> EngineResult<ExecutionOutput> {
@@ -95,9 +91,7 @@ impl Engine {
         // The rows a Place cached for materialized views are scoped like any
         // write: read in its scope, including to compute a materialized view
         // from another one (`on _cache.… | union … | into _cache.…`).
-        if collection.starts_with(crate::view::CACHE_PREFIX) {
-            return self.run(physical, Some(scope), compact);
-        }
+        if collection.starts_with(crate::view::CACHE_PREFIX) { return self.run(physical, Some(scope), compact); }
         // The constant rows of `values […]` copied into a collection of the Place (`into`): written as any write of
         // the Place (its fields, its profile filters), the only way to insert rows computed from literals.
         if collection.starts_with(crate::view::VALUES_PREFIX) && into_target(physical).is_some_and(|target| !target.starts_with('_')) {
@@ -116,17 +110,11 @@ impl Engine {
     }
 
     /// Executes a physical plan while suppressing streaming-load result rows.
-    pub fn execute_physical_compact(&self, physical: &PhysicalPlan) -> EngineResult<ExecutionOutput> {
-        self.run(physical, None, true)
-    }
+    pub fn execute_physical_compact(&self, physical: &PhysicalPlan) -> EngineResult<ExecutionOutput> { self.run(physical, None, true) }
 
     fn run(&self, physical: &PhysicalPlan, scope: Option<&DocumentScope>, compact: bool) -> EngineResult<ExecutionOutput> {
-        if let Some(view) = self.temporal_view_in(physical, scope)? {
-            return view.run(physical, scope, compact);
-        }
-        if let Some(storage) = self.system_collection_storage(physical)? {
-            return self.view(Arc::new(storage)).run(physical, scope, compact);
-        }
+        if let Some(view) = self.temporal_view_in(physical, scope)? { return view.run(physical, scope, compact); }
+        if let Some(storage) = self.system_collection_storage(physical)? { return self.view(Arc::new(storage)).run(physical, scope, compact); }
         // `into` only reads its source: it may copy constant rows elsewhere.
         if physical.is_write() && into_target(physical).is_none() && physical.source.collection.as_str().starts_with(crate::view::VALUES_PREFIX) {
             return Err(unsupported("constant-collection", "the rows of `values […]` are constant"));
@@ -141,9 +129,7 @@ impl Engine {
             output
         } else { self.read(physical, scope)? };
         // A streaming read observes itself.
-        if !physical.is_memory_streaming() {
-            self.observe(physical, output.statistics(), started);
-        }
+        if !physical.is_memory_streaming() { self.observe(physical, output.statistics(), started); }
         Ok(output)
     }
 
@@ -158,9 +144,7 @@ impl Engine {
             failure = Some(error);
             EngineError::execution(ExecutionError::evaluation(message))
         });
-        let streamed = if physical.is_memory_streaming() {
-            self.stream_read_pipeline(physical, &mut |stored| visit(ExecutionRow::from_stored(stored)))
-        } else {
+        let streamed = if physical.is_memory_streaming() { self.stream_read_pipeline(physical, &mut |stored| visit(ExecutionRow::from_stored(stored))) } else {
             self.stream_governed_blocking_pipeline(physical, &mut visit)
         };
         match (streamed, failure) {
@@ -236,9 +220,7 @@ impl Engine {
             self.write_in(transaction.as_mut(), &stage, &mut held, physical, scope.as_ref())?;
         }
         let commit = transaction.commit().map_err(storage_engine_error)?;
-        for (before, collection, place) in written {
-            self.changes.record(self.storage.as_ref(), &collection, place, before);
-        }
+        for (before, collection, place) in written { self.changes.record(self.storage.as_ref(), &collection, place, before); }
         Ok(commit)
     }
 
@@ -266,9 +248,7 @@ impl Engine {
         // The rows are read through another snapshot: what they come from is watched as if read here.
         transaction.watch_collection(&physical.source.collection);
         let read = PhysicalPlan::new(physical.source.clone(), prefix.iter().cloned()).map_err(|error| EngineError::execution(ExecutionError::evaluation(error.to_string())))?;
-        if read.is_write() {
-            return Err(unsupported("into", "into cannot follow a mutating stage"));
-        }
+        if read.is_write() { return Err(unsupported("into", "into cannot follow a mutating stage")); }
         let delete = suffix.iter().any(|operator| matches!(operator, PhysicalOperator::Delete));
         // Rows only deleted are read for their identifiers and versions, in any order: no document is built.
         let read = if matches!(suffix, [PhysicalOperator::Delete]) && read.is_memory_streaming() { read.with_order_free_consumer(Some(Vec::new())) } else { read };
@@ -303,19 +283,13 @@ impl Engine {
                 written += 1;
                 return Ok(());
             } else if delete {
-                if row.is_stored() {
-                    transaction.delete(collection, row.id(), precondition)?;
-                    count += 1;
-                }
+                if row.is_stored() { transaction.delete(collection, row.id(), precondition)?; count += 1; }
                 return Ok(());
             } else if row.changed && row.is_stored() {
                 let document = enforce(&row)?;
                 row.committed(transaction.replace(collection, row.id(), document, precondition)?.into_stored());
             }
-            if counted.is_some() {
-                count += 1;
-                return Ok(());
-            }
+            if counted.is_some() { count += 1; return Ok(()); }
             // The returned rows are kept encoded until the reply.
             held.1 += rows.push(&row).map_err(|error| { failure.set(Some(EngineError::execution(error))); StorageError::backend(name) })?;
             Ok(())

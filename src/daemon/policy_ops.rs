@@ -46,9 +46,7 @@ fn section(name: &str, value: &JsonValue, keys: &[&str], kind: Kind) -> Result<J
     for (key, item) in object {
         if !keys.contains(&key.as_str()) { return Err(format!("{name}.{key} is not a known setting (expected one of: {})", keys.join(", "))); }
         let whole = item.as_u64().or_else(|| item.as_f64().filter(|float| float.fract() == 0.0 && (0.0..9_007_199_254_740_992.0).contains(float)).map(|float| float as u64));
-        if let (Kind::Count, Some(whole)) = (kind, whole) {
-            checked.insert(key.clone(), serde_json::json!(whole));
-        }
+        if let (Kind::Count, Some(whole)) = (kind, whole) { checked.insert(key.clone(), serde_json::json!(whole)); }
         let valid = match kind {
             Kind::Count => whole.is_some_and(|count| !AT_LEAST_ONE.contains(&key.as_str()) || count >= 1),
             Kind::Flag => item.is_boolean(),
@@ -103,9 +101,7 @@ fn active_policy(cx: Cx<'_>, policy_id: &str) -> Result<JsonValue, Stop> {
     }
 }
 
-fn count(cx: Cx<'_>, query: String) -> Result<u64, Stop> {
-    Ok(cx.first(format!("{query} | count"))?.and_then(|row| row.u64_field("count")).unwrap_or(0))
-}
+fn count(cx: Cx<'_>, query: String) -> Result<u64, Stop> { Ok(cx.first(format!("{query} | count"))?.and_then(|row| row.u64_field("count")).unwrap_or(0)) }
 
 /// Active identities of a policy.
 fn policy_users(cx: Cx<'_>, policy_id: &str) -> Result<u64, Stop> {
@@ -153,9 +149,7 @@ fn restrict(contract: &JsonValue, settings: &JsonValue) -> JsonValue {
             effective[section][key] = limit(contract, section, key).map_or(value, |contract| contract.min(value)).into();
         }
     }
-    for (key, value) in settings["rights"].as_object().into_iter().flatten() {
-        if value.as_bool() == Some(false) { effective["rights"][key] = false.into(); }
-    }
+    for (key, value) in settings["rights"].as_object().into_iter().flatten() { if value.as_bool() == Some(false) { effective["rights"][key] = false.into(); } }
     let ids = |document: &JsonValue, key: &str| document["apps"][key].as_array().map(|list| list.iter().filter_map(JsonValue::as_str).map(str::to_owned).collect::<Vec<_>>());
     for key in APPS {
         let Some(kept) = ids(settings, key) else { continue };
@@ -286,9 +280,7 @@ fn check_seat(cx: Cx<'_>, policy: &JsonValue, already: bool, token: Option<&str>
     Ok(())
 }
 
-fn token_hash(token: &str) -> String {
-    crate::helpers::hex(&sha2::Sha256::digest(token.as_bytes()))
-}
+fn token_hash(token: &str) -> String { crate::helpers::hex(&sha2::Sha256::digest(token.as_bytes())) }
 
 fn new_token() -> Result<String, String> {
     let mut random = [0u8; 32];
@@ -315,10 +307,7 @@ fn new_token_record(id: RequestId, policy_id: &str, name: Option<String>, single
 /// The link of an invitation; with an address, it carries it as the login, in the mail as in the reply to the admin
 /// (who may share the link by hand).
 fn invitation_link(base: &str, token: &str, email: Option<&str>) -> String {
-    match email {
-        Some(email) => format!("{base}/join/{token}?login={}", query_component(email)),
-        None => format!("{base}/join/{token}"),
-    }
+    match email { Some(email) => format!("{base}/join/{token}?login={}", query_component(email)), None => format!("{base}/join/{token}") }
 }
 
 fn query_component(text: &str) -> String {
@@ -490,9 +479,7 @@ fn pool_places<T: Copy>(cx: Cx<'_>, rule: impl Fn(&JsonValue) -> Option<T>) -> R
 
 /// For the purge of the history: the Places of the pools bound by `historyDays` or `historyVersions`, each with how
 /// its past is kept.
-pub(super) fn history_floors(cx: Cx<'_>) -> Result<std::collections::HashMap<String, Retention>, Stop> {
-    pool_places(cx, retention)
-}
+pub(super) fn history_floors(cx: Cx<'_>) -> Result<std::collections::HashMap<String, Retention>, Stop> { pool_places(cx, retention) }
 
 /// What the pool of a Place keeps of its files: the replaced versions (`fileVersionDays`: since a time; `fileVersions`:
 /// the last of each file, the current one included) and the trash (`trashDays`: the entries trashed since a time).
@@ -570,9 +557,7 @@ pub(super) fn check_external_sharing(cx: Cx<'_>, owner_identity_id: &str, target
 /// A platform App: built in and without a Store card (Query, Ask, Files, Builder…). Always
 /// available, whatever the policy. The built-in Apps with a card (Finance and its reports,
 /// Organisation, games) are offered like the published ones.
-pub(super) fn app_is_platform(app: &JsonValue) -> bool {
-    app.str_field("createdBy") == Some("system") && !app["definition"]["store"].is_object()
-}
+pub(super) fn app_is_platform(app: &JsonValue) -> bool { app.str_field("createdBy") == Some("system") && !app["definition"]["store"].is_object() }
 
 crate::helpers::named! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -615,9 +600,7 @@ fn required_apps(app: &JsonValue) -> Vec<String> {
         .map(|list| list.iter().filter_map(JsonValue::as_str).filter(|id| !id.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
 }
 
-fn app_name(app: &JsonValue) -> String {
-    app.str_field("name").or_else(|| app.str_field("appId")).unwrap_or_default().to_owned()
-}
+fn app_name(app: &JsonValue) -> String { app.str_field("name").or_else(|| app.str_field("appId")).unwrap_or_default().to_owned() }
 
 /// `app.instance.create` under the Place Owner's policy (the Owner alone installs): the App is
 /// included, and so is every App it requires.
@@ -854,9 +837,7 @@ pub(super) fn handle_policy_operation(writer: &mut Writer, settings: &Connection
         }
         RoutedOperation::PolicyDelete(Routed { id, input: PolicyIdInput { policy_id } }) => {
             active_policy(cx, &policy_id)?;
-            if policy_users(cx, &policy_id)? > 0 {
-                reject!(id, "policy.in_use", "active identities hold this policy: move them first (identity.policy.set)");
-            }
+            if policy_users(cx, &policy_id)? > 0 { reject!(id, "policy.in_use", "active identities hold this policy: move them first (identity.policy.set)"); }
             let deleted_at = unix_time_millis();
             cx.documents(format!("on _policy_tokens | where policyId == {} and state == \"active\" | set state = \"revoked\", revokedAt = {deleted_at}", query_string(&policy_id)))?;
             cx.documents(format!("on _policies | where policyId == {} | set state = \"deleted\", deletedAt = {deleted_at}", query_string(&policy_id)))?;

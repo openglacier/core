@@ -11,17 +11,11 @@ pub(super) fn normalize_gateway_node_endpoint(value: &str) -> Option<String> {
         Some(format!("{scheme}://{authority}/node"))
     }
     let raw = value.trim();
-    if let Some(authority) = raw.strip_prefix("gw+insecure://") {
-        return from_authority(authority, false);
-    }
-    if let Some(authority) = raw.strip_prefix("gw://") {
-        return from_authority(authority, true);
-    }
+    if let Some(authority) = raw.strip_prefix("gw+insecure://") { return from_authority(authority, false); }
+    if let Some(authority) = raw.strip_prefix("gw://") { return from_authority(authority, true); }
     if raw.starts_with("ws://") || raw.starts_with("wss://") {
         let base = raw.trim_end_matches('/');
-        if base.ends_with("/node") {
-            return Some(base.to_owned());
-        }
+        if base.ends_with("/node") { return Some(base.to_owned()); }
         if base.ends_with("/peer") || base.ends_with("/ws") {
             let base = base.rsplit_once('/').map(|(head, _)| head).unwrap_or(base);
             return Some(format!("{base}/node"));
@@ -56,9 +50,7 @@ pub(super) type NodeWebSocket = WebSocket<NodeStream>;
 pub(super) struct NodeWebSocket;
 
 #[cfg(feature = "fabric")]
-pub(super) fn close_node_websocket(websocket: &mut NodeWebSocket) {
-    let _ = websocket.close();
-}
+pub(super) fn close_node_websocket(websocket: &mut NodeWebSocket) { let _ = websocket.close(); }
 
 #[cfg(not(feature = "fabric"))]
 pub(super) fn close_node_websocket(_websocket: &mut NodeWebSocket) {}
@@ -70,11 +62,7 @@ pub(super) fn write_node_message(websocket: &mut NodeWebSocket, value: &JsonValu
 }
 
 #[cfg(feature = "fabric")]
-pub(super) enum NodeMessagePoll {
-    Message(JsonValue),
-    Closed,
-    Idle,
-}
+pub(super) enum NodeMessagePoll { Message(JsonValue), Closed, Idle }
 
 /// The next message of `websocket`, answering pings on the way: from MessagePack frames on a node's control channel
 /// (`binary`), else from JSON text frames; a read timing out is `Idle` when `poll`, else an error.
@@ -123,87 +111,55 @@ pub(super) fn write_gateway_message(websocket: &mut NodeWebSocket, value: &JsonV
 pub(super) fn gateway_response_for_request(websocket: &mut NodeWebSocket, request: &OperationRequest) -> Result<JsonValue, String> {
     let request_id = send_request(websocket, request)?;
     loop {
-        let Some(message) = read_gateway_message(websocket)? else {
-            return Err("gateway client channel closed before the response".to_owned());
-        };
-        if message.str_field("kind") == Some("response")
-            && message.get("id") == Some(&request_id)
-        {
-            return Ok(message);
-        }
+        let Some(message) = read_gateway_message(websocket)? else { return Err("gateway client channel closed before the response".to_owned()); };
+        if message.str_field("kind") == Some("response") && message.get("id") == Some(&request_id)
+        { return Ok(message); }
     }
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn connect_authenticated_gateway_client( endpoint: &str, credential: &IdentityCredential, read_timeout: Duration, write_timeout: Duration, ) -> Result<NodeWebSocket, String> {
+pub(super) fn connect_authenticated_gateway_client(endpoint: &str, credential: &IdentityCredential, read_timeout: Duration, write_timeout: Duration) -> Result<NodeWebSocket, String> {
     let mut websocket = websocket_connect(endpoint).map_err(|error| error.to_string())?;
-    configure_websocket_timeouts(&mut websocket, read_timeout, write_timeout)
-        .map_err(|error| format!("cannot configure Gateway client timeouts: {error}"))?;
+    configure_websocket_timeouts(&mut websocket, read_timeout, write_timeout).map_err(|error| format!("cannot configure Gateway client timeouts: {error}"))?;
 
     // The Gateway attaches a dedicated Core connection before it emits gateway.ready.
     // Waiting for that event keeps the node-side client independent from Gateway startup races.
     loop {
-        let Some(message) = read_gateway_message(&mut websocket)? else {
-            return Err("gateway client channel closed before gateway.ready".to_owned());
-        };
-        if message.str_field("kind") == Some("event")
-            && message.str_field("type") == Some("gateway.ready")
-        {
-            break;
-        }
+        let Some(message) = read_gateway_message(&mut websocket)? else { return Err("gateway client channel closed before gateway.ready".to_owned()); };
+        if message.str_field("kind") == Some("event") && message.str_field("type") == Some("gateway.ready")
+        { break; }
     }
 
     let begin = OperationRequest::new(
         RequestId::Number(1),
         "auth.begin",
-        serde_json::json!({
-            "identityId": credential.identity_id,
-            "deviceId": credential.device_id,
-        }),
+        serde_json::json!({ "identityId": credential.identity_id, "deviceId": credential.device_id }),
     );
     let begin_response = gateway_response_for_request(&mut websocket, &begin)?;
-    if let Some(error) = begin_response.get("error") {
-        return Err(format!("upstream auth.begin rejected: {error}"));
-    }
-    let challenge_id = begin_response["data"]["challengeId"].as_str()
-        .ok_or_else(|| "upstream auth.begin did not return challengeId".to_owned())?;
-    let challenge = begin_response["data"]["challenge"].as_str()
-        .ok_or_else(|| "upstream auth.begin did not return challenge".to_owned())?;
+    if let Some(error) = begin_response.get("error") { return Err(format!("upstream auth.begin rejected: {error}")); }
+    let challenge_id = begin_response["data"]["challengeId"].as_str().ok_or_else(|| "upstream auth.begin did not return challengeId".to_owned())?;
+    let challenge = begin_response["data"]["challenge"].as_str().ok_or_else(|| "upstream auth.begin did not return challenge".to_owned())?;
     let challenge = decode_base64(challenge).map_err(|error| error.to_string())?;
     let complete = OperationRequest::new(
         RequestId::Number(2),
         "auth.complete",
-        serde_json::json!({
-            "challengeId": challenge_id,
-            "signature": credential.sign_base64(&challenge),
-        }),
+        serde_json::json!({ "challengeId": challenge_id, "signature": credential.sign_base64(&challenge) }),
     );
     let complete_response = gateway_response_for_request(&mut websocket, &complete)?;
-    if let Some(error) = complete_response.get("error") {
-        return Err(format!("upstream auth.complete rejected: {error}"));
-    }
-    if complete_response.str_field("status") != Some("ok") {
-        return Err("upstream authentication did not complete successfully".to_owned());
-    }
+    if let Some(error) = complete_response.get("error") { return Err(format!("upstream auth.complete rejected: {error}")); }
+    if complete_response.str_field("status") != Some("ok") { return Err("upstream authentication did not complete successfully".to_owned()); }
 
     Ok(websocket)
 }
 
-pub(super) fn gateway_client_endpoints(settings: &ConnectionSettings) -> Vec<String> {
-    lock_unpoisoned(&settings.upstream_client_endpoints)
-        .clone()
-}
+pub(super) fn gateway_client_endpoints(settings: &ConnectionSettings) -> Vec<String> { lock_unpoisoned(&settings.upstream_client_endpoints).clone() }
 
-pub(super) fn has_upstream_gateway(settings: &ConnectionSettings) -> bool {
-    !gateway_client_endpoints(settings).is_empty()
-}
+pub(super) fn has_upstream_gateway(settings: &ConnectionSettings) -> bool { !gateway_client_endpoints(settings).is_empty() }
 
 #[cfg(feature = "fabric")]
-pub(super) fn connect_authenticated_gateway_client_any( settings: &ConnectionSettings, credential: &IdentityCredential, read_timeout: Duration, write_timeout: Duration, ) -> Result<(NodeWebSocket, String), String> {
+pub(super) fn connect_authenticated_gateway_client_any(settings: &ConnectionSettings, credential: &IdentityCredential, read_timeout: Duration, write_timeout: Duration) -> Result<(NodeWebSocket, String), String> {
     let endpoints = gateway_client_endpoints(settings);
-    if endpoints.is_empty() {
-        return Err("no upstream Gateway client endpoint".to_owned());
-    }
+    if endpoints.is_empty() { return Err("no upstream Gateway client endpoint".to_owned()); }
     let mut errors = Vec::new();
     for endpoint in endpoints {
         match connect_authenticated_gateway_client(&endpoint, credential, read_timeout, write_timeout) {
@@ -215,7 +171,7 @@ pub(super) fn connect_authenticated_gateway_client_any( settings: &ConnectionSet
 }
 
 #[cfg(not(feature = "fabric"))]
-pub(super) fn connect_authenticated_gateway_client_any( _settings: &ConnectionSettings, _credential: &IdentityCredential, _read_timeout: Duration, _write_timeout: Duration, ) -> Result<(NodeWebSocket, String), String> {
+pub(super) fn connect_authenticated_gateway_client_any(_settings: &ConnectionSettings, _credential: &IdentityCredential, _read_timeout: Duration, _write_timeout: Duration) -> Result<(NodeWebSocket, String), String> {
     Err("ogd was built without the `fabric` feature".to_owned())
 }
 
@@ -225,40 +181,23 @@ pub(super) fn write_json_wire_response(writer: &mut Writer, response: &JsonValue
     writer.write_all(&encoded).map_err(ConnectionError::Write)
 }
 
-pub(super) fn forward_authority_operation( writer: &mut Writer, settings: &ConnectionSettings, principal: &Principal, request: &OperationRequest, ) -> Result<bool, ConnectionError> {
-    if request.op.is_empty() || !has_upstream_gateway(settings) {
-        return Ok(false);
-    }
-    let Some(credential) = settings.upstream_identity.as_ref() else {
-        return Ok(false);
-    };
-    let Principal::Identity { identity_id, device_id } = principal else {
-        return Ok(false);
-    };
+pub(super) fn forward_authority_operation(writer: &mut Writer, settings: &ConnectionSettings, principal: &Principal, request: &OperationRequest) -> Result<bool, ConnectionError> {
+    if request.op.is_empty() || !has_upstream_gateway(settings) { return Ok(false); }
+    let Some(credential) = settings.upstream_identity.as_ref() else { return Ok(false); };
+    let Principal::Identity { identity_id, device_id } = principal else { return Ok(false); };
 
     // Never turn a public/anonymous local request into the node Identity upstream.
     // Authority forwarding is allowed only for the same authenticated Device that
     // owns the node credential.
-    if identity_id != &credential.identity_id || device_id != &credential.device_id {
-        return Ok(false);
-    }
+    if identity_id != &credential.identity_id || device_id != &credential.device_id { return Ok(false); }
 
-    match connect_authenticated_gateway_client_any(
-        settings,
-        credential,
-        settings.read_timeout,
-        settings.write_timeout,
-    )
-    .and_then(|(mut websocket, endpoint)| {
+    match connect_authenticated_gateway_client_any(settings, credential, settings.read_timeout, settings.write_timeout).and_then(|(mut websocket, endpoint)| {
         debug::log(DebugTopic::Gateway, None, format!("forward authority op={} endpoint={endpoint}", request.op));
         let response = gateway_response_for_request(&mut websocket, request);
         close_node_websocket(&mut websocket);
         response
     }) {
-        Ok(response) => {
-            write_json_wire_response(writer, &response)?;
-            Ok(true)
-        }
+        Ok(response) => { write_json_wire_response(writer, &response)?; Ok(true) }
         Err(error) => {
             let response = QueryResponse::request_error(
                 request.id,
@@ -272,7 +211,7 @@ pub(super) fn forward_authority_operation( writer: &mut Writer, settings: &Conne
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn configure_websocket_timeouts( websocket: &mut NodeWebSocket, read_timeout: Duration, write_timeout: Duration, ) -> io::Result<()> {
+pub(super) fn configure_websocket_timeouts(websocket: &mut NodeWebSocket, read_timeout: Duration, write_timeout: Duration) -> io::Result<()> {
     let stream = websocket.get_mut().tcp();
     stream.set_read_timeout(Some(read_timeout))?;
     stream.set_write_timeout(Some(write_timeout))
@@ -321,10 +260,7 @@ pub(super) fn bridge_websocket_channel(mut websocket: NodeWebSocket, mut local: 
         // Gateway -> Core.
         while to_core.len() - taken < BRIDGE_TO_CORE_LIMIT {
             match websocket.read() {
-                Ok(WebSocketMessage::Binary(payload)) => {
-                    if taken == to_core.len() { to_core.clear(); taken = 0; }
-                    to_core.extend_from_slice(&payload);
-                }
+                Ok(WebSocketMessage::Binary(payload)) => { if taken == to_core.len() { to_core.clear(); taken = 0; } to_core.extend_from_slice(&payload); }
                 Ok(WebSocketMessage::Close(_)) | Err(WebSocketError::ConnectionClosed | WebSocketError::AlreadyClosed) => return Ok(()),
                 Ok(WebSocketMessage::Text(_)) => return Err("node data channel requires binary frames".to_owned()),
                 // A ping is answered on the next read, write or flush.
@@ -373,17 +309,12 @@ pub(super) fn bridge_websocket_channel(mut websocket: NodeWebSocket, mut local: 
         let core_flags = flags(!unflushed, taken < to_core.len());
         let stream = websocket_stream(&mut websocket)?;
         let mut fds = [PollFd::new(&*stream, gateway_flags), PollFd::new(&local, core_flags)];
-        match poll(&mut fds, Some(&wake)) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => {}
-            Err(error) => return Err(error.to_string()),
-        }
+        match poll(&mut fds, Some(&wake)) { Ok(_) | Err(rustix::io::Errno::INTR) => {} Err(error) => return Err(error.to_string()) }
         // A side that hung up while it was not being read would wake every poll: settle it here.
         let hung_up = |fd: &PollFd<'_>, watched: PollFlags| fd.revents().intersects(PollFlags::HUP | PollFlags::ERR) && !watched.contains(PollFlags::IN);
         let (gateway_gone, core_gone) = (hung_up(&fds[0], gateway_flags), hung_up(&fds[1], core_flags));
         drop(fds);
-        if gateway_gone {
-            return Ok(());
-        }
+        if gateway_gone { return Ok(()); }
         if core_gone {
             // What the Core wrote before closing is finite: pass it on, then close.
             loop {
@@ -410,17 +341,12 @@ const BRIDGE_TO_GATEWAY_TURN: usize = 1024 * 1024;
 
 /// The TCP stream under a node websocket, plain or TLS.
 #[cfg(all(feature = "fabric", unix))]
-fn websocket_stream(websocket: &mut NodeWebSocket) -> Result<&mut TcpStream, String> {
-    Ok(websocket.get_mut().tcp())
-}
+fn websocket_stream(websocket: &mut NodeWebSocket) -> Result<&mut TcpStream, String> { Ok(websocket.get_mut().tcp()) }
 
 /// Sends what the websocket still holds, then its close frame, waiting for the socket (30 s at most).
 #[cfg(all(feature = "fabric", unix))]
 fn close_websocket_blocking(websocket: &mut NodeWebSocket) {
-    if let Ok(stream) = websocket_stream(websocket) {
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    }
+    if let Ok(stream) = websocket_stream(websocket) { let _ = stream.set_nonblocking(false); let _ = stream.set_write_timeout(Some(Duration::from_secs(30))); }
     let _ = websocket.flush();
     close_node_websocket(websocket);
     let _ = websocket.flush();
@@ -496,9 +422,7 @@ pub(super) fn gateway_identity_proof(challenge: &str, identity_id: &str, device_
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn gateway_enrollment_payload(challenge: &str, public_key: &str) -> String {
-    format!("og.gateway.enroll.v1\n{challenge}\n{public_key}")
-}
+pub(super) fn gateway_enrollment_payload(challenge: &str, public_key: &str) -> String { format!("og.gateway.enroll.v1\n{challenge}\n{public_key}") }
 
 #[cfg(feature = "fabric")]
 pub(super) fn hmac_sha256_base64(key: &[u8], message: &[u8]) -> String {
@@ -507,15 +431,10 @@ pub(super) fn hmac_sha256_base64(key: &[u8], message: &[u8]) -> String {
     if key.len() > BLOCK_BYTES {
         let digest = Sha256::digest(key);
         normalized[..digest.len()].copy_from_slice(&digest);
-    } else {
-        normalized[..key.len()].copy_from_slice(key);
-    }
+    } else { normalized[..key.len()].copy_from_slice(key); }
     let mut inner_key = [0x36u8; BLOCK_BYTES];
     let mut outer_key = [0x5cu8; BLOCK_BYTES];
-    for index in 0..BLOCK_BYTES {
-        inner_key[index] ^= normalized[index];
-        outer_key[index] ^= normalized[index];
-    }
+    for index in 0..BLOCK_BYTES { inner_key[index] ^= normalized[index]; outer_key[index] ^= normalized[index]; }
     let mut inner = Sha256::new();
     inner.update(inner_key);
     inner.update(message);
@@ -527,26 +446,17 @@ pub(super) fn hmac_sha256_base64(key: &[u8], message: &[u8]) -> String {
 }
 
 pub(super) fn ensure_gateway_device_registration(engine: &Engine, identity_id: &str, device_id: &str, public_key: &str) -> Result<(), String> {
-    if registered_identity_matches(engine, identity_id, public_key)
-        && registered_device_matches(engine, identity_id, device_id, public_key)
-    {
-        return Ok(());
-    }
+    if registered_identity_matches(engine, identity_id, public_key) && registered_device_matches(engine, identity_id, device_id, public_key)
+    { return Ok(()); }
 
     let identity_lookup = quoted!("on _identities | where identityId == {} | limit 1", identity_id);
-    if Cx::node(engine).has_rows(identity_lookup) {
-        return Err(format!("Gateway identity {identity_id} conflicts with an existing identity"));
-    }
+    if Cx::node(engine).has_rows(identity_lookup) { return Err(format!("Gateway identity {identity_id} conflicts with an existing identity")); }
     let device_lookup = quoted!("on _devices | where deviceId == {} | limit 1", device_id);
-    if Cx::node(engine).has_rows(device_lookup) {
-        return Err(format!("Gateway device {device_id} conflicts with an existing Device"));
-    }
+    if Cx::node(engine).has_rows(device_lookup) { return Err(format!("Gateway device {device_id} conflicts with an existing Device")); }
 
     let created_at = unix_time_millis();
     let identity_insert = insert_query("_identities", serde_json::json!({"identityId": identity_id, "publicKey": public_key, "algorithm": "ed25519", "encoding": "spki-der", "state": "active", "createdAt": created_at, "kind": "gateway"}));
-    if !Cx::node(engine).run(identity_insert).is_ok() {
-        return Err("unable to persist Gateway identity".to_owned());
-    }
+    if !Cx::node(engine).run(identity_insert).is_ok() { return Err("unable to persist Gateway identity".to_owned()); }
     let device_insert = insert_query("_devices", serde_json::json!({"deviceId": device_id, "identityId": identity_id, "publicKey": public_key, "algorithm": "ed25519", "encoding": "spki-der", "state": "active", "createdAt": created_at, "kind": "gateway"}));
     if !Cx::node(engine).run(device_insert).is_ok() {
         let rollback = quoted!("on _identities | where identityId == {} | delete", identity_id);
@@ -558,14 +468,13 @@ pub(super) fn ensure_gateway_device_registration(engine: &Engine, identity_id: &
 
 /// Checks that an enrolled Gateway holds the key of its Device.
 #[cfg(feature = "fabric")]
-fn authenticate_enrolled_gateway( control: &mut NodeWebSocket, identity_id: &str, device_id: &str, public_key: &str, engine: Option<&Engine>, ) -> Result<(), String> {
+fn authenticate_enrolled_gateway(control: &mut NodeWebSocket, identity_id: &str, device_id: &str, public_key: &str, engine: Option<&Engine>) -> Result<(), String> {
     // The Core that enrolled the Gateway knows it. Another Core, joining with an
     // identity issued by the Authority, keeps the Gateway it first meets once it
     // proves its key (below), and refuses another key or a revoked Device after;
     // a Core without a store keeps nothing and checks the key at each connection.
     let known = engine.is_some_and(|engine| {
-        registered_identity_matches(engine, identity_id, public_key)
-            && registered_device_matches(engine, identity_id, device_id, public_key)
+        registered_identity_matches(engine, identity_id, public_key) && registered_device_matches(engine, identity_id, device_id, public_key)
     });
     let challenge = gateway_random_challenge()?;
     write_node_message(control, &serde_json::json!({
@@ -573,35 +482,22 @@ fn authenticate_enrolled_gateway( control: &mut NodeWebSocket, identity_id: &str
         "identityId": identity_id, "deviceId": device_id, "challenge": challenge,
     }))?;
     let proof = read_node_message(control)?.ok_or_else(|| "Gateway closed before gateway.proof".to_owned())?;
-    if proof.str_field("kind") != Some("gateway.proof")
-        || proof.u64_field("version") != Some(1)
-    {
-        return Err("Gateway did not answer the Device challenge".to_owned());
-    }
+    if proof.str_field("kind") != Some("gateway.proof") || proof.u64_field("version") != Some(1)
+    { return Err("Gateway did not answer the Device challenge".to_owned()); }
     let signature = proof.str_field("signature").unwrap_or_default();
     let payload = gateway_identity_proof(&challenge, identity_id, device_id);
-    verify_ed25519(public_key, signature, payload.as_bytes())
-        .map_err(|error| format!("Gateway Device signature rejected: {error}"))?;
-    if let Some(engine) = engine.filter(|_| !known) {
-        ensure_gateway_device_registration(engine, identity_id, device_id, public_key)?;
-    }
-    write_node_message(control, &serde_json::json!({
-        "kind": "gateway.accepted", "version": 1,
-        "identityId": identity_id, "deviceId": device_id,
-    }))?;
+    verify_ed25519(public_key, signature, payload.as_bytes()).map_err(|error| format!("Gateway Device signature rejected: {error}"))?;
+    if let Some(engine) = engine.filter(|_| !known) { ensure_gateway_device_registration(engine, identity_id, device_id, public_key)?; }
+    write_node_message(control, &serde_json::json!({ "kind": "gateway.accepted", "version": 1, "identityId": identity_id, "deviceId": device_id }))?;
     Ok(())
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn authenticate_gateway_fabric( control: &mut NodeWebSocket, configuration: &Configuration, engine: Option<&Engine>, ) -> Result<(), String> {
+pub(super) fn authenticate_gateway_fabric(control: &mut NodeWebSocket, configuration: &Configuration, engine: Option<&Engine>) -> Result<(), String> {
     write_node_message(control, &serde_json::json!({"kind": "gateway.probe", "version": 1}))?;
-    let hello = read_node_message(control)?
-        .ok_or_else(|| "Gateway closed before gateway.hello".to_owned())?;
-    if hello.str_field("kind") != Some("gateway.hello")
-        || hello.u64_field("version") != Some(1)
-    {
-        return Err("Gateway did not provide a supported gateway.hello".to_owned());
-    }
+    let hello = read_node_message(control)?.ok_or_else(|| "Gateway closed before gateway.hello".to_owned())?;
+    if hello.str_field("kind") != Some("gateway.hello") || hello.u64_field("version") != Some(1)
+    { return Err("Gateway did not provide a supported gateway.hello".to_owned()); }
     let state = hello.str_field("state").unwrap_or_default();
     let public_key = hello.str_field("publicKey").unwrap_or_default();
     validate_ed25519_public_key(public_key).map_err(|error| format!("invalid Gateway public key: {error}"))?;
@@ -612,35 +508,22 @@ pub(super) fn authenticate_gateway_fabric( control: &mut NodeWebSocket, configur
         return authenticate_enrolled_gateway(control, identity_id, device_id, public_key, engine);
     }
 
-    if state != "unenrolled" && state != "enrolling" {
-        return Err(format!("unsupported Gateway enrollment state {state:?}"));
-    }
+    if state != "unenrolled" && state != "enrolling" { return Err(format!("unsupported Gateway enrollment state {state:?}")); }
     if !configuration.node_capabilities.contains(ServiceCapability::Auth) {
         return Err("Only a Core with the auth capability may enroll an unenrolled Gateway".to_owned());
     }
     let engine = engine.ok_or_else(|| "Gateway enrollment requires the Core auth store".to_owned())?;
-    let token = configuration.gateway_token.as_deref()
-        .filter(|value| !value.is_empty())
+    let token = configuration.gateway_token.as_deref().filter(|value| !value.is_empty())
         .ok_or_else(|| "Gateway enrollment requires OGD_GATEWAY_TOKEN on the enrolling Core".to_owned())?;
     let enrollment_challenge = hello.str_field("enrollmentChallenge").unwrap_or_default();
-    if enrollment_challenge.is_empty() {
-        return Err("unenrolled Gateway did not provide an enrollment challenge".to_owned());
-    }
+    if enrollment_challenge.is_empty() { return Err("unenrolled Gateway did not provide an enrollment challenge".to_owned()); }
     let (identity_id, device_id) = if state == "enrolling" {
         let identity_id = hello.string_field("identityId");
         let device_id = hello.string_field("deviceId");
-        if identity_id.is_empty() || device_id.is_empty() {
-            return Err("pending Gateway enrollment is missing identityId/deviceId".to_owned());
-        }
+        if identity_id.is_empty() || device_id.is_empty() { return Err("pending Gateway enrollment is missing identityId/deviceId".to_owned()); }
         (identity_id, device_id)
-    } else {
-        let ids = UuidV7Generator::new();
-        (ids.next_id().to_string(), ids.next_id().to_string())
-    };
-    let bootstrap_proof = hmac_sha256_base64(
-        token.as_bytes(),
-        gateway_enrollment_payload(enrollment_challenge, public_key).as_bytes(),
-    );
+    } else { let ids = UuidV7Generator::new(); (ids.next_id().to_string(), ids.next_id().to_string()) };
+    let bootstrap_proof = hmac_sha256_base64(token.as_bytes(), gateway_enrollment_payload(enrollment_challenge, public_key).as_bytes());
     let challenge = gateway_random_challenge()?;
     write_node_message(control, &serde_json::json!({
         "kind": "gateway.enroll", "version": 1,
@@ -649,31 +532,18 @@ pub(super) fn authenticate_gateway_fabric( control: &mut NodeWebSocket, configur
         "challenge": challenge,
     }))?;
     let proof = read_node_message(control)?.ok_or_else(|| "Gateway closed before gateway.enroll.proof".to_owned())?;
-    if proof.str_field("kind") != Some("gateway.enroll.proof")
-        || proof.u64_field("version") != Some(1)
-        || proof.str_field("identityId") != Some(identity_id.as_str())
-        || proof.str_field("deviceId") != Some(device_id.as_str())
-        || proof.str_field("publicKey") != Some(public_key)
-    {
-        return Err("Gateway enrollment proof does not match its assignment".to_owned());
-    }
+    if proof.str_field("kind") != Some("gateway.enroll.proof") || proof.u64_field("version") != Some(1)
+        || proof.str_field("identityId") != Some(identity_id.as_str()) || proof.str_field("deviceId") != Some(device_id.as_str())
+        || proof.str_field("publicKey") != Some(public_key) { return Err("Gateway enrollment proof does not match its assignment".to_owned()); }
     let signature = proof.str_field("signature").unwrap_or_default();
     let payload = gateway_identity_proof(&challenge, &identity_id, &device_id);
-    verify_ed25519(public_key, signature, payload.as_bytes())
-        .map_err(|error| format!("Gateway enrollment Device signature rejected: {error}"))?;
+    verify_ed25519(public_key, signature, payload.as_bytes()).map_err(|error| format!("Gateway enrollment Device signature rejected: {error}"))?;
     ensure_gateway_device_registration(engine, &identity_id, &device_id, public_key)?;
-    write_node_message(control, &serde_json::json!({
-        "kind": "gateway.enroll.committed", "version": 1,
-        "identityId": identity_id, "deviceId": device_id,
-    }))?;
+    write_node_message(control, &serde_json::json!({ "kind": "gateway.enroll.committed", "version": 1, "identityId": identity_id, "deviceId": device_id }))?;
     let ack = read_node_message(control)?.ok_or_else(|| "Gateway closed before gateway.enroll.ack".to_owned())?;
-    if ack.str_field("kind") != Some("gateway.enroll.ack")
-        || ack.u64_field("version") != Some(1)
-        || ack.str_field("identityId") != Some(identity_id.as_str())
-        || ack.str_field("deviceId") != Some(device_id.as_str())
-    {
-        return Err("Gateway enrollment commit was not acknowledged".to_owned());
-    }
+    if ack.str_field("kind") != Some("gateway.enroll.ack") || ack.u64_field("version") != Some(1)
+        || ack.str_field("identityId") != Some(identity_id.as_str()) || ack.str_field("deviceId") != Some(device_id.as_str())
+    { return Err("Gateway enrollment commit was not acknowledged".to_owned()); }
     Ok(())
 }
 
@@ -682,45 +552,28 @@ pub(super) fn authenticate_gateway_fabric( control: &mut NodeWebSocket, configur
 pub(super) fn load_gateway_directory(path: &Path) -> Vec<String> {
     let Ok(bytes) = fs::read(path) else { return Vec::new(); };
     let Ok(value) = serde_json::from_slice::<JsonValue>(&bytes) else { return Vec::new(); };
-    value.array_field("endpoints")
-        .into_iter()
-        .flatten()
-        .filter_map(JsonValue::as_str)
-        .filter_map(normalize_gateway_node_endpoint)
-        .collect()
+    value.array_field("endpoints").into_iter().flatten().filter_map(JsonValue::as_str).filter_map(normalize_gateway_node_endpoint).collect()
 }
 
 #[cfg(feature = "fabric")]
 pub(super) fn persist_gateway_directory(path: &Path, endpoints: &HashSet<String>) -> Result<(), String> {
     let mut values = endpoints.iter().cloned().collect::<Vec<_>>();
     values.sort();
-    let payload = serde_json::to_vec_pretty(&serde_json::json!({
-        "version": 1,
-        "endpoints": values,
-    })).map_err(|error| error.to_string())?;
-    write_file_atomic(path, &path.with_extension("json.next"), |output| output.write_all(&payload))
-        .map_err(|error| error.to_string())
+    let payload = serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "endpoints": values })).map_err(|error| error.to_string())?;
+    write_file_atomic(path, &path.with_extension("json.next"), |output| output.write_all(&payload)).map_err(|error| error.to_string())
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn run_gateway_fabric( configuration: Configuration, node_credential: IdentityCredential, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>, ) -> Result<(), DaemonError> {
+pub(super) fn run_gateway_fabric(configuration: Configuration, node_credential: IdentityCredential, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>) -> Result<(), DaemonError> {
     let configuration = Arc::new(configuration);
     let known = Arc::new(Mutex::new(HashSet::<String>::new()));
     let (sender, receiver) = mpsc::channel::<String>();
 
-    for endpoint in configuration
-        .gateway_endpoints
-        .iter()
-        .cloned()
-        .chain(load_gateway_directory(&configuration.gateway_directory_path))
-    {
-        let _ = sender.send(endpoint);
-    }
+    for endpoint in configuration.gateway_endpoints.iter().cloned()
+        .chain(load_gateway_directory(&configuration.gateway_directory_path)) { let _ = sender.send(endpoint); }
 
     loop {
-        let endpoint = receiver
-            .recv()
-            .map_err(|error| DaemonError::Runtime(format!("Gateway connection manager stopped: {error}")))?;
+        let endpoint = receiver.recv().map_err(|error| DaemonError::Runtime(format!("Gateway connection manager stopped: {error}")))?;
         let Some(endpoint) = normalize_gateway_node_endpoint(&endpoint) else { continue; };
         {
             let mut known_guard = lock_unpoisoned(&known);
@@ -742,9 +595,7 @@ pub(super) fn run_gateway_fabric( configuration: Configuration, node_credential:
         let settings = Arc::clone(&settings);
         let discovery_sender = sender.clone();
         let spawned_endpoint = endpoint.clone();
-        let spawned = thread::Builder::new()
-            .name(format!("ogd-gateway-{}", endpoint.replace(['/', ':'], "_")))
-            .spawn(move || {
+        let spawned = thread::Builder::new().name(format!("ogd-gateway-{}", endpoint.replace(['/', ':'], "_"))).spawn(move || {
                 if let Err(error) = run_gateway_node(
                     endpoint,
                     configuration.as_ref(),
@@ -754,9 +605,7 @@ pub(super) fn run_gateway_fabric( configuration: Configuration, node_credential:
                     event_engine,
                     settings,
                     Some(discovery_sender),
-                ) {
-                    eprintln!("ogd gateway worker stopped: {error}");
-                }
+                ) { eprintln!("ogd gateway worker stopped: {error}"); }
             });
         if let Err(error) = spawned {
             // Forget the endpoint so that a later discovery retries it.
@@ -767,34 +616,27 @@ pub(super) fn run_gateway_fabric( configuration: Configuration, node_credential:
 }
 
 #[cfg(not(feature = "fabric"))]
-pub(super) fn run_gateway_fabric( _configuration: Configuration, _node_credential: IdentityCredential, _engine: Option<Arc<Engine>>, _operation_router: Arc<OperationRouter>, _event_engine: Arc<EventEngine>, _settings: Arc<ConnectionSettings>, ) -> Result<(), DaemonError> {
-    Err(DaemonError::Runtime(
-        "Gateway mode requires an ogd build with the `fabric` feature".to_owned(),
-    ))
+pub(super) fn run_gateway_fabric(_configuration: Configuration, _node_credential: IdentityCredential, _engine: Option<Arc<Engine>>, _operation_router: Arc<OperationRouter>, _event_engine: Arc<EventEngine>, _settings: Arc<ConnectionSettings>) -> Result<(), DaemonError> {
+    Err(DaemonError::Runtime("Gateway mode requires an ogd build with the `fabric` feature".to_owned()))
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn set_gateway_runtime_state( settings: &ConnectionSettings, endpoint: &str, connected: bool, disconnected_state: &'static str, ) {
+pub(super) fn set_gateway_runtime_state(settings: &ConnectionSettings, endpoint: &str, connected: bool, disconnected_state: &'static str) {
     let any_connected = {
         let mut connections = lock_unpoisoned(&settings.gateway_connections);
         connections.insert(endpoint.to_owned(), connected);
         connections.values().any(|value| *value)
     };
-    *lock_unpoisoned(&settings.gateway_state) =
-        if any_connected { "connected" } else { disconnected_state };
+    *lock_unpoisoned(&settings.gateway_state) = if any_connected { "connected" } else { disconnected_state };
 }
 
 #[cfg(feature = "fabric")]
-pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration, node_credential: IdentityCredential, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>, discovery_sender: Option<mpsc::Sender<String>>, ) -> Result<(), DaemonError> {
+pub(super) fn run_gateway_node(endpoint: String, configuration: &Configuration, node_credential: IdentityCredential, engine: Option<Arc<Engine>>, operation_router: Arc<OperationRouter>, event_engine: Arc<EventEngine>, settings: Arc<ConnectionSettings>, discovery_sender: Option<mpsc::Sender<String>>) -> Result<(), DaemonError> {
     let capabilities = configuration.published_capabilities.names();
-    let operation_contracts = OPERATION_CATALOG
-        .iter()
-        .filter(|operation| {
-            operation.kind.is_compiled()
-                && operation.kind.is_published_by(configuration.published_capabilities)
+    let operation_contracts = OPERATION_CATALOG.iter().filter(|operation| {
+            operation.kind.is_compiled() && operation.kind.is_published_by(configuration.published_capabilities)
                 && configuration.node_capabilities.contains_all(operation.kind.required_capabilities())
-        })
-        .map(|operation| {
+        }).map(|operation| {
             (
                 operation.name.to_owned(),
                 serde_json::json!({
@@ -804,12 +646,9 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                     "connection": operation.connection.as_str(),
                 }),
             )
-        })
-        .collect::<serde_json::Map<String, JsonValue>>();
-    let revocation_subscription = configuration
-        .node_capabilities
-        .contains(ServiceCapability::Auth)
-        .then(|| event_engine.subscribe(vec!["fabric.device.revoked".to_owned()]));
+        }).collect::<serde_json::Map<String, JsonValue>>();
+    let revocation_subscription = configuration.node_capabilities
+        .contains(ServiceCapability::Auth).then(|| event_engine.subscribe(vec!["fabric.device.revoked".to_owned()]));
     let channel_dispatcher = start_gateway_channel_dispatcher(Arc::clone(&settings.connection_admission))?;
     let mut backoff = Backoff::default();
     loop {
@@ -899,33 +738,19 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                         eprintln!("ogd gateway control: unsupported node challenge version");
                         break;
                     }
-                    let Some(challenge) = message.str_field("challenge") else {
-                        eprintln!("ogd gateway control: node challenge is missing its nonce");
-                        break;
-                    };
-                    let proof = node_identity_proof(
-                        challenge,
-                        &node_id,
-                        &node_credential.identity_id,
-                        &node_credential.device_id,
-                    );
+                    let Some(challenge) = message.str_field("challenge") else { eprintln!("ogd gateway control: node challenge is missing its nonce"); break; };
+                    let proof = node_identity_proof(challenge, &node_id, &node_credential.identity_id, &node_credential.device_id);
                     let response = serde_json::json!({
                         "kind": "node.proof",
                         "version": NODE_CONTROL_PROTOCOL_VERSION,
                         "signature": node_credential.sign_base64(proof.as_bytes()),
                     });
-                    if let Err(error) = write_node_message(&mut control, &response) {
-                        eprintln!("ogd gateway control proof: {error}");
-                        break;
-                    }
+                    if let Err(error) = write_node_message(&mut control, &response) { eprintln!("ogd gateway control proof: {error}"); break; }
                 }
                 Some("node.accepted") => {
                     set_gateway_runtime_state(&settings, &endpoint, true, "retrying");
                     accepted = true;
-                    if let Err(error) = configure_websocket_polling(&mut control) {
-                        eprintln!("ogd gateway control polling: {error}");
-                        break;
-                    }
+                    if let Err(error) = configure_websocket_polling(&mut control) { eprintln!("ogd gateway control polling: {error}"); break; }
                     debug::log(DebugTopic::Gateway, None, format!("node accepted endpoint={endpoint}"));
                 }
                 Some("node.rejected") => {
@@ -958,10 +783,7 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                         "requestId": request_id,
                         "verified": verified,
                     });
-                    if let Err(error) = write_node_message(&mut control, &response) {
-                        eprintln!("ogd gateway device verification response: {error}");
-                        break;
-                    }
+                    if let Err(error) = write_node_message(&mut control, &response) { eprintln!("ogd gateway device verification response: {error}"); break; }
                 }
                 Some("node.open") => {
                     let Some(channel_id) = message.str_field("channelId").map(str::to_owned) else { continue; };
@@ -976,11 +798,11 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                         .fold(ServiceCapabilities::default(), ServiceCapabilities::with);
                     if let Some(capability_name) = delegated_capability.as_deref() {
                         let Some(capability) = ServiceCapability::parse(capability_name) else {
-                            debug::log( DebugTopic::Gateway, None, format!("rejecting node.open for unknown capability={capability_name}"), );
+                            debug::log(DebugTopic::Gateway, None, format!("rejecting node.open for unknown capability={capability_name}"));
                             continue;
                         };
                         if !configuration.published_capabilities.contains(capability) {
-                            debug::log( DebugTopic::Gateway, None, format!("rejecting node.open for unpublished capability={capability_name}"), );
+                            debug::log(DebugTopic::Gateway, None, format!("rejecting node.open for unpublished capability={capability_name}"));
                             continue;
                         }
                     }
@@ -1005,29 +827,16 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                             Ok(connection) => connection,
                             Err(error) => { eprintln!("ogd gateway channel connect {endpoint}: {error}"); return; }
                         };
-                        let hello = serde_json::json!({
-                            "kind": "node.channel",
-                            "version": 2,
-                            "nodeId": channel_node_id,
-                            "channelId": channel_id,
-                        });
-                        if let Err(error) = write_node_message(&mut websocket, &hello) {
-                            eprintln!("ogd gateway channel hello: {error}");
-                            return;
-                        }
+                        let hello = serde_json::json!({ "kind": "node.channel", "version": 2, "nodeId": channel_node_id, "channelId": channel_id });
+                        if let Err(error) = write_node_message(&mut websocket, &hello) { eprintln!("ogd gateway channel hello: {error}"); return; }
                         let (core_stream, bridge_stream) = match tcp_pair() {
                             Ok(pair) => pair,
                             Err(error) => { eprintln!("ogd gateway local channel: {error}"); return; }
                         };
                         let bridge = thread::Builder::new().name("ogd-gateway-ws-bridge".to_owned()).spawn(move || {
-                            if let Err(error) = bridge_websocket_channel(websocket, bridge_stream) {
-                                eprintln!("ogd gateway websocket bridge: {error}");
-                            }
+                            if let Err(error) = bridge_websocket_channel(websocket, bridge_stream) { eprintln!("ogd gateway websocket bridge: {error}"); }
                         });
-                        if let Err(error) = bridge {
-                            eprintln!("ogd gateway bridge spawn: {error}");
-                            return;
-                        }
+                        if let Err(error) = bridge { eprintln!("ogd gateway bridge spawn: {error}"); return; }
                         let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
                         // An identity delegation carries the principal of the connected client. A public
                         // delegation carries no identity: the Authority resolved the Place public
@@ -1059,18 +868,10 @@ pub(super) fn run_gateway_node( endpoint: String, configuration: &Configuration,
                         };
                         if let Err(error) = serve_connection(
                             connection_id, core_stream, engine.as_deref(), &operation_router, &event_engine, &settings, delegation,
-                        ) {
-                            eprintln!("ogd gateway channel: {error}");
-                        }
+                        ) { eprintln!("ogd gateway channel: {error}"); }
                     });
-                    let pending = PendingGatewayChannel {
-                        channel_id: pending_channel_id,
-                        deadline: Instant::now() + GATEWAY_CHANNEL_ADMISSION_WAIT,
-                        open,
-                    };
-                    if channel_dispatcher.send(pending).is_err() {
-                        eprintln!("ogd gateway channel dispatcher stopped");
-                    }
+                    let pending = PendingGatewayChannel { channel_id: pending_channel_id, deadline: Instant::now() + GATEWAY_CHANNEL_ADMISSION_WAIT, open };
+                    if channel_dispatcher.send(pending).is_err() { eprintln!("ogd gateway channel dispatcher stopped"); }
                 }
                 _ => {}
             }
@@ -1112,7 +913,7 @@ pub(super) struct PendingGatewayChannel {
 /// Admits `node.open` requests in order without blocking the control channel.
 /// Each channel runs two threads: the connection and its websocket bridge.
 #[cfg(feature = "fabric")]
-pub(super) fn start_gateway_channel_dispatcher( admission: Arc<ConnectionAdmission>, ) -> Result<mpsc::Sender<PendingGatewayChannel>, DaemonError> {
+pub(super) fn start_gateway_channel_dispatcher(admission: Arc<ConnectionAdmission>) -> Result<mpsc::Sender<PendingGatewayChannel>, DaemonError> {
     let (sender, receiver) = mpsc::channel::<PendingGatewayChannel>();
     thread::Builder::new().name("ogd-gateway-admission".to_owned()).spawn(move || {
         for pending in receiver {
@@ -1140,15 +941,13 @@ pub(super) fn gateway_response_for_request(_websocket: &mut NodeWebSocket, _requ
 }
 
 #[cfg(not(feature = "fabric"))]
-pub(super) fn connect_authenticated_gateway_client( _endpoint: &str, _credential: &IdentityCredential, _read_timeout: Duration, _write_timeout: Duration, ) -> Result<NodeWebSocket, String> {
+pub(super) fn connect_authenticated_gateway_client(_endpoint: &str, _credential: &IdentityCredential, _read_timeout: Duration, _write_timeout: Duration) -> Result<NodeWebSocket, String> {
     Err("ogd was built without the `fabric` feature".to_owned())
 }
 
 #[cfg(not(feature = "fabric"))]
-pub(super) fn run_gateway_node( _endpoint: String, _configuration: &Configuration, _credential: IdentityCredential, _engine: Option<Arc<Engine>>, _operation_router: Arc<OperationRouter>, _event_engine: Arc<EventEngine>, _settings: Arc<ConnectionSettings>, _discovery_sender: Option<mpsc::Sender<String>>, ) -> Result<(), DaemonError> {
-    Err(DaemonError::Runtime(
-        "Gateway mode requires an ogd build with the `fabric` feature".to_owned(),
-    ))
+pub(super) fn run_gateway_node(_endpoint: String, _configuration: &Configuration, _credential: IdentityCredential, _engine: Option<Arc<Engine>>, _operation_router: Arc<OperationRouter>, _event_engine: Arc<EventEngine>, _settings: Arc<ConnectionSettings>, _discovery_sender: Option<mpsc::Sender<String>>) -> Result<(), DaemonError> {
+    Err(DaemonError::Runtime("Gateway mode requires an ogd build with the `fabric` feature".to_owned()))
 }
 
 /// A frame read for one request by [`next_frame`].
@@ -1172,9 +971,7 @@ fn next_frame(websocket: &mut NodeWebSocket, request_id: &JsonValue, operation: 
         match websocket.read().map_err(|error| error.to_string())? {
             WebSocketMessage::Text(payload) => {
                 let message = serde_json::from_str::<JsonValue>(&payload).map_err(|error| error.to_string())?;
-                if message.str_field("kind") != Some("response") || message.get("id") != Some(request_id) {
-                    continue;
-                }
+                if message.str_field("kind") != Some("response") || message.get("id") != Some(request_id) { continue; }
                 if message.str_field("status") == Some("error") || message.get("error").is_some() {
                     return Err(format!("{operation} failed upstream: {}", message.get("error").cloned().unwrap_or(JsonValue::Null)));
                 }
@@ -1190,9 +987,7 @@ fn next_frame(websocket: &mut NodeWebSocket, request_id: &JsonValue, operation: 
 
 #[cfg(feature = "fabric")]
 pub(super) fn gateway_raw_read_to_path(websocket: &mut NodeWebSocket, request: &OperationRequest, destination: &Path) -> Result<u64, String> {
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
+    if let Some(parent) = destination.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
     let request_id = send_request(websocket, request)?;
     let temporary = sync_temporary_path(destination);
     let (mut output, mut expected, mut received) = (None::<fs::File>, None::<u64>, 0u64);
@@ -1201,21 +996,16 @@ pub(super) fn gateway_raw_read_to_path(websocket: &mut NodeWebSocket, request: &
             Frame::Response(message) => {
                 if message.str_field("status") == Some("complete") {
                     let Some(expected) = expected else { return Err("file.read completed without a raw header".to_owned()); };
-                    if received != expected {
-                        return Err(format!("file.read ended after {received} of {expected} bytes"));
-                    }
+                    if received != expected { return Err(format!("file.read ended after {received} of {expected} bytes")); }
                     if let Some(mut file) = output.take() {
                         file.flush().map_err(|error| error.to_string())?;
                         file.sync_all().map_err(|error| error.to_string())?;
-                    } else {
-                        fs::File::create(&temporary).map_err(|error| error.to_string())?;
-                    }
+                    } else { fs::File::create(&temporary).map_err(|error| error.to_string())?; }
                     replace_sync_file(&temporary, destination)?;
                     return Ok(received);
                 }
                 if message["data"]["stream"].as_str() == Some("raw") {
-                    let bytes = message["data"]["bytes"].as_u64()
-                        .ok_or_else(|| "file.read raw header has no byte count".to_owned())?;
+                    let bytes = message["data"]["bytes"].as_u64().ok_or_else(|| "file.read raw header has no byte count".to_owned())?;
                     expected = Some(bytes);
                     output = Some(fs::OpenOptions::new().write(true).create(true).truncate(true).open(&temporary).map_err(|error| error.to_string())?);
                 }
@@ -1223,9 +1013,7 @@ pub(super) fn gateway_raw_read_to_path(websocket: &mut NodeWebSocket, request: &
             Frame::Binary(payload) => {
                 let limit = expected.ok_or_else(|| "file.read sent binary data before its header".to_owned())?;
                 let next = received.saturating_add(payload.len() as u64);
-                if next > limit {
-                    return Err("file.read sent more bytes than announced".to_owned());
-                }
+                if next > limit { return Err("file.read sent more bytes than announced".to_owned()); }
                 let file = output.as_mut().ok_or_else(|| "file.read has no local output".to_owned())?;
                 file.write_all(&payload).map_err(|error| error.to_string())?;
                 received = next;
@@ -1233,9 +1021,7 @@ pub(super) fn gateway_raw_read_to_path(websocket: &mut NodeWebSocket, request: &
             Frame::Closed => return Err("gateway closed during file.read".to_owned()),
         }
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
     result
 }
 
@@ -1251,13 +1037,9 @@ pub(super) fn gateway_raw_write_from_path(websocket: &mut NodeWebSocket, request
     // Holding the open handle also gives this upload one coherent source object.
     let mut input = fs::File::open(source).map_err(|error| error.to_string())?;
     let expected = input.metadata().map_err(|error| error.to_string())?.len();
-    let requested = request
-        .data.u64_field("size")
-        .ok_or_else(|| "file.write request has no byte count".to_owned())?;
+    let requested = request.data.u64_field("size").ok_or_else(|| "file.write request has no byte count".to_owned())?;
     if requested != expected {
-        return Err(format!(
-            "local file changed before upload started (requested {requested} bytes, now {expected}); retrying on the next filesystem event"
-        ));
+        return Err(format!("local file changed before upload started (requested {requested} bytes, now {expected}); retrying on the next filesystem event"));
     }
     let request_id = send_request(websocket, request)?;
     loop {
@@ -1266,33 +1048,22 @@ pub(super) fn gateway_raw_write_from_path(websocket: &mut NodeWebSocket, request
             Frame::Binary(_) => continue,
             Frame::Closed => return Err("gateway closed before file.write became ready".to_owned()),
         };
-        let ready = message.get("data")
-            .is_some_and(|data| data.str_field("stream") == Some("raw")
-                && data.bool_field("ready") == Some(true));
-        if !ready {
-            continue;
-        }
-        let announced = message["data"]["bytes"].as_u64()
-            .ok_or_else(|| "file.write raw header has no byte count".to_owned())?;
-        if announced != expected {
-            return Err(format!("file.write expected {announced} bytes but local file has {expected}"));
-        }
+        let ready = message.get("data").is_some_and(|data| data.str_field("stream") == Some("raw") && data.bool_field("ready") == Some(true));
+        if !ready { continue; }
+        let announced = message["data"]["bytes"].as_u64().ok_or_else(|| "file.write raw header has no byte count".to_owned())?;
+        if announced != expected { return Err(format!("file.write expected {announced} bytes but local file has {expected}")); }
         let mut buffer = vec![0u8; 64 * 1024];
         let mut remaining = expected;
         while remaining > 0 {
-            let limit = usize::try_from(remaining.min(buffer.len() as u64))
-                .map_err(|_| "file.write remaining byte count is invalid".to_owned())?;
+            let limit = usize::try_from(remaining.min(buffer.len() as u64)).map_err(|_| "file.write remaining byte count is invalid".to_owned())?;
             let count = input.read(&mut buffer[..limit]).map_err(|error| error.to_string())?;
             if count == 0 {
                 // Abort the raw session explicitly. Otherwise Gateway/Core
                 // legitimately keeps waiting for the announced tail forever.
                 close_node_websocket(websocket);
-                return Err(format!(
-                    "local file changed during upload: reached EOF with {remaining} bytes still announced; the upload was aborted"
-                ));
+                return Err(format!("local file changed during upload: reached EOF with {remaining} bytes still announced; the upload was aborted"));
             }
-            websocket.send(WebSocketMessage::Binary(buffer[..count].to_vec().into()))
-                .map_err(|error| error.to_string())?;
+            websocket.send(WebSocketMessage::Binary(buffer[..count].to_vec().into())).map_err(|error| error.to_string())?;
             remaining = remaining.saturating_sub(count as u64);
         }
         break;
@@ -1314,8 +1085,7 @@ pub(super) fn gateway_raw_write_from_path(websocket: &mut NodeWebSocket, request
         // for "complete" here leaves the sync stuck forever after the first
         // successfully persisted file.
         if message.str_field("status") == Some("ok") {
-            let data = message.get("data").cloned()
-                .ok_or_else(|| "file.write completed without data".to_owned())?;
+            let data = message.get("data").cloned().ok_or_else(|| "file.write completed without data".to_owned())?;
             if data.bool_field("ready") == Some(true) {
                 // Defensive: a duplicate readiness response is not terminal.
                 continue;
@@ -1335,49 +1105,29 @@ pub(super) fn gateway_raw_write_from_path(_websocket: &mut NodeWebSocket, _reque
     Err("ogd was built without the `fabric` feature".to_owned())
 }
 
-pub(super) fn start_upstream_event_relay( settings: Arc<ConnectionSettings>, event_engine: Arc<EventEngine>, ) -> Option<thread::JoinHandle<()>> {
-    if !has_upstream_gateway(&settings)
-        || settings.upstream_identity.is_none()
-        || !settings.service_capabilities.contains(ServiceCapability::Events)
-    {
+pub(super) fn start_upstream_event_relay(settings: Arc<ConnectionSettings>, event_engine: Arc<EventEngine>) -> Option<thread::JoinHandle<()>> {
+    if !has_upstream_gateway(&settings) || settings.upstream_identity.is_none() || !settings.service_capabilities.contains(ServiceCapability::Events) {
         return None;
     }
 
     let mut backoff = Backoff::default();
-    thread::Builder::new()
-        .name("og-upstream-events".to_owned())
-        .spawn(move || loop {
+    thread::Builder::new().name("og-upstream-events".to_owned()).spawn(move || loop {
             let started = Instant::now();
             match run_upstream_event_relay_session(&settings, &event_engine) {
                 Ok(()) => {}
                 Err(error) => {
                     debug::log(DebugTopic::Events, None, format!("upstream event relay reconnecting: {error}"));
-                    if let Ok(mut runtime) = settings.file_sync.lock() {
-                        runtime.remote_events = "retrying".to_owned();
-                    }
+                    if let Ok(mut runtime) = settings.file_sync.lock() { runtime.remote_events = "retrying".to_owned(); }
                 }
             }
             thread::sleep(backoff.delay(started.elapsed()));
-        })
-        .ok()
+        }).ok()
 }
 
-pub(super) fn run_upstream_event_relay_session( settings: &ConnectionSettings, event_engine: &EventEngine, ) -> Result<(), String> {
-    let credential = settings
-        .upstream_identity
-        .as_ref()
-        .ok_or_else(|| "no node Identity for upstream event relay".to_owned())?;
-    let (mut websocket, _endpoint) = connect_authenticated_gateway_client_any(
-        settings,
-        credential,
-        Duration::from_secs(120),
-        settings.write_timeout,
-    )?;
-    let request = OperationRequest::new(
-        RequestId::Number(9_001),
-        "events.subscribe",
-        serde_json::json!({"types": ["*"]}),
-    );
+pub(super) fn run_upstream_event_relay_session(settings: &ConnectionSettings, event_engine: &EventEngine) -> Result<(), String> {
+    let credential = settings.upstream_identity.as_ref().ok_or_else(|| "no node Identity for upstream event relay".to_owned())?;
+    let (mut websocket, _endpoint) = connect_authenticated_gateway_client_any(settings, credential, Duration::from_secs(120), settings.write_timeout)?;
+    let request = OperationRequest::new(RequestId::Number(9_001), "events.subscribe", serde_json::json!({"types": ["*"]}));
     let response = gateway_response_for_request(&mut websocket, &request)?;
     if response.str_field("status") == Some("error") || response.get("error").is_some() {
         return Err(format!("events.subscribe rejected: {}", response.get("error").cloned().unwrap_or(JsonValue::Null)));
@@ -1389,18 +1139,12 @@ pub(super) fn run_upstream_event_relay_session( settings: &ConnectionSettings, e
     debug::log(DebugTopic::Events, None, "upstream event relay connected");
 
     loop {
-        let Some(message) = read_gateway_message(&mut websocket)? else {
-            return Err("Gateway event channel closed".to_owned());
-        };
-        if message.str_field("kind") != Some("event") {
-            continue;
-        }
+        let Some(message) = read_gateway_message(&mut websocket)? else { return Err("Gateway event channel closed".to_owned()); };
+        if message.str_field("kind") != Some("event") { continue; }
         // Preserve the Core event envelope (id, audience, timestamp, payload).
         // Local consumers such as Desktop and Files sync then observe exactly
         // the same event contract as Hub clients connected to Gateway.
-        if let Ok(event) = serde_json::from_value::<crate::CoreEvent>(message) {
-            event_engine.publish(event);
-        }
+        if let Ok(event) = serde_json::from_value::<crate::CoreEvent>(message) { event_engine.publish(event); }
     }
 }
 

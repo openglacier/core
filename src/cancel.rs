@@ -17,11 +17,8 @@ impl Cancel {
     #[must_use] pub fn same(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
 }
 
-thread_local! {
-    static CURRENT: RefCell<Option<Cancel>> = const { RefCell::new(None) };
-}
+thread_local! { static CURRENT: RefCell<Option<Cancel>> = const { RefCell::new(None) }; }
 
-/// Runs `body` with `cancel` as the token of the query on this thread; the previous one is restored afterwards.
 pub fn with<R>(cancel: Option<Cancel>, body: impl FnOnce() -> R) -> R {
     struct Restore(Option<Cancel>);
     impl Drop for Restore {
@@ -31,18 +28,13 @@ pub fn with<R>(cancel: Option<Cancel>, body: impl FnOnce() -> R) -> R {
     body()
 }
 
-/// The token of the query on this thread, for the threads it starts ([`with`]).
 #[must_use]
 pub fn current() -> Option<Cancel> { CURRENT.with_borrow(Clone::clone) }
 
-/// Whether the query on this thread was cancelled.
 #[must_use]
 pub fn raised() -> bool { CURRENT.with_borrow(|cancel| cancel.as_ref().is_some_and(Cancel::raised)) }
 
-/// An error once the query on this thread was cancelled.
-pub fn check() -> StorageResult<()> {
-    if raised() { Err(StorageError::cancelled()) } else { Ok(()) }
-}
+pub fn check() -> StorageResult<()> { if raised() { Err(StorageError::cancelled()) } else { Ok(()) } }
 
 #[cfg(test)]
 mod tests {

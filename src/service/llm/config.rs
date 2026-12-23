@@ -1,10 +1,5 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
-use std::{
-    env,
-    error::Error,
-    num::NonZeroU32,
-    path::PathBuf,
-};
+use std::{ env, error::Error, num::NonZeroU32, path::PathBuf };
 
 const DEFAULT_CONTEXT_SIZE: u32 = 4096;
 /// The tokens one answer may take: those the Agent asks for its synthesis (`OGD_AGENT_SYNTHESIS_MAX_TOKENS`).
@@ -17,30 +12,13 @@ const DEFAULT_DRAFT_TOKENS: u32 = 3;
 const DEFAULT_PREFIX_CACHE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const _: () = assert!(DEFAULT_CONTEXT_SIZE > 0 && DEFAULT_MAX_TOKENS > 0 && DEFAULT_MAX_PARALLEL > 0);
 
-crate::helpers::named! {
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LlmDevice {
-    Auto => "auto",
-    Cpu => "cpu",
-    Cuda => "cuda",
-}
-}
+crate::helpers::named! { #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum LlmDevice { Auto => "auto", Cpu => "cpu", Cuda => "cuda" } }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LlmGpuLayers {
-    Auto,
-    All,
-    Count(u32),
-}
+pub enum LlmGpuLayers { Auto, All, Count(u32) }
 
 impl LlmGpuLayers {
-    pub fn label(self) -> String {
-        match self {
-            Self::Auto => "auto".to_owned(),
-            Self::All => "all".to_owned(),
-            Self::Count(value) => value.to_string(),
-        }
-    }
+    pub fn label(self) -> String { match self { Self::Auto => "auto".to_owned(), Self::All => "all".to_owned(), Self::Count(value) => value.to_string() } }
 }
 
 crate::helpers::named! {
@@ -56,14 +34,7 @@ crate::helpers::named! {
 pub enum LlmKvCache { F16 => "f16", Q8_0 => "q8_0", Q4_0 => "q4_0" }
 }
 
-crate::helpers::named! {
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LlmThinking {
-    Auto => "auto",
-    On => "on",
-    Off => "off",
-}
-}
+crate::helpers::named! { #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum LlmThinking { Auto => "auto", On => "on", Off => "off" } }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmConfig {
@@ -182,11 +153,7 @@ pub enum LlmConfigError {
 
 impl Error for LlmConfigError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Environment { source, .. } => Some(source),
-            Self::Integer { source, .. } => Some(source),
-            Self::Invalid(_) => None,
-        }
+        match self { Self::Environment { source, .. } => Some(source), Self::Integer { source, .. } => Some(source), Self::Invalid(_) => None }
     }
 }
 

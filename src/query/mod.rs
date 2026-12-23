@@ -7,26 +7,18 @@ mod parser;
 mod span;
 mod token;
 
-pub use ast::{
-    EndAst, NameAst, PipelineAst, SourceAliasAst, SourceAst, SourceKeyword, SourceTemporalAst,
-    Spanned, StageAst, SubPipelineAst,
-};
+pub use ast::{ EndAst, NameAst, PipelineAst, SourceAliasAst, SourceAst, SourceKeyword, SourceTemporalAst, Spanned, StageAst, SubPipelineAst };
 
 pub use lexer::{lex, LexError, LexErrorKind, LexResult, Lexer, TokenStream};
 
-pub use parser::{
-    parse, parse_tokens, ParseError, ParseErrorKind, ParseResult, Parser, QueryParseError,
-    QueryParseResult, SubPipelinePolicy,
-};
+pub use parser::{ parse, parse_tokens, ParseError, ParseErrorKind, ParseResult, Parser, QueryParseError, QueryParseResult, SubPipelinePolicy };
 
 pub use span::Span;
 pub use token::{Token, TokenKind};
 
 mod stage;
 
-pub use stage::{
-    Arguments, Placement, Stage, StageEntry, StageName, StageNameError, STAGE_CATALOG,
-};
+pub use stage::{ Arguments, Placement, Stage, StageEntry, StageName, StageNameError, STAGE_CATALOG };
 
 pub(crate) mod dates;
 mod eval;
@@ -41,9 +33,7 @@ pub use eval::{
     ExpressionFieldResolver, Function, LookupFields, LookupScope, SemanticValue,
 };
 
-pub use params::{
-    let_queries, prepare_query, prepare_view, reads_place, split_explain, Sources,
-};
+pub use params::{ let_queries, prepare_query, prepare_view, reads_place, split_explain, Sources };
 pub(crate) use params::{group_length, stage_ranges};
 pub use separators::{normalize, separated_by_lines};
 pub(crate) use plan_values::value_from_source;
@@ -72,10 +62,7 @@ pub mod vcollections;
 
 mod planner;
 
-pub use planner::{
-    Planner, PlannerError, PlannerOptions, PlannerPipeline, PlannerStage,
-    PlanningResult,
-};
+pub use planner::{ Planner, PlannerError, PlannerOptions, PlannerPipeline, PlannerStage, PlanningResult };
 
 mod execution_properties;
 
@@ -91,7 +78,7 @@ pub use physical_plan::{
     ExecutionMode, MemoryExecutionMode, PhysicalAccess, PhysicalFieldContext, PhysicalLoadMode,
     PhysicalOperator, PhysicalOperatorKind, PhysicalPlan, PhysicalPlanBuilder, PhysicalPlanError,
     PhysicalPlanResult, PhysicalPlanner, PhysicalPlannerOptions,
-    PhysicalSource, PhysicalSubPipeline, };
+    PhysicalSource, PhysicalSubPipeline };
 
 pub(crate) mod codec;
 mod executor;
@@ -143,9 +130,7 @@ pub use window::{FillSpec, WindowSpec};
 pub(crate) use runtime_materializer::{compact_group_item, describe_group_fields, group_extremes, group_field_layout, group_key_item, group_row_id, path_value, split_derive_assignments};
 pub(crate) use planner::{group_key_marker, group_measure_marker};
 pub(crate) use eval::is_volatile;
-pub use runtime_materializer::{
-    CompiledStage, DenseGroups, GroupField, QueryRuntime, RuntimeMaterializer, SlotExpansion,
-};
+pub use runtime_materializer::{ CompiledStage, DenseGroups, GroupField, QueryRuntime, RuntimeMaterializer, SlotExpansion };
 
 pub mod planner_cache;
 pub use planner_cache::{PlannerCache, PlannerCacheStats};

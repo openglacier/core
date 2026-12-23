@@ -7,7 +7,7 @@ use std::{
     net::{TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{ atomic::{AtomicBool, Ordering}, mpsc, Arc, },
+    sync::{ atomic::{AtomicBool, Ordering}, mpsc, Arc },
     thread,
     time::Duration,
 };
@@ -15,11 +15,8 @@ use std::{
 use crate::{
     access::identity_file::{self, IdentityCredential},
     helpers::decode_base64,
-    operation::{ operation_by_name, TransportKind, AUTH_BEGIN, AUTH_COMPLETE, AUTH_ENROLL_BEGIN, AUTH_ENROLL_COMPLETE, COLLECTION_LOAD, QUERY_EXECUTE, },
-    protocol::{
-        decode_stream_response, ensure_payload_size, MessageKind, RequestId,
-        StreamResponse, LENGTH_PREFIX_BYTES, MAX_RESPONSE_BYTES,
-    },
+    operation::{ operation_by_name, TransportKind, AUTH_BEGIN, AUTH_COMPLETE, AUTH_ENROLL_BEGIN, AUTH_ENROLL_COMPLETE, COLLECTION_LOAD, QUERY_EXECUTE },
+    protocol::{ decode_stream_response, ensure_payload_size, MessageKind, RequestId, StreamResponse, LENGTH_PREFIX_BYTES, MAX_RESPONSE_BYTES },
 };
 use serde_json::{json, Map, Value};
 
@@ -45,13 +42,7 @@ pub fn run() -> CliResult<ExitCode> {
         Action::Help => print_help(),
         Action::Version => println!("{NAME} {VERSION}"),
         Action::Run(Some(line)) => return run_line(&mut config, line),
-        Action::Run(None) => {
-            #[cfg(all(feature = "cli-tui", unix))]
-            if config.tui {
-                return tui::run(config);
-            }
-            return repl(config);
-        }
+        Action::Run(None) => { #[cfg(all(feature = "cli-tui", unix))] if config.tui { return tui::run(config); } return repl(config); }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -89,11 +80,7 @@ fn repl(mut config: Config) -> Result<ExitCode> {
 
     if !io::stdin().is_terminal() || cfg!(not(unix)) {
         let mut client = Client::connect(&config)?;
-        for line in io::stdin().lock().lines() {
-            if handle_line(&mut config, &mut client, line?.trim(), &mut exit)? {
-                break;
-            }
-        }
+        for line in io::stdin().lock().lines() { if handle_line(&mut config, &mut client, line?.trim(), &mut exit)? { break; } }
         return Ok(exit);
     }
 
@@ -125,9 +112,7 @@ fn interactive(mut config: Config) -> Result<ExitCode> {
 
     loop {
         let Some(line) = term::read_line("openglacier> ", &mut editor, &mut keys, &completer, &output_rx)? else { return Ok(exit_code(&failed)) };
-        if line.is_empty() {
-            continue;
-        }
+        if line.is_empty() { continue; }
         match local_command(&line) {
             Ok(Some(Local::Quit)) => return Ok(exit_code(&failed)),
             Ok(Some(Local::Help)) => { print_repl_help(); continue; }
@@ -136,10 +121,7 @@ fn interactive(mut config: Config) -> Result<ExitCode> {
                 completer.invalidate();
                 match Client::connect(&config) {
                     Ok(_) => println!("Connection to {} verified.", config.address),
-                    Err(error) => {
-                        eprintln!("{NAME}: {error}");
-                        failed.store(true, Ordering::Relaxed);
-                    }
+                    Err(error) => { eprintln!("{NAME}: {error}"); failed.store(true, Ordering::Relaxed); }
                 }
                 continue;
             }
@@ -152,33 +134,23 @@ fn interactive(mut config: Config) -> Result<ExitCode> {
     }
 }
 
-fn spawn_background_line( config: Config, line: String, job_id: u64, output: mpsc::Sender<String>, failed: Arc<AtomicBool>, ) {
+fn spawn_background_line(config: Config, line: String, job_id: u64, output: mpsc::Sender<String>, failed: Arc<AtomicBool>) {
     thread::spawn(move || {
         let _ = output.send(format!("[{job_id}] started"));
         let result = execute_background_line(&config, &line, |message| {
             // A table starts on its own line so the prefix does not shift its header.
             let separator = if message.contains('\n') { '\n' } else { ' ' };
-            output
-                .send(format!("[{job_id}]{separator}{message}"))
-                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "REPL output closed").into())
+            output.send(format!("[{job_id}]{separator}{message}")).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "REPL output closed").into())
         });
         match result {
-            Ok(code) if code == ExitCode::SUCCESS => {
-                let _ = output.send(format!("[{job_id}] done"));
-            }
-            Ok(_) => {
-                failed.store(true, Ordering::Relaxed);
-                let _ = output.send(format!("[{job_id}] failed"));
-            }
-            Err(error) => {
-                failed.store(true, Ordering::Relaxed);
-                let _ = output.send(format!("[{job_id}] {NAME}: {error}"));
-            }
+            Ok(code) if code == ExitCode::SUCCESS => { let _ = output.send(format!("[{job_id}] done")); }
+            Ok(_) => { failed.store(true, Ordering::Relaxed); let _ = output.send(format!("[{job_id}] failed")); }
+            Err(error) => { failed.store(true, Ordering::Relaxed); let _ = output.send(format!("[{job_id}] {NAME}: {error}")); }
         }
     });
 }
 
-fn execute_background_line( config: &Config, line: &str, mut emit: impl FnMut(String) -> Result<()>, ) -> Result<ExitCode> {
+fn execute_background_line(config: &Config, line: &str, mut emit: impl FnMut(String) -> Result<()>) -> Result<ExitCode> {
     let mut client = Client::connect(config)?;
     execute_line(config, &mut client, line, false, &mut |message, _| emit(message))
 }
@@ -207,10 +179,8 @@ fn execute_line(config: &Config, client: &mut Client, line: &str, collect: bool,
 
 /// One line of a one-shot or piped run: output goes to stdout through one
 /// buffer, errors and progress to stderr. Returns whether to stop.
-fn handle_line( config: &mut Config, client: &mut Client, line: &str, exit: &mut ExitCode, ) -> Result<bool> {
-    if line.is_empty() {
-        return Ok(false);
-    }
+fn handle_line(config: &mut Config, client: &mut Client, line: &str, exit: &mut ExitCode) -> Result<bool> {
+    if line.is_empty() { return Ok(false); }
     match local_command(line)? {
         Some(Local::Quit) => return Ok(true),
         Some(Local::Help) => { print_repl_help(); return Ok(false); }
@@ -219,55 +189,37 @@ fn handle_line( config: &mut Config, client: &mut Client, line: &str, exit: &mut
         None => {}
     }
     let mut stdout = BufWriter::with_capacity(1 << 16, io::stdout().lock());
-    let mut emit = |message: String, error: bool| -> Result<()> {
-        if error { eprintln!("{message}") } else { writeln!(stdout, "{message}")? }
-        Ok(())
-    };
+    let mut emit = |message: String, error: bool| -> Result<()> { if error { eprintln!("{message}") } else { writeln!(stdout, "{message}")? } Ok(()) };
     // An import is never replayed: a retry would write its first rows twice.
-    let result = if line.starts_with("import ") {
-        execute_line(config, client, line, true, &mut emit)
-    } else {
+    let result = if line.starts_with("import ") { execute_line(config, client, line, true, &mut emit) } else {
         retry_closed(config, client, |client| execute_line(config, client, line, true, &mut emit))
     };
     stdout.flush()?;
-    if result? != ExitCode::SUCCESS {
-        *exit = ExitCode::FAILURE;
-    }
+    if result? != ExitCode::SUCCESS { *exit = ExitCode::FAILURE; }
     Ok(false)
 }
 
 fn retry_closed<T>(config: &Config, client: &mut Client, mut f: impl FnMut(&mut Client) -> Result<T>) -> Result<T> {
-    match f(client) {
-        Err(error) if is_closed(error.as_ref()) => {
-            *client = Client::connect(config)?;
-            f(client)
-        }
-        result => result,
-    }
+    match f(client) { Err(error) if is_closed(error.as_ref()) => { *client = Client::connect(config)?; f(client) } result => result }
 }
 
-fn is_closed(error: &(dyn Error + 'static)) -> bool { error .downcast_ref::<io::Error>() .is_some_and(|error| error.kind() == io::ErrorKind::UnexpectedEof) }
+fn is_closed(error: &(dyn Error + 'static)) -> bool { error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::UnexpectedEof) }
 
 fn parse_operation(input: &str) -> Result<(&str, Value)> {
     let input = input.trim();
     let split = input.find(char::is_whitespace).unwrap_or(input.len());
     let op = &input[..split];
-    if op.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing operation name").into());
-    }
+    if op.is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing operation name").into()); }
     let payload = input[split..].trim();
     Ok((op, if payload.is_empty() { json!({}) } else { serde_json::from_str(payload)? }))
 }
 
 /// Responses are read through a buffer: a result streams many small frames.
-struct Client { stream: BufReader<TcpStream>, next_id: u64, }
+struct Client { stream: BufReader<TcpStream>, next_id: u64 }
 
 impl Client {
     fn connect(config: &Config) -> Result<Self> {
-        let address = config
-            .address
-            .to_socket_addrs()?
-            .next()
+        let address = config.address.to_socket_addrs()?.next()
             .ok_or_else(|| io::Error::new(io::ErrorKind::AddrNotAvailable, "address resolved to no endpoint"))?;
         let stream = TcpStream::connect_timeout(&address, config.connect_timeout)?;
         stream.set_read_timeout(config.read_timeout)?;
@@ -289,9 +241,7 @@ impl Client {
         Ok(client)
     }
 
-    fn send(&mut self, op: &str, data: Value) -> Result<u64> {
-        self.send_data(op, &data)
-    }
+    fn send(&mut self, op: &str, data: Value) -> Result<u64> { self.send_data(op, &data) }
 
     /// Sends `op` with `data` encoded as it is (no JSON value in between).
     fn send_data(&mut self, op: &str, data: &dyn import::erased::Data) -> Result<u64> {
@@ -313,21 +263,14 @@ impl Client {
             // Only the kind is read: the data is decoded once, by the caller.
             #[derive(serde::Deserialize)]
             struct Envelope { #[serde(default)] kind: String }
-            if rmp_serde::from_slice::<Envelope>(message)?.kind != "event" {
-                return Ok(());
-            }
+            if rmp_serde::from_slice::<Envelope>(message)?.kind != "event" { return Ok(()); }
         }
     }
 
-    fn operation(&mut self, op: &str, data: Value) -> Result<Value> {
-        self.operation_data(op, &data)
-    }
+    fn operation(&mut self, op: &str, data: Value) -> Result<Value> { self.operation_data(op, &data) }
 
     /// [`Self::operation`] with `data` encoded as it is.
-    fn operation_data(&mut self, op: &str, data: &dyn import::erased::Data) -> Result<Value> {
-        let expected = self.send_data(op, data)?;
-        self.reply(expected)
-    }
+    fn operation_data(&mut self, op: &str, data: &dyn import::erased::Data) -> Result<Value> { let expected = self.send_data(op, data)?; self.reply(expected) }
 
     /// The data of the reply to request `expected`, or its error.
     fn reply(&mut self, expected: u64) -> Result<Value> {
@@ -362,9 +305,7 @@ impl Client {
     }
 
     fn query_rows(&mut self, query: &str, params: &Map<String, Value>, row: impl FnMut(Value) -> Result<()>) -> Result<std::result::Result<Value, String>> {
-        if query.trim().is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "query cannot be empty").into());
-        }
+        if query.trim().is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "query cannot be empty").into()); }
         self.stream_rows(QUERY_EXECUTE, query_payload(query, params), row)
     }
 
@@ -404,38 +345,20 @@ impl Client {
             "deviceId": identity.device_id,
             "devicePublicKey": identity.public_key,
         });
-        if let Ok(token) = env::var("OGCLI_ENROLLMENT_TOKEN") {
-            begin["token"] = Value::String(token);
-        }
+        if let Ok(token) = env::var("OGCLI_ENROLLMENT_TOKEN") { begin["token"] = Value::String(token); }
         let challenge = self.operation(AUTH_ENROLL_BEGIN, begin)?;
         let (Some(challenge_id), Some(bytes)) = (challenge["challengeId"].as_str(), challenge["challenge"].as_str()) else {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid enrollment response").into());
         };
-        self.operation(
-            AUTH_ENROLL_COMPLETE,
-            json!({"challengeId": challenge_id, "signature": identity.sign_base64(&decode_base64(bytes)?)}),
-        )?;
+        self.operation(AUTH_ENROLL_COMPLETE, json!({"challengeId": challenge_id, "signature": identity.sign_base64(&decode_base64(bytes)?)}))?;
         Ok(())
     }
 
     fn authenticate(&mut self, identity: &IdentityCredential) -> Result<()> {
-        let begin = self.operation(
-            AUTH_BEGIN,
-            json!({"identityId": identity.identity_id, "deviceId": identity.device_id}),
-        )?;
-        let challenge_id = begin["challengeId"]
-            .as_str()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid auth response"))?;
-        let challenge = begin["challenge"]
-            .as_str()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid auth response"))?;
-        self.operation(
-            AUTH_COMPLETE,
-            json!({
-                "challengeId": challenge_id,
-                "signature": identity.sign_base64(&decode_base64(challenge)?),
-            }),
-        )?;
+        let begin = self.operation(AUTH_BEGIN, json!({"identityId": identity.identity_id, "deviceId": identity.device_id}))?;
+        let challenge_id = begin["challengeId"].as_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid auth response"))?;
+        let challenge = begin["challenge"].as_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid auth response"))?;
+        self.operation(AUTH_COMPLETE, json!({ "challengeId": challenge_id, "signature": identity.sign_base64(&decode_base64(challenge)?) }))?;
         Ok(())
     }
 }
@@ -446,29 +369,15 @@ impl import::Channel for Client {
 }
 
 fn check_id(expected: u64, id: Option<&Value>) -> Result<()> {
-    let received = id
-        .and_then(Value::as_u64)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "response has no numeric id"))?;
-    if received == expected {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("response id mismatch: expected {expected}, received {received}"),
-        )
-        .into())
+    let received = id.and_then(Value::as_u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "response has no numeric id"))?;
+    if received == expected { Ok(()) } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, format!("response id mismatch: expected {expected}, received {received}")).into())
     }
 }
 
 fn check_request_id(expected: u64, received: &RequestId) -> Result<()> {
-    if *received == expected {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("response id mismatch: expected {expected}, received {received}"),
-        )
-        .into())
+    if *received == expected { Ok(()) } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, format!("response id mismatch: expected {expected}, received {received}")).into())
     }
 }
 
@@ -500,9 +409,7 @@ struct Config {
 impl Config {
     fn from_env() -> Result<Self> {
         let mut identity = env::var("OGCLI_IDENTITY").ok().map(PathBuf::from);
-        if identity.is_none() && Path::new("bootstrap/admin.ogid").is_file() {
-            identity = Some("bootstrap/admin.ogid".into());
-        }
+        if identity.is_none() && Path::new("bootstrap/admin.ogid").is_file() { identity = Some("bootstrap/admin.ogid".into()); }
         Ok(Self {
             address: env::var("OGD_ADDRESS").unwrap_or_else(|_| DEFAULT_ADDRESS.into()),
             connect_timeout: env_duration("OGCLI_CONNECT_TIMEOUT_MS", 5_000, false)?.unwrap(),
@@ -520,15 +427,8 @@ impl Config {
     }
 
     fn prepare_for_background(&mut self) -> Result<()> {
-        let needs_prompt = self.identity.is_some()
-            && self.password_file.is_none()
-            && self
-                .password
-                .as_deref()
-                .is_none_or(|value| value.is_empty());
-        if needs_prompt && io::stdin().is_terminal() {
-            self.password = Some(prompt_password("Identity password: ")?);
-        }
+        let needs_prompt = self.identity.is_some() && self.password_file.is_none() && self.password.as_deref().is_none_or(|value| value.is_empty());
+        if needs_prompt && io::stdin().is_terminal() { self.password = Some(prompt_password("Identity password: ")?); }
         Ok(())
     }
 
@@ -537,27 +437,21 @@ impl Config {
             let value = std::fs::read(path)?;
             let value = value.strip_suffix(b"\n").unwrap_or(&value);
             let value = value.strip_suffix(b"\r").unwrap_or(value);
-            if !value.is_empty() {
-                return Ok(value.to_vec());
-            }
+            if !value.is_empty() { return Ok(value.to_vec()); }
         }
-        if let Some(value) = self.password.as_deref().filter(|value| !value.is_empty()) {
-            return Ok(value.as_bytes().to_vec());
-        }
-        if io::stdin().is_terminal() {
-            return Ok(prompt_password("Identity password: ")?.into_bytes());
-        }
+        if let Some(value) = self.password.as_deref().filter(|value| !value.is_empty()) { return Ok(value.as_bytes().to_vec()); }
+        if io::stdin().is_terminal() { return Ok(prompt_password("Identity password: ")?.into_bytes()); }
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "identity password required").into())
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Output { Pretty, Compact, Quiet, Table, }
+enum Output { Pretty, Compact, Quiet, Table }
 
 impl Output {
     const fn label(self) -> &'static str { match self { Self::Pretty => "pretty", Self::Compact => "compact", Self::Quiet => "quiet", Self::Table => "table" } }
 }
-enum Action { Help, Version, Run(Option<String>), }
+enum Action { Help, Version, Run(Option<String>) }
 struct Args;
 
 impl Args {
@@ -589,13 +483,7 @@ impl Args {
                 #[cfg(feature = "cli-tui")]
                 "--tui" => config.tui = true,
                 #[cfg(not(feature = "cli-tui"))]
-                "--tui" => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "--tui requires building ogcli with the cli-tui feature",
-                    )
-                    .into())
-                }
+                "--tui" => { return Err(io::Error::new(io::ErrorKind::InvalidInput, "--tui requires building ogcli with the cli-tui feature").into()) }
                 "--param" => {
                     let assignment = value!();
                     let (name, raw) = assignment.split_once('=').ok_or_else(|| {
@@ -608,30 +496,19 @@ impl Args {
                 "--compact" => config.output = Output::Compact,
                 "-q" | "--quiet" => config.output = Output::Quiet,
                 "--table" => config.output = Output::Table,
-                "--" => {
-                    query.extend(args);
-                    break;
-                }
-                _ if arg.starts_with('-') => {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option {arg}" )).into())
-                }
+                "--" => { query.extend(args); break; }
+                _ if arg.starts_with('-') => { return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option {arg}")).into()) }
                 _ => query.push(arg),
             }
         }
-        if host.is_some() || port.is_some() {
-            config.address = address(&host.unwrap_or_else(|| "127.0.0.1".into()), port.unwrap_or(7878));
-        }
+        if host.is_some() || port.is_some() { config.address = address(&host.unwrap_or_else(|| "127.0.0.1".into()), port.unwrap_or(7878)); }
         Ok((config, Action::Run((!query.is_empty()).then(|| query.join(" ")))))
     }
 }
 
 /// `query.execute` payload, with `params` only when some are bound.
 fn query_payload(query: &str, params: &Map<String, Value>) -> Value {
-    if params.is_empty() {
-        json!({"query": query})
-    } else {
-        json!({"query": query, "params": params})
-    }
+    if params.is_empty() { json!({"query": query}) } else { json!({"query": query, "params": params}) }
 }
 
 /// Reads a line from the terminal with echo off (Unix), the prompt on stderr.
@@ -660,9 +537,7 @@ fn prompt_password(prompt: &str) -> io::Result<String> {
 fn duration(value: &str, zero_is_none: bool) -> Result<Option<Duration>> {
     let milliseconds = value.parse::<u64>()?;
     if milliseconds == 0 {
-        if zero_is_none {
-            return Ok(None);
-        }
+        if zero_is_none { return Ok(None); }
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "duration must be greater than zero").into());
     }
     Ok(Some(Duration::from_millis(milliseconds)))
@@ -672,13 +547,7 @@ fn env_duration(name: &str, default: u64, zero_is_none: bool) -> Result<Option<D
     duration(&crate::helpers::env_var(name)?.unwrap_or_else(|| default.to_string()), zero_is_none)
 }
 
-fn address(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
+fn address(host: &str, port: u16) -> String { if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") } }
 
 fn print_help() {
     println!(

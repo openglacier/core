@@ -5,12 +5,7 @@
 
 use std::{collections::BTreeMap, fs::File, io::Write, path::Path, sync::Arc};
 
-use super::{
-    codec::{checksum, corrupt, put_bytes, put_u64, put_u8, put_var, Reader},
-    column::FACTS,
-    segment::io_error,
-    GLACIER_FORMAT_VERSION,
-};
+use super::{ codec::{checksum, corrupt, put_bytes, put_u64, put_u8, put_var, Reader}, column::FACTS, segment::io_error, GLACIER_FORMAT_VERSION };
 use crate::{model::FieldName, storage::{CollectionId, StorageError, StorageResult}};
 
 const MAGIC: [u8; 8] = *b"OG6MANI1";
@@ -21,10 +16,7 @@ const MANIFEST_TMP: &str = "MANIFEST.tmp";
 
 /// Deleted rows of one segment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct DeadRows {
-    words: Vec<u64>,
-    count: u64,
-}
+pub(super) struct DeadRows { words: Vec<u64>, count: u64 }
 
 impl DeadRows {
     #[must_use]
@@ -32,23 +24,17 @@ impl DeadRows {
 
     #[inline]
     #[must_use]
-    pub(super) fn contains(&self, row: u64) -> bool {
-        self.words.get((row / 64) as usize).is_some_and(|word| word & (1 << (row % 64)) != 0)
-    }
+    pub(super) fn contains(&self, row: u64) -> bool { self.words.get((row / 64) as usize).is_some_and(|word| word & (1 << (row % 64)) != 0) }
 
     /// Whether some row of `rows` rows from `first` is dead.
     #[must_use]
-    pub(super) fn any_in(&self, first: u64, rows: u64) -> bool {
-        self.count > 0 && (first..first + rows).any(|row| self.contains(row))
-    }
+    pub(super) fn any_in(&self, first: u64, rows: u64) -> bool { self.count > 0 && (first..first + rows).any(|row| self.contains(row)) }
 
     /// Marks a row; returns `false` when it was already dead.
     pub(super) fn insert(&mut self, row: u64) -> bool {
         let Some(word) = self.words.get_mut((row / 64) as usize) else { return false };
         let bit = 1 << (row % 64);
-        if *word & bit != 0 {
-            return false;
-        }
+        if *word & bit != 0 { return false; }
         *word |= bit;
         self.count += 1;
         true
@@ -59,10 +45,7 @@ impl DeadRows {
 
     /// Adds the rows of `other`, a bitmap of the same segment.
     pub(super) fn add(&mut self, other: &Self) {
-        for (word, more) in self.words.iter_mut().zip(&other.words) {
-            self.count += u64::from((more & !*word).count_ones());
-            *word |= more;
-        }
+        for (word, more) in self.words.iter_mut().zip(&other.words) { self.count += u64::from((more & !*word).count_ones()); *word |= more; }
     }
 
     /// The other rows of a segment of `rows` rows.
@@ -90,10 +73,7 @@ impl DeadRows {
 
 /// One segment entry of the manifest.
 #[derive(Clone, Debug)]
-pub(super) struct ManifestSegment {
-    pub(super) number: u64,
-    pub(super) dead: Option<Arc<DeadRows>>,
-}
+pub(super) struct ManifestSegment { pub(super) number: u64, pub(super) dead: Option<Arc<DeadRows>> }
 
 #[derive(Clone, Debug)]
 pub(super) struct ManifestCollection {
@@ -141,12 +121,7 @@ impl Manifest {
                 }
             }
             put_var(&mut body, collection.facts.len() as u64);
-            for (field, counts) in &collection.facts {
-                put_bytes(&mut body, field.as_str().as_bytes());
-                for count in counts {
-                    put_var(&mut body, *count);
-                }
-            }
+            for (field, counts) in &collection.facts { put_bytes(&mut body, field.as_str().as_bytes()); for count in counts { put_var(&mut body, *count); } }
         }
         let mut out = Vec::with_capacity(16 + body.len());
         out.extend_from_slice(&MAGIC);
@@ -165,14 +140,10 @@ impl Manifest {
                 )));
             }
         }
-        if bytes.len() < 16 || bytes[..8] != MAGIC {
-            return Err(corrupt("manifest magic"));
-        }
+        if bytes.len() < 16 || bytes[..8] != MAGIC { return Err(corrupt("manifest magic")); }
         let expected = u64::from_le_bytes(bytes[8..16].try_into().map_err(|_| corrupt("manifest checksum"))?);
         let body = &bytes[16..];
-        if checksum(body) != expected {
-            return Err(corrupt("manifest checksum"));
-        }
+        if checksum(body) != expected { return Err(corrupt("manifest checksum")); }
         let mut reader = Reader::new(body);
         let version = reader.u8()?;
         if version > VERSION {
@@ -180,9 +151,7 @@ impl Manifest {
                 "Glacier manifest version {version} was written by a newer ogd (this one reads up to {VERSION}): upgrade ogd or restore a backup"
             )));
         }
-        if version == 0 {
-            return Err(corrupt("manifest version"));
-        }
+        if version == 0 { return Err(corrupt("manifest version")); }
         let generation = reader.u64()?;
         let next_file = reader.u64()?;
         let wal_sequence = reader.u64()?;
@@ -198,9 +167,7 @@ impl Manifest {
                     0 => None,
                     1 => {
                         let len = reader.len()?;
-                        if len > body.len() * 64 {
-                            return Err(corrupt("dead rows length"));
-                        }
+                        if len > body.len() * 64 { return Err(corrupt("dead rows length")); }
                         let mut dead = DeadRows { words: vec![0; len], count: 0 };
                         let nonzero = reader.len()?;
                         let mut index = 0usize;
@@ -221,9 +188,7 @@ impl Manifest {
             for _ in 0..field_count {
                 let field = FieldName::from(reader.str()?);
                 let mut counts = [0u64; FACTS];
-                for count in &mut counts[..if version >= 2 { FACTS } else { 6 }] {
-                    *count = reader.var()?;
-                }
+                for count in &mut counts[..if version >= 2 { FACTS } else { 6 }] { *count = reader.var()?; }
                 facts.insert(field, counts);
             }
             collections.push(ManifestCollection { name, segments, facts });

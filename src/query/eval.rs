@@ -15,20 +15,14 @@ use std::{cmp::Ordering, sync::Arc};
 
 use crate::model::{compare, equals, parse_number_value, Document, Number, Value};
 
-use super::{
-    BinaryOperator, ExecutionError, ExecutionResult, Expression, ExpressionFieldPath,
-    ExpressionView, Literal, SetAssignment, UnaryOperator,
-};
+use super::{ BinaryOperator, ExecutionError, ExecutionResult, Expression, ExpressionFieldPath, ExpressionView, Literal, SetAssignment, UnaryOperator };
 
 /// Evaluation result; `None` means the expression reads a missing field.
 type Eval = ExecutionResult<Option<Value>>;
 
 /// Value of a field reference: present, or missing (distinct from `null`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SemanticValue<V> {
-    Present(V),
-    Missing,
-}
+pub enum SemanticValue<V> { Present(V), Missing }
 
 /// Source of field values for expression evaluation (a document, a projected
 /// row, the scope of a `lookup`, ...).
@@ -42,9 +36,7 @@ pub trait ExpressionFieldResolver<V>: Send + Sync {
 pub struct DocumentFields<'a>(pub &'a Document);
 
 impl ExpressionFieldResolver<Value> for DocumentFields<'_> {
-    fn resolve_field(&self, field: &ExpressionFieldPath) -> SemanticValue<Value> {
-        resolve_path(self.0, field.iter())
-    }
+    fn resolve_field(&self, field: &ExpressionFieldPath) -> SemanticValue<Value> { resolve_path(self.0, field.iter()) }
 }
 
 /// The outer row of a `lookup` and both aliases, as its sub-pipeline's
@@ -56,60 +48,38 @@ pub type LookupScope<'a> = (&'a Document, Option<&'a str>, Option<&'a str>);
 /// `<inner alias>.path` reads the joined document, `<outer alias>.path` reads
 /// the document being enriched, and unqualified paths read the joined document.
 #[derive(Clone, Copy, Debug)]
-pub struct LookupFields<'a> {
-    pub inner: &'a Document,
-    pub inner_alias: Option<&'a str>,
-    pub outer: &'a Document,
-    pub outer_alias: Option<&'a str>,
-}
+pub struct LookupFields<'a> { pub inner: &'a Document, pub inner_alias: Option<&'a str>, pub outer: &'a Document, pub outer_alias: Option<&'a str> }
 
 impl ExpressionFieldResolver<Value> for LookupFields<'_> {
     fn resolve_field(&self, field: &ExpressionFieldPath) -> SemanticValue<Value> {
         let first = Some(field.first());
-        if first == self.inner_alias {
-            resolve_path(self.inner, field.iter().skip(1))
-        } else if first == self.outer_alias {
+        if first == self.inner_alias { resolve_path(self.inner, field.iter().skip(1)) } else if first == self.outer_alias {
             resolve_path(self.outer, field.iter().skip(1))
-        } else {
-            resolve_path(self.inner, field.iter())
-        }
+        } else { resolve_path(self.inner, field.iter()) }
     }
 }
 
 fn resolve_path<'s>(document: &Document, mut segments: impl Iterator<Item = &'s str>) -> SemanticValue<Value> {
-    let Some(first) = segments.next() else {
-        return SemanticValue::Present(Value::object(document.clone()));
-    };
+    let Some(first) = segments.next() else { return SemanticValue::Present(Value::object(document.clone())); };
     let Some(mut current) = document.get(first) else { return SemanticValue::Missing };
     for segment in segments {
-        match current.as_object().and_then(|object| object.get(segment)) {
-            Some(value) => current = value,
-            None => return SemanticValue::Missing,
-        }
+        match current.as_object().and_then(|object| object.get(segment)) { Some(value) => current = value, None => return SemanticValue::Missing }
     }
     SemanticValue::Present(current.clone())
 }
 
 /// Evaluates an expression to a value.
 pub fn evaluate(expression: &Expression, fields: &dyn ExpressionFieldResolver<Value>) -> ExecutionResult<Value> {
-    match eval(expression, fields)? {
-        Some(value) => Ok(value),
-        None => Err(missing(expression)),
-    }
+    match eval(expression, fields)? { Some(value) => Ok(value), None => Err(missing(expression)) }
 }
 
 /// Evaluates an expression that must produce a boolean.
 pub fn evaluate_predicate(expression: &Expression, fields: &dyn ExpressionFieldResolver<Value>) -> ExecutionResult<bool> {
-    match evaluate(expression, fields)? {
-        Value::Bool(value) => Ok(value),
-        other => Err(error(format!("predicate {other:?} did not evaluate to a boolean"))),
-    }
+    match evaluate(expression, fields)? { Value::Bool(value) => Ok(value), other => Err(error(format!("predicate {other:?} did not evaluate to a boolean"))) }
 }
 
 /// Evaluates an expression against one document.
-pub fn evaluate_document(expression: &Expression, document: &Document) -> ExecutionResult<Value> {
-    evaluate(expression, &DocumentFields(document))
-}
+pub fn evaluate_document(expression: &Expression, document: &Document) -> ExecutionResult<Value> { evaluate(expression, &DocumentFields(document)) }
 
 /// Applies one `set` operator: every assignment evaluates against the
 /// document as it was before the operator.
@@ -119,10 +89,7 @@ pub fn apply_assignments(assignments: &[SetAssignment], document: &Document) -> 
     for assignment in assignments {
         let field = &assignment.field;
         let segments = field.iter().collect::<Vec<_>>();
-        let Some(expression) = assignment.value() else {
-            remove_path(&mut result, &segments);
-            continue;
-        };
+        let Some(expression) = assignment.value() else { remove_path(&mut result, &segments); continue; };
         let value = evaluate(expression, &fields).map_err(|failure| error(format!("assignment to field \"{field}\" failed: {failure}")))?;
         assign_path(&mut result, &segments, value)?;
     }
@@ -130,13 +97,8 @@ pub fn apply_assignments(assignments: &[SetAssignment], document: &Document) -> 
 }
 
 fn assign_path(document: &mut Document, segments: &[&str], value: Value) -> ExecutionResult<()> {
-    let Some((first, rest)) = segments.split_first() else {
-        return Err(error("assignment field path is empty"));
-    };
-    if rest.is_empty() {
-        document.insert(*first, value);
-        return Ok(());
-    }
+    let Some((first, rest)) = segments.split_first() else { return Err(error("assignment field path is empty")); };
+    if rest.is_empty() { document.insert(*first, value); return Ok(()); }
     let mut child = match document.get(first) {
         Some(Value::Object(object)) => object.as_ref().clone(),
         Some(other) => return Err(error(format!("nested assignment into {first:?} expects an object, found {other:?}"))),
@@ -163,9 +125,7 @@ fn remove_path(document: &mut Document, segments: &[&str]) {
     }
 }
 
-pub(super) fn error(message: impl Into<Arc<str>>) -> ExecutionError {
-    ExecutionError::evaluation(message)
-}
+pub(super) fn error(message: impl Into<Arc<str>>) -> ExecutionError { ExecutionError::evaluation(message) }
 
 #[cold]
 fn missing(expression: &Expression) -> ExecutionError {
@@ -175,34 +135,24 @@ fn missing(expression: &Expression) -> ExecutionError {
 }
 
 /// Whether a function's result changes between calls, so it is never precomputed.
-pub(crate) fn is_volatile(function: Function) -> bool {
-    function == Function::Now
-}
+pub(crate) fn is_volatile(function: Function) -> bool { function == Function::Now }
 
 /// Resolver of a constant subtree: it reads no field.
 struct NoFields;
 
 impl ExpressionFieldResolver<Value> for NoFields {
-    fn resolve_field(&self, _field: &ExpressionFieldPath) -> SemanticValue<Value> {
-        SemanticValue::Missing
-    }
+    fn resolve_field(&self, _field: &ExpressionFieldPath) -> SemanticValue<Value> { SemanticValue::Missing }
 }
 
 /// Value of a subtree that reads no field, or `None` when evaluating it fails.
-pub(super) fn evaluate_constant(expression: &Expression) -> Option<Value> {
-    eval(expression, &NoFields).ok().flatten()
-}
+pub(super) fn evaluate_constant(expression: &Expression) -> Option<Value> { eval(expression, &NoFields).ok().flatten() }
 
 /// Evaluates an expression; `None` when it reads a missing field (only an
 /// error for callers that need a value).
-pub(super) fn evaluate_optional(expression: &Expression, fields: &dyn ExpressionFieldResolver<Value>) -> Eval {
-    eval(expression, fields)
-}
+pub(super) fn evaluate_optional(expression: &Expression, fields: &dyn ExpressionFieldResolver<Value>) -> Eval { eval(expression, fields) }
 
 fn eval(expression: &Expression, fields: &dyn ExpressionFieldResolver<Value>) -> Eval {
-    if let Some(value) = expression.constant() {
-        return Ok(Some(value.clone()));
-    }
+    if let Some(value) = expression.constant() { return Ok(Some(value.clone())); }
     let value = match expression.view() {
         ExpressionView::Literal(literal) => literal_value(literal)?,
         ExpressionView::Field(path) => return Ok(match fields.resolve_field(path) {
@@ -214,9 +164,7 @@ fn eval(expression: &Expression, fields: &dyn ExpressionFieldResolver<Value>) ->
         ExpressionView::Unary { operator, operand } => unary(operator, &evaluate(operand, fields)?)?,
         ExpressionView::Binary { left, operator: operator @ (BinaryOperator::And | BinaryOperator::Or), right } => {
             let short_circuit = operator == BinaryOperator::Or;
-            if boolean(operator.as_str(), &evaluate(left, fields)?)? == short_circuit {
-                Value::bool(short_circuit)
-            } else {
+            if boolean(operator.as_str(), &evaluate(left, fields)?)? == short_circuit { Value::bool(short_circuit) } else {
                 Value::bool(boolean(operator.as_str(), &evaluate(right, fields)?)?)
             }
         }
@@ -234,9 +182,7 @@ fn literal_value(literal: &Literal) -> ExecutionResult<Value> {
         Literal::Null => Value::null(),
         Literal::Bool(value) => Value::bool(*value),
         Literal::String(value) => Value::string(Arc::clone(value)),
-        Literal::Number(text) => parse_number_value(text)
-            .map(Value::Number)
-            .map_err(|failure| error(format!("invalid numeric literal {text:?}: {failure}")))?,
+        Literal::Number(text) => parse_number_value(text).map(Value::Number).map_err(|failure| error(format!("invalid numeric literal {text:?}: {failure}")))?,
         Literal::Json(text) => super::json_value::parse_json_literal(text)?,
     })
 }
@@ -251,10 +197,7 @@ pub(super) fn unary(operator: UnaryOperator, value: &Value) -> ExecutionResult<V
         UnaryOperator::Positive => number(operator.as_str(), value).map(Value::Number),
         UnaryOperator::Negate => match number(operator.as_str(), value)? {
             Number::Float(value) => float(-value),
-            integer => match integer.to_i64().and_then(i64::checked_neg) {
-                Some(value) => Ok(Value::signed(value)),
-                None => float(-integer.to_f64()),
-            },
+            integer => match integer.to_i64().and_then(i64::checked_neg) { Some(value) => Ok(Value::signed(value)), None => float(-integer.to_f64()) },
         },
     }
 }
@@ -275,8 +218,7 @@ pub(super) fn binary(operator: BinaryOperator, left: &Value, right: &Value) -> E
         BinaryOperator::And | BinaryOperator::Or => unreachable!("boolean operators short-circuit in eval"),
         arithmetic => return arithmetic_value(arithmetic, left, right),
     };
-    compared
-        .map(Value::bool)
+    compared.map(Value::bool)
         .map_err(|failure| error(format!("operation {:?} is incompatible with values {left:?} and {right:?}: {failure}", operator.as_str())))
 }
 
@@ -303,9 +245,7 @@ pub(super) fn number_arithmetic(operator: BinaryOperator, a: Number, b: Number) 
             BinaryOperator::Multiply => x.checked_mul(y),
             _ => x.checked_rem(y),
         };
-        if let Some(result) = result {
-            return Ok(Number::Signed(result));
-        }
+        if let Some(result) = result { return Ok(Number::Signed(result)); }
     }
     let (x, y) = (a.to_f64(), b.to_f64());
     let value = match operator {
@@ -326,17 +266,11 @@ pub(super) fn text<'a>(context: &str, value: &'a Value) -> ExecutionResult<&'a s
     value.as_str().ok_or_else(|| error(format!("`{context}` expects a string, found {value:?}")))
 }
 
-pub(super) fn float(value: f64) -> ExecutionResult<Value> {
-    Value::float(value).map_err(|failure| error(failure.to_string()))
-}
+pub(super) fn float(value: f64) -> ExecutionResult<Value> { Value::float(value).map_err(|failure| error(failure.to_string())) }
 
 /// Returns an integer when a rounded float fits exactly, otherwise the float.
 pub(super) fn integral(value: f64) -> ExecutionResult<Value> {
-    if value.is_finite() && value.abs() < 9.0e15 {
-        Ok(Value::signed(value as i64))
-    } else {
-        float(value)
-    }
+    if value.is_finite() && value.abs() < 9.0e15 { Ok(Value::signed(value as i64)) } else { float(value) }
 }
 
 /// Built-in functions: variant, name, minimum and maximum argument count
@@ -394,20 +328,12 @@ functions! {
 impl Function {
     /// Position of a fiscal function's field in [`super::dates::fiscal`].
     pub(crate) const fn fiscal_field(self) -> Option<usize> {
-        match self {
-            Self::FiscalYear => Some(0),
-            Self::FiscalMonth => Some(1),
-            Self::FiscalStart => Some(2),
-            Self::FiscalEnd => Some(3),
-            _ => None,
-        }
+        match self { Self::FiscalYear => Some(0), Self::FiscalMonth => Some(1), Self::FiscalStart => Some(2), Self::FiscalEnd => Some(3), _ => None }
     }
 }
 
 impl std::fmt::Display for Function {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.as_str())
-    }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str(self.as_str()) }
 }
 
 /// Validates a function name and argument count at parse time.
@@ -434,11 +360,7 @@ pub fn check_call(name: &str, arguments: usize) -> Result<Function, String> {
 fn call(function: Function, arguments: &[Expression], fields: &dyn ExpressionFieldResolver<Value>) -> Eval {
     let value = match function {
         Function::Coalesce => {
-            for expression in arguments {
-                if let Some(value) = eval(expression, fields)?.filter(|value| !value.is_null()) {
-                    return Ok(Some(value));
-                }
-            }
+            for expression in arguments { if let Some(value) = eval(expression, fields)?.filter(|value| !value.is_null()) { return Ok(Some(value)); } }
             Value::null()
         }
         Function::Exists => Value::bool(eval(&arguments[0], fields)?.is_some()),
@@ -447,28 +369,18 @@ fn call(function: Function, arguments: &[Expression], fields: &dyn ExpressionFie
             // `case(c1, v1, c2, v2, …, [default])`: the first true condition wins.
             for pair in arguments.chunks(2) {
                 match pair {
-                    [condition, value] => {
-                        if boolean("case", &evaluate(condition, fields)?)? {
-                            return eval(value, fields);
-                        }
-                    }
+                    [condition, value] => { if boolean("case", &evaluate(condition, fields)?)? { return eval(value, fields); } }
                     [default] => return eval(default, fields),
                     _ => unreachable!("chunks of two"),
                 }
             }
             Value::null()
         }
-        Function::If => {
-            let condition = boolean("if", &evaluate(&arguments[0], fields)?)?;
-            return eval(&arguments[if condition { 1 } else { 2 }], fields);
-        }
+        Function::If => { let condition = boolean("if", &evaluate(&arguments[0], fields)?)?; return eval(&arguments[if condition { 1 } else { 2 }], fields); }
         Function::Div => {
             let (dividend, divisor) = (evaluate(&arguments[0], fields)?, evaluate(&arguments[1], fields)?);
             if number("div", &divisor).is_ok_and(|divisor| divisor.to_f64() == 0.0) {
-                return match arguments.get(2) {
-                    Some(fallback) => eval(fallback, fields),
-                    None => Ok(Some(Value::null())),
-                };
+                return match arguments.get(2) { Some(fallback) => eval(fallback, fields), None => Ok(Some(Value::null())) };
             }
             arithmetic_value(BinaryOperator::Divide, &dividend, &divisor)?
         }
@@ -482,9 +394,7 @@ fn call_eager(function: Function, arguments: &[Expression], fields: &dyn Express
     // Up to four arguments stay on the stack.
     if arguments.len() <= 4 {
         let mut values = [Value::Null, Value::Null, Value::Null, Value::Null];
-        for (slot, expression) in values.iter_mut().zip(arguments) {
-            *slot = evaluate(expression, fields)?;
-        }
+        for (slot, expression) in values.iter_mut().zip(arguments) { *slot = evaluate(expression, fields)?; }
         super::functions::call(function, &values[..arguments.len()])
     } else {
         let values = arguments.iter().map(|expression| evaluate(expression, fields)).collect::<ExecutionResult<Vec<_>>>()?;

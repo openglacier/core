@@ -29,22 +29,16 @@ pub(super) fn request_error(id: RequestId, code: impl Into<String>, message: imp
 }
 
 /// Maps a failure to a request error with `code` and the failure's message.
-pub(super) fn failed<E: Display>(id: RequestId, code: &'static str) -> impl FnOnce(E) -> Stop {
-    move |error| request_error(id, code, error.to_string())
-}
+pub(super) fn failed<E: Display>(id: RequestId, code: &'static str) -> impl FnOnce(E) -> Stop { move |error| request_error(id, code, error.to_string()) }
 
 /// [`failed`] for a function answering a [`QueryResponse`].
 pub(super) fn failure<E: Display>(id: RequestId, code: &'static str) -> impl FnOnce(E) -> QueryResponse {
     move |error| QueryResponse::request_error(id, code, error.to_string())
 }
 
-pub(super) fn auth_failed(id: RequestId) -> impl FnOnce(crate::AuthError) -> Stop {
-    failed(id, "auth.failed")
-}
+pub(super) fn auth_failed(id: RequestId) -> impl FnOnce(crate::AuthError) -> Stop { failed(id, "auth.failed") }
 
-pub(super) fn store_failed(id: RequestId) -> impl FnOnce(FileStoreError) -> Stop {
-    move |error| Stop::Reply(file_store_query_error(id, error))
-}
+pub(super) fn store_failed(id: RequestId) -> impl FnOnce(FileStoreError) -> Stop { move |error| Stop::Reply(file_store_query_error(id, error)) }
 
 /// A request that reached a handler it does not belong to.
 pub(super) fn routing_error(id: RequestId, detail: &str) -> QueryResponse {
@@ -52,9 +46,7 @@ pub(super) fn routing_error(id: RequestId, detail: &str) -> QueryResponse {
     QueryResponse::request_error(id, "operation.internal_error", format!("internal routing error: {detail}"))
 }
 
-pub(super) fn diverged(id: RequestId) -> Handled {
-    Err(routing_error(id, "handler domain and routed variant diverged").into())
-}
+pub(super) fn diverged(id: RequestId) -> Handled { Err(routing_error(id, "handler domain and routed variant diverged").into()) }
 
 pub(super) fn reply(writer: &mut Writer, id: RequestId, data: JsonValue) -> Result<(), ConnectionError> {
     write_operation_response(writer, &OperationResponse::new(id, data))
@@ -66,7 +58,7 @@ pub(super) fn reply_then_raw(writer: &Writer, id: RequestId, data: JsonValue, so
     let header = operation_response_bytes(&OperationResponse::new(id, data)).map_err(ConnectionError::Encode)?;
     let mut stream = writer.raw();
     let copied = stream.write_all(&header).and_then(|()| io::copy(source, &mut *stream)).map_err(ConnectionError::Write)?;
-    super::activity::note_bytes(header.len() + usize::try_from(copied).unwrap_or(usize::MAX));
+    super::activity::note_bytes(header.len() + crate::helpers::u64_to_usize_saturating(copied));
     Ok(copied)
 }
 
@@ -91,8 +83,7 @@ pub(super) fn authenticated_device(principal: &Principal, id: RequestId, message
 }
 
 pub(super) fn place_role(cx: Cx<'_>, identity_id: &str, place: &PlaceRecord) -> Result<PlaceRole, Stop> {
-    resolve_place_role(cx, identity_id, place)?
-        .ok_or_else(|| request_error(cx.id, "place.access_denied", "the identity does not have access to this Place"))
+    resolve_place_role(cx, identity_id, place)?.ok_or_else(|| request_error(cx.id, "place.access_denied", "the identity does not have access to this Place"))
 }
 
 /// The caller's identity and the Place `place_id`, which it manages ([`require_place_owner`]): `anonymous` and
@@ -112,9 +103,7 @@ pub(super) fn require_place_owner(cx: Cx<'_>, identity_id: &str, place: &PlaceRe
 fn ensure_routed_static_authorized(settings: &ConnectionSettings, engine: Option<&Engine>, principal: &Principal, operation: &RoutedOperation) -> Handled {
     match operation.kind().access() {
         AccessPolicy::Permission { action, resource } => {
-            let Some(engine) = engine else {
-                reject!(operation.id(), "capability.unavailable", "this operation requires the local database engine");
-            };
+            let Some(engine) = engine else { reject!(operation.id(), "capability.unavailable", "this operation requires the local database engine"); };
             ensure_authorized(settings, Cx { engine, id: operation.id() }, principal, action, resource)
         }
         AccessPolicy::Public | AccessPolicy::Authenticated | AccessPolicy::Query | AccessPolicy::DynamicPermission(_) => Ok(()),
@@ -142,9 +131,7 @@ pub(super) fn permission_granted(settings: &ConnectionSettings, engine: &Engine,
 }
 
 fn ensure_authorized(settings: &ConnectionSettings, cx: Cx<'_>, principal: &Principal, action: AuthorizationAction, resource: &str) -> Handled {
-    if permission_granted(settings, cx.engine, principal, action, resource) {
-        return Ok(());
-    }
+    if permission_granted(settings, cx.engine, principal, action, resource) { return Ok(()); }
     Err(authorization_denied(cx.id, principal, action, resource).into())
 }
 
@@ -157,11 +144,11 @@ pub(super) fn authorization_denied(id: RequestId, principal: &Principal, action:
 }
 
 pub(super) fn place_role_denied(id: RequestId, context: &ExecutionContext, action: AuthorizationAction, resource: &str) -> QueryResponse {
-    let message = format!( "Place grant {:?} is not allowed to perform {} on {:?} in Place {:?}", context.access.as_str(), action.as_str(), resource, context.place_id, );
+    let message = format!("Place grant {:?} is not allowed to perform {} on {:?} in Place {:?}", context.access.as_str(), action.as_str(), resource, context.place_id);
     QueryResponse::request_error(id, "authorization.denied", message)
 }
 
-pub(super) fn serve_connection( connection_id: u64, stream: TcpStream, engine: Option<&Engine>, operation_router: &OperationRouter, event_engine: &EventEngine, settings: &ConnectionSettings, delegation: Option<GatewayDelegation>, ) -> Result<(), ConnectionError> {
+pub(super) fn serve_connection(connection_id: u64, stream: TcpStream, engine: Option<&Engine>, operation_router: &OperationRouter, event_engine: &EventEngine, settings: &ConnectionSettings, delegation: Option<GatewayDelegation>) -> Result<(), ConnectionError> {
     // A Gateway-delegated Agent provider channel can legitimately sit idle while
     // another capability (most notably llm.generate) is working. Reusing the
     // ordinary 30s connection read timeout here caused the Core side of a DB/file
@@ -173,11 +160,7 @@ pub(super) fn serve_connection( connection_id: u64, stream: TcpStream, engine: O
     // on the outbound Agent->Gateway websocket. This keeps both ends of the
     // delegated provider session on the same lifetime policy without weakening
     // the timeout for normal client connections.
-    let connection_read_timeout = if delegation.is_some() {
-        settings.agent_provider_read_timeout
-    } else {
-        settings.read_timeout
-    };
+    let connection_read_timeout = if delegation.is_some() { settings.agent_provider_read_timeout } else { settings.read_timeout };
     stream.set_read_timeout(Some(connection_read_timeout)).map_err(ConnectionError::ConfigureSocket)?;
     stream.set_write_timeout(Some(settings.write_timeout)).map_err(ConnectionError::ConfigureSocket)?;
     stream.set_nodelay(true).map_err(ConnectionError::ConfigureSocket)?;
@@ -228,24 +211,16 @@ impl Turns {
     /// Ends the connection, keeping its first failure: the threads waiting for a turn leave, those running a request
     /// leave once it is answered.
     fn close(&self, failure: Option<ConnectionError>) {
-        if let Some(failure) = failure {
-            lock_unpoisoned(&self.failed).get_or_insert(failure);
-        }
+        if let Some(failure) = failure { lock_unpoisoned(&self.failed).get_or_insert(failure); }
         self.closed.store(true, Ordering::SeqCst);
         // No one is left to read the answers of the reads still running.
         self.cancel(None);
     }
 
     /// The token of a read about to run beside the reader as request `id`.
-    fn track(&self, id: RequestId) -> Cancel {
-        let cancel = Cancel::default();
-        lock_unpoisoned(&self.reads).push((id, cancel.clone()));
-        cancel
-    }
+    fn track(&self, id: RequestId) -> Cancel { let cancel = Cancel::default(); lock_unpoisoned(&self.reads).push((id, cancel.clone())); cancel }
 
-    fn untrack(&self, cancel: &Cancel) {
-        lock_unpoisoned(&self.reads).retain(|(_, read)| !read.same(cancel));
-    }
+    fn untrack(&self, cancel: &Cancel) { lock_unpoisoned(&self.reads).retain(|(_, read)| !read.same(cancel)); }
 
     /// Cancels the reads running as request `id`, or all of them: whether there was one.
     fn cancel(&self, id: Option<RequestId>) -> bool {
@@ -253,17 +228,12 @@ impl Turns {
     }
 
     /// [`Turns::close`] from a request running beside the reader, which is woken from its read.
-    fn fail(&self, failure: Option<ConnectionError>) {
-        self.close(failure);
-        let _ = self.socket.shutdown(std::net::Shutdown::Both);
-    }
+    fn fail(&self, failure: Option<ConnectionError>) { self.close(failure); let _ = self.socket.shutdown(std::net::Shutdown::Both); }
 
     /// Waits until no request runs beside the reader.
     fn settle(&self) {
         let mut in_flight = lock_unpoisoned(&self.in_flight);
-        while *in_flight > 0 {
-            in_flight = self.settled.wait(in_flight).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        while *in_flight > 0 { in_flight = self.settled.wait(in_flight).unwrap_or_else(std::sync::PoisonError::into_inner); }
     }
 }
 
@@ -273,12 +243,8 @@ struct Leaving<'a>(&'a Turns, bool);
 
 impl Drop for Leaving<'_> {
     fn drop(&mut self) {
-        if self.1 {
-            self.0.threads.fetch_sub(1, Ordering::SeqCst);
-        }
-        if thread::panicking() {
-            self.0.fail(None);
-        }
+        if self.1 { self.0.threads.fetch_sub(1, Ordering::SeqCst); }
+        if thread::panicking() { self.0.fail(None); }
     }
 }
 
@@ -314,9 +280,7 @@ impl<'a> Serving<'a> {
             self.turns.waiting.fetch_add(1, Ordering::SeqCst);
             let mut connection = lock_unpoisoned(&self.turns.connection);
             self.turns.waiting.fetch_sub(1, Ordering::SeqCst);
-            if self.turns.closed.load(Ordering::SeqCst) {
-                return;
-            }
+            if self.turns.closed.load(Ordering::SeqCst) { return; }
             match self.read(&mut connection, &mut payload) {
                 Ok(Some(_)) => {}
                 Ok(None) => return self.turns.close(None),
@@ -341,18 +305,12 @@ impl<'a> Serving<'a> {
                     *lock_unpoisoned(&self.turns.in_flight) += 1;
                     drop(connection);
                     let handled = crate::cancel::with(cancel.clone(), || handle_concurrent(&mut writer, &principal, connection_id, self.settings, self.engine, self.event_engine, self.delegation, authority_request.as_ref(), operation, &mut compact));
-                    if let Some(cancel) = &cancel {
-                        self.turns.untrack(cancel);
-                    }
+                    if let Some(cancel) = &cancel { self.turns.untrack(cancel); }
                     let answered = self.answer(&mut writer, connection_id, &principal, handled, &timing, 0, compact);
                     *lock_unpoisoned(&self.turns.in_flight) -= 1;
                     self.turns.settled.notify_all();
-                    if let Err(error) = answered {
-                        return self.turns.fail(Some(error));
-                    }
-                    if permit.is_some() && self.turns.waiting.load(Ordering::SeqCst) > 0 {
-                        return;
-                    }
+                    if let Err(error) = answered { return self.turns.fail(Some(error)); }
+                    if permit.is_some() && self.turns.waiting.load(Ordering::SeqCst) > 0 { return; }
                 }
                 routed => {
                     let mut wait_us = 0;
@@ -375,12 +333,8 @@ impl<'a> Serving<'a> {
     /// Whether another thread takes the next turn: one waiting for it, or one added now within [`IN_FLIGHT`] and the
     /// admission of connection threads. Otherwise the request runs on its turn, as a request that waits.
     fn relay<'scope>(self, scope: &'scope thread::Scope<'scope, '_>) -> bool where 'a: 'scope {
-        if self.turns.waiting.load(Ordering::SeqCst) > 0 {
-            return true;
-        }
-        if self.turns.threads.load(Ordering::SeqCst) >= IN_FLIGHT {
-            return false;
-        }
+        if self.turns.waiting.load(Ordering::SeqCst) > 0 { return true; }
+        if self.turns.threads.load(Ordering::SeqCst) >= IN_FLIGHT { return false; }
         let Some(permit) = self.settings.connection_admission.acquire_until(1, AdmissionPriority::Gateway, Some(Instant::now())) else { return false };
         let name = thread::current().name().unwrap_or("ogd-connection").to_owned();
         self.turns.threads.fetch_add(1, Ordering::SeqCst);
@@ -399,9 +353,7 @@ impl<'a> Serving<'a> {
                 Ok(bytes) => return Ok(Some(bytes)),
                 // An idle connection ends, unless it waits for events or for requests still running.
                 Err(ConnectionError::Read(error)) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                    if connection.events.is_none() && *lock_unpoisoned(&self.turns.in_flight) == 0 {
-                        return Ok(None);
-                    }
+                    if connection.events.is_none() && *lock_unpoisoned(&self.turns.in_flight) == 0 { return Ok(None); }
                 }
                 Err(error) => return Err(error),
             }
@@ -412,16 +364,10 @@ impl<'a> Serving<'a> {
     /// that stops it.
     fn route(self, connection_id: u64, payload: &[u8]) -> (Timing, Result<(RoutedOperation, Option<OperationRequest>), Stop>) {
         if debug::protocol_enabled() {
-            let value = rmp_serde::from_slice::<JsonValue>(payload)
-                .map(debug::redact_json)
-                .unwrap_or_else(|error| {
-                    serde_json::json!({
-                        "bytes": payload.len(),
-                        "encoding": "invalid-msgpack",
-                        "error": error.to_string(),
-                    })
+            let value = rmp_serde::from_slice::<JsonValue>(payload).map(debug::redact_json).unwrap_or_else(|error| {
+                    serde_json::json!({ "bytes": payload.len(), "encoding": "invalid-msgpack", "error": error.to_string() })
                 });
-            debug::log( DebugTopic::Protocol, Some(connection_id), format!( "< message bytes={} encoding=msgpack {}", payload.len(), value ), );
+            debug::log(DebugTopic::Protocol, Some(connection_id), format!("< message bytes={} encoding=msgpack {}", payload.len(), value));
         }
         let started = Instant::now();
         super::activity::begin();
@@ -432,7 +378,7 @@ impl<'a> Serving<'a> {
             (Some((id, routed)), _) => (Some(id), routed.map(|operation| (operation, None)).map_err(|error| QueryResponse::request_error(id, error.code(), error.to_string()).into())),
             (None, Ok(operation_request)) => {
                 let id = operation_request.id;
-                debug::log( DebugTopic::Router, Some(connection_id), format!( "request id={} op={}", id, operation_request.op ), );
+                debug::log(DebugTopic::Router, Some(connection_id), format!("request id={} op={}", id, operation_request.op));
                 super::activity::note_asked(&operation_request.data);
                 // Only an operation forwarded to the authority needs the request as it came.
                 let authority_request = crate::operation::operation_by_name(&operation_request.op).is_none_or(|entry| entry.kind.scope() == OperationScope::Authority).then(|| operation_request.clone());
@@ -444,17 +390,12 @@ impl<'a> Serving<'a> {
                     ProtocolError::UnsupportedVersion { .. } => "protocol.unsupported_version",
                     ProtocolError::MessageTooLarge { .. } => "protocol.payload_too_large",
                     ProtocolError::InvalidPayloadLength { .. } => "protocol.invalid_payload_length",
-                    ProtocolError::EmptyOperation | ProtocolError::EmptyQuery => {
-                        "protocol.invalid_message"
-                    }
-                    ProtocolError::InvalidMessagePackEncode(_)
-                    | ProtocolError::InvalidWireProjection(_)
+                    ProtocolError::EmptyOperation | ProtocolError::EmptyQuery => { "protocol.invalid_message" }
+                    ProtocolError::InvalidMessagePackEncode(_) | ProtocolError::InvalidWireProjection(_)
                     | ProtocolError::InvalidMessageKind { .. } => "protocol.invalid_message",
-                    ProtocolError::UnsafeJavaScriptInteger { .. } => {
-                        "protocol.unsafe_javascript_integer"
-                    }
+                    ProtocolError::UnsafeJavaScriptInteger { .. } => { "protocol.unsafe_javascript_integer" }
                 };
-                debug::log( DebugTopic::Protocol, Some(connection_id), format!("msgpack decode failed error={error}"), );
+                debug::log(DebugTopic::Protocol, Some(connection_id), format!("msgpack decode failed error={error}"));
                 (None, Err(QueryResponse::protocol_error(code, error.to_string()).into()))
             }
         };
@@ -477,10 +418,10 @@ impl<'a> Serving<'a> {
         let wire_us = elapsed_micros(timing.wire_started);
         let request_id = || timing.id.as_ref().map_or_else(|| "-".to_owned(), ToString::to_string);
         if debug::timing_enabled() {
-            debug::log( DebugTopic::Executor, Some(connection_id), format!( "request_id={} decode_us={} wire_us={wire_us} total_us={}", request_id(), timing.decode_us, elapsed_micros(timing.started) ), );
+            debug::log(DebugTopic::Executor, Some(connection_id), format!("request_id={} decode_us={} wire_us={wire_us} total_us={}", request_id(), timing.decode_us, elapsed_micros(timing.started)));
         }
         if self.settings.import_metrics && compact {
-            eprintln!( "ogd_import request_id={} request_bytes={} decode_us={} wire_us={} total_us={}", request_id(), timing.bytes, timing.decode_us, wire_us, elapsed_micros(timing.started), );
+            eprintln!("ogd_import request_id={} request_bytes={} decode_us={} wire_us={} total_us={}", request_id(), timing.bytes, timing.decode_us, wire_us, elapsed_micros(timing.started));
         }
         Ok(())
     }
@@ -505,9 +446,7 @@ fn concurrent(operation: &RoutedOperation) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn handle_concurrent(writer: &mut Writer, principal: &Principal, connection_id: u64, settings: &ConnectionSettings, engine: Option<&Engine>, event_engine: &EventEngine, delegation: Option<&GatewayDelegation>, authority_request: Option<&OperationRequest>, operation: RoutedOperation, compact: &mut bool) -> Handled {
     admit(settings, engine, delegation, principal, &operation)?;
-    if forwarded(writer, settings, principal, authority_request, &operation)? {
-        return Ok(());
-    }
+    if forwarded(writer, settings, principal, authority_request, &operation)? { return Ok(()); }
     crate::storage::history::with_commit_author(operation_author(principal, delegation), || match operation.execution_mode() {
         #[cfg(feature = "database")]
         ExecutionMode::Query => super::query_ops::handle_query_operation(writer, principal, connection_id, settings, engine.expect("database operation routed without db-engine"), event_engine, delegation, operation, compact),
@@ -569,9 +508,7 @@ impl Connection {
     /// Events are then filtered for whom the connection is authenticated as now.
     pub(super) fn events_see_principal(&self) {
         if let Some(events) = &self.events {
-            if let Some(seen) = lock_unpoisoned(&events.principal).as_mut() {
-                seen.clone_from(&self.authentication.principal);
-            }
+            if let Some(seen) = lock_unpoisoned(&events.principal).as_mut() { seen.clone_from(&self.authentication.principal); }
         }
     }
 }
@@ -584,16 +521,12 @@ pub(super) struct Events {
 }
 
 impl Drop for Events {
-    fn drop(&mut self) {
-        *lock_unpoisoned(&self.principal) = None;
-    }
+    fn drop(&mut self) { *lock_unpoisoned(&self.principal) = None; }
 }
 
 fn handle_operation(connection: &mut Connection, settings: &ConnectionSettings, engine: Option<&Engine>, event_engine: &EventEngine, delegation: Option<&GatewayDelegation>, authority_request: Option<&OperationRequest>, operation: RoutedOperation, compact: &mut bool) -> Handled {
     admit(settings, engine, delegation, &connection.authentication.principal, &operation)?;
-    if forwarded(&mut connection.writer, settings, &connection.authentication.principal, authority_request, &operation)? {
-        return Ok(());
-    }
+    if forwarded(&mut connection.writer, settings, &connection.authentication.principal, authority_request, &operation)? { return Ok(()); }
     // Every routed operation belongs to a compiled provider: a mode whose feature is
     // not compiled falls to the routing error.
     let author = operation_author(&connection.authentication.principal, delegation);
@@ -619,11 +552,7 @@ fn handle_operation(connection: &mut Connection, settings: &ConnectionSettings, 
 fn admit(settings: &ConnectionSettings, engine: Option<&Engine>, delegation: Option<&GatewayDelegation>, principal: &Principal, operation: &RoutedOperation) -> Handled {
     if let Some(delegation) = delegation {
         if let Some(provider) = operation.kind().provider_capability() {
-            let expected_capability = if operation.kind().scope() == OperationScope::Authority {
-                ServiceCapability::Auth.as_str()
-            } else {
-                provider.as_str()
-            };
+            let expected_capability = if operation.kind().scope() == OperationScope::Authority { ServiceCapability::Auth.as_str() } else { provider.as_str() };
             if expected_capability != delegation.capability {
                 reject!(operation.id(), "delegation.capability_mismatch", format!(
                     "delegated capability {:?} cannot execute operation {:?}; expected {:?}",

@@ -33,13 +33,10 @@ fn run(engine: &Engine, text: &str) -> (Vec<String>, bool) {
     let ast = parse(text).unwrap();
     let planned = engine.plan(&PlannerPipeline::from_ast(text, &ast).unwrap()).unwrap();
     let mut rows = Vec::new();
-    let statistics = engine
-        .stream_governed_blocking_pipeline(planned.physical(), &mut |row| {
+    let statistics = engine.stream_governed_blocking_pipeline(planned.physical(), &mut |row| {
             rows.push(format!("{} {:?}", row.id(), row.document()));
             Ok(())
-        })
-        .unwrap()
-        .expect("a governed streaming shape");
+        }).unwrap().expect("a governed streaming shape");
     (rows, statistics.strategies().contains(ExecutionStrategy::ExternalGroup))
 }
 

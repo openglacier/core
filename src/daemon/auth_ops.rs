@@ -12,7 +12,7 @@ pub(super) fn handle_authentication_operation(connection: &mut Connection, setti
     let writer = &mut connection.writer;
     match operation {
         RoutedOperation::AuthBegin(Routed { id, input: AuthBeginInput { identity_id, device_id } }) => {
-            debug::log( DebugTopic::Auth, Some(connection_id), format!("begin identity={identity_id} device={device_id}"), );
+            debug::log(DebugTopic::Auth, Some(connection_id), format!("begin identity={identity_id} device={device_id}"));
             super::policy_ops::require_identity_not_inactive(cx, &identity_id)?;
             let credential = load_device_credential(cx, &identity_id, &device_id)?;
             let challenge = authentication.begin(&credential, DEFAULT_CHALLENGE_TTL).map_err(auth_failed(id))?;
@@ -25,21 +25,16 @@ pub(super) fn handle_authentication_operation(connection: &mut Connection, setti
             super::policy_ops::require_identity_not_inactive(cx, &identity_id)?;
             let credential = load_device_credential(cx, &identity_id, &device_id)?;
             let principal = authentication.complete(&challenge_id, &signature, &credential).map_err(auth_failed(id))?;
-            debug::log( DebugTopic::Auth, Some(connection_id), format!("authenticated principal={principal:?}"), );
-            event_engine.publish_global(
-                "auth.authenticated",
-                serde_json::json!({"identityId": identity_id, "deviceId": device_id}),
-            );
+            debug::log(DebugTopic::Auth, Some(connection_id), format!("authenticated principal={principal:?}"));
+            event_engine.publish_global("auth.authenticated", serde_json::json!({"identityId": identity_id, "deviceId": device_id}));
             if settings.authenticated_keepalive && connection.events.is_none() {
                 let subscription_id = connection.subscribe(event_engine.subscribe(vec!["core.heartbeat".to_owned()]))?;
-                debug::log( DebugTopic::Events, Some(connection_id), format!("authenticated keepalive subscribed subscription_id={subscription_id}"), );
+                debug::log(DebugTopic::Events, Some(connection_id), format!("authenticated keepalive subscribed subscription_id={subscription_id}"));
             }
             reply(&mut connection.writer, id, serde_json::json!({"authenticated": true, "principal": principal}))?;
         }
         RoutedOperation::AuthEnrollBegin(Routed { id, input: AuthEnrollBeginInput { identity_id, identity_public_key, device_id, device_public_key, token } }) => {
-            if !settings.enrollment_mode.allows(token.as_deref()) {
-                reject!(id, "auth.enrollment_denied", "identity enrollment is not allowed");
-            }
+            if !settings.enrollment_mode.allows(token.as_deref()) { reject!(id, "auth.enrollment_denied", "identity enrollment is not allowed"); }
             // Commercial mode: the token names the policy the identity takes, if it has a free seat.
             let policy = match (settings.enrollment_mode.is_policy(), token.as_deref()) {
                 (true, Some(token)) => Some(super::policy_ops::enrollment_policy(cx, token)?),
@@ -93,7 +88,7 @@ pub(super) fn handle_authentication_operation(connection: &mut Connection, setti
             // A token of the pool's admin (the subscriber's) makes the new identity one of its admins.
             if enrollment.policy_id.is_some() { super::policy_ops::token_admin(cx, token_id, &enrollment.identity_id, created_at)?; }
 
-            debug::log( DebugTopic::Permission, Some(connection_id), format!( "grant identity={} action=events.subscribe resource=* source=enrollment", enrollment.identity_id ), );
+            debug::log(DebugTopic::Permission, Some(connection_id), format!("grant identity={} action=events.subscribe resource=* source=enrollment", enrollment.identity_id));
             publish_durable_event(
                 engine,
                 Audience::identities([enrollment.identity_id.clone()]),
@@ -204,9 +199,7 @@ pub(super) fn handle_authentication_operation(connection: &mut Connection, setti
             let target_device_id = client_device_id.filter(|device_id| device_id != &source_device_id).unwrap_or_else(|| source_device_id.clone());
             let (device, enrolled) = if target_device_id == source_device_id {
                 (source, false)
-            } else if let Some(device) = try_load_device_credential(cx, &portable.identity_id, &target_device_id)? {
-                (device, false)
-            } else {
+            } else if let Some(device) = try_load_device_credential(cx, &portable.identity_id, &target_device_id)? { (device, false) } else {
                 super::policy_ops::check_new_device(cx, &portable.identity_id)?;
                 let now = unix_time_millis();
                 cx.documents(insert_query("_devices", serde_json::json!({"deviceId": &target_device_id, "identityId": &portable.identity_id, "publicKey": &portable.public_key, "algorithm": "ed25519", "encoding": "spki-der", "state": "active", "sourceDeviceId": &source_device_id, "createdAt": now})))?;
@@ -222,7 +215,7 @@ pub(super) fn handle_authentication_operation(connection: &mut Connection, setti
             let bytes = identity_file::encrypt_bytes(&portable, password.as_bytes()).map_err(failed(id, "identity.encrypt_failed"))?;
             let now = unix_time_millis();
             cx.documents(insert_query("_devices", serde_json::json!({"deviceId": &portable.device_id, "identityId": identity_id, "publicKey": &portable.public_key, "algorithm": "ed25519", "encoding": "spki-der", "state": "active", "createdAt": now})))?;
-            reply(writer, id, serde_json::json!({ "file": encode_base64(&bytes), "fileName": format!("{identity_id}.ogid"), "identityId": identity_id, "deviceId": portable.device_id, }))?;
+            reply(writer, id, serde_json::json!({ "file": encode_base64(&bytes), "fileName": format!("{identity_id}.ogid"), "identityId": identity_id, "deviceId": portable.device_id }))?;
         }
         RoutedOperation::IdentityRenew(Routed { id, input: IdentityRenewInput { device_id, public_key, password } }) => {
             let (identity_id, current_device_id) = authenticated_device(&authentication.principal, id, "an authenticated identity is required to renew credentials")?;
@@ -230,9 +223,7 @@ pub(super) fn handle_authentication_operation(connection: &mut Connection, setti
                 let portable = IdentityCredential::renew(&identity_id).map_err(failed(id, "identity.generate_failed"))?;
                 let bytes = identity_file::encrypt_bytes(&portable, password.as_bytes()).map_err(failed(id, "identity.encrypt_failed"))?;
                 (portable.device_id, portable.public_key, Some(bytes))
-            } else {
-                (device_id.unwrap_or_default(), public_key.unwrap_or_default(), None)
-            };
+            } else { (device_id.unwrap_or_default(), public_key.unwrap_or_default(), None) };
             if device_id == current_device_id { reject!(id, "identity.invalid_device", "renewal requires a new device identifier"); }
             validate_ed25519_public_key(&public_key).map_err(failed(id, "identity.invalid_public_key"))?;
             let now = unix_time_millis();
@@ -267,7 +258,7 @@ pub(super) fn handle_authentication_operation(connection: &mut Connection, setti
                 reject!(id, "auth.invalid_credentials", "invalid machine access token");
             }
             let principal = authentication.establish_machine(identity_id, &access_id);
-            debug::log( DebugTopic::Auth, Some(connection_id), format!("machine access authenticated principal={principal:?}"), );
+            debug::log(DebugTopic::Auth, Some(connection_id), format!("machine access authenticated principal={principal:?}"));
             let now = unix_time_millis();
             if access.u64_field("lastUsedAt").is_none_or(|last| now.saturating_sub(last) >= MACHINE_LAST_USED_STEP_MS) {
                 let _ = cx.run(quoted!("on _machine_access | where accessId == {} | set lastUsedAt = {now}", &access_id));
@@ -349,31 +340,19 @@ pub(super) fn handle_identity_operation(writer: &mut Writer, settings: &Connecti
             if matches!(principal, Principal::Identity { device_id: current, .. } if *current == device_id) {
                 reject!(id, "device.current_revoke_forbidden", "the current device cannot be revoked; use identity.renew instead");
             }
-            let self_owned = match self_identity {
-                Some(identity_id) => try_load_device_credential(cx, identity_id, &device_id)?.is_some(),
-                None => false,
-            };
-            if !self_owned {
-                ensure_operation_resource_authorized(settings, cx, principal, OperationKind::DeviceRevoke, "_devices")?;
-            }
+            let self_owned = match self_identity { Some(identity_id) => try_load_device_credential(cx, identity_id, &device_id)?.is_some(), None => false };
+            if !self_owned { ensure_operation_resource_authorized(settings, cx, principal, OperationKind::DeviceRevoke, "_devices")?; }
             let revoked_at = revoked_at.unwrap_or_else(unix_time_millis);
             // A device revoked by its own identity is addressed within that identity.
             let owner = self_identity.filter(|_| self_owned);
-            let identity_filter = owner
-                .map(|identity_id| format!(" and identityId == {}", query_string(identity_id)))
-                .unwrap_or_default();
-            let query = format!( "on _devices | where deviceId == {}{} | set state = \"revoked\", revokedAt = {revoked_at}", query_string(&device_id), identity_filter, );
-            let audience = owner
-                .map(|identity_id| Audience::identities([identity_id.to_owned()]))
-                .unwrap_or(Audience::Global);
+            let identity_filter = owner.map(|identity_id| format!(" and identityId == {}", query_string(identity_id))).unwrap_or_default();
+            let query = format!("on _devices | where deviceId == {}{} | set state = \"revoked\", revokedAt = {revoked_at}", query_string(&device_id), identity_filter);
+            let audience = owner.map(|identity_id| Audience::identities([identity_id.to_owned()])).unwrap_or(Audience::Global);
             let payload = serde_json::json!({"deviceId": device_id, "revokedAt": revoked_at});
             let response = execute_request(engine, QueryRequest::new(id, query));
             let ok = response.is_ok();
             write_response(writer, &response)?;
-            if ok {
-                publish_durable_event(engine, audience, "device.revoked", payload.clone());
-                event_engine.publish_global("fabric.device.revoked", payload);
-            }
+            if ok { publish_durable_event(engine, audience, "device.revoked", payload.clone()); event_engine.publish_global("fabric.device.revoked", payload); }
             Ok(())
         }
         RoutedOperation::MachineAccessCreate(Routed { id, input: MachineAccessCreateInput { place_id, instance_id, name, mode } }) => {
@@ -455,9 +434,7 @@ fn machine_token() -> Result<String, String> {
 }
 
 #[cfg(feature = "auth")]
-fn machine_token_hash(token: &str) -> String {
-    crate::helpers::hex(&Sha256::digest(token.as_bytes()))
-}
+fn machine_token_hash(token: &str) -> String { crate::helpers::hex(&Sha256::digest(token.as_bytes())) }
 
 /// A machine access as its owner sees it: never its token nor the token's hash.
 #[cfg(feature = "auth")]

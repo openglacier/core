@@ -13,17 +13,7 @@ pub(crate) const MS_PER_DAY: i64 = 24 * MS_PER_HOUR;
 
 /// Calendar unit accepted by `date_trunc`, `date_add` and `date_diff`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DateUnit {
-    Year,
-    Quarter,
-    Month,
-    Week,
-    Day,
-    Hour,
-    Minute,
-    Second,
-    Millisecond,
-}
+pub enum DateUnit { Year, Quarter, Month, Week, Day, Hour, Minute, Second, Millisecond }
 
 impl DateUnit {
     /// Parses a unit name; the plural spelling is accepted too (`days`).
@@ -39,9 +29,7 @@ impl DateUnit {
             "minute" => Self::Minute,
             "second" => Self::Second,
             "millisecond" | "ms" => Self::Millisecond,
-            _ => return Err(format!(
-                "unknown date unit {text:?}; expected year, quarter, month, week, day, hour, minute, second or millisecond"
-            )),
+            _ => return Err(format!("unknown date unit {text:?}; expected year, quarter, month, week, day, hour, minute, second or millisecond")),
         })
     }
 
@@ -59,27 +47,12 @@ impl DateUnit {
     }
 
     /// Length in months of a calendar unit.
-    const fn months(self) -> Option<i64> {
-        match self {
-            Self::Year => Some(12),
-            Self::Quarter => Some(3),
-            Self::Month => Some(1),
-            _ => None,
-        }
-    }
+    const fn months(self) -> Option<i64> { match self { Self::Year => Some(12), Self::Quarter => Some(3), Self::Month => Some(1), _ => None } }
 }
 
 /// Broken-down UTC timestamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DateTime {
-    pub year: i64,
-    pub month: u32,
-    pub day: u32,
-    pub hour: u32,
-    pub minute: u32,
-    pub second: u32,
-    pub millisecond: u32,
-}
+pub struct DateTime { pub year: i64, pub month: u32, pub day: u32, pub hour: u32, pub minute: u32, pub second: u32, pub millisecond: u32 }
 
 impl DateTime {
     /// Splits epoch milliseconds into calendar fields.
@@ -102,20 +75,14 @@ impl DateTime {
     /// Epoch milliseconds of these calendar fields; `None` outside `i64`.
     #[must_use]
     pub fn to_millis(self) -> Option<i64> {
-        let time = i64::from(self.hour) * MS_PER_HOUR
-            + i64::from(self.minute) * MS_PER_MINUTE
-            + i64::from(self.second) * MS_PER_SECOND
-            + i64::from(self.millisecond);
+        let time = i64::from(self.hour) * MS_PER_HOUR + i64::from(self.minute) * MS_PER_MINUTE
+            + i64::from(self.second) * MS_PER_SECOND + i64::from(self.millisecond);
         days_from_civil(self.year, self.month, self.day).checked_mul(MS_PER_DAY)?.checked_add(time)
     }
 
-    fn date_only(self) -> Self {
-        Self { hour: 0, minute: 0, second: 0, millisecond: 0, ..self }
-    }
+    fn date_only(self) -> Self { Self { hour: 0, minute: 0, second: 0, millisecond: 0, ..self } }
 
-    fn days(self) -> i64 {
-        days_from_civil(self.year, self.month, self.day)
-    }
+    fn days(self) -> i64 { days_from_civil(self.year, self.month, self.day) }
 
     /// ISO weekday: 1 = Monday … 7 = Sunday.
     fn iso_weekday(self) -> i64 {
@@ -123,15 +90,10 @@ impl DateTime {
         (self.days() + 3).rem_euclid(7) + 1
     }
 
-    fn day_of_year(self) -> i64 {
-        self.days() - days_from_civil(self.year, 1, 1) + 1
-    }
+    fn day_of_year(self) -> i64 { self.days() - days_from_civil(self.year, 1, 1) + 1 }
 
     /// ISO-8601 week number (weeks start on Monday, week 1 holds the first Thursday).
-    fn iso_week(self) -> i64 {
-        let thursday = Self::from_millis((self.days() + 4 - self.iso_weekday()) * MS_PER_DAY);
-        (thursday.day_of_year() - 1) / 7 + 1
-    }
+    fn iso_week(self) -> i64 { let thursday = Self::from_millis((self.days() + 4 - self.iso_weekday()) * MS_PER_DAY); (thursday.day_of_year() - 1) / 7 + 1 }
 }
 
 /// Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
@@ -161,18 +123,9 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-fn is_leap_year(year: i64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
+fn is_leap_year(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
 
-fn days_in_month(year: i64, month: u32) -> u32 {
-    match month {
-        2 if is_leap_year(year) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
+fn days_in_month(year: i64, month: u32) -> u32 { match month { 2 if is_leap_year(year) => 29, 2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31 } }
 
 /// Parses an ISO-8601 timestamp into epoch milliseconds.
 ///
@@ -188,19 +141,13 @@ pub fn parse_iso(text: &str) -> Result<i64, String> {
     let (mut month, mut day) = (1, 1);
     if cursor.eat(b'-') {
         month = cursor.digits(2, 2).ok_or_else(invalid)? as u32;
-        if cursor.eat(b'-') {
-            day = cursor.digits(2, 2).ok_or_else(invalid)? as u32;
-        }
+        if cursor.eat(b'-') { day = cursor.digits(2, 2).ok_or_else(invalid)? as u32; }
     }
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
-        return Err(invalid());
-    }
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) { return Err(invalid()); }
     let (mut hour, mut minute, mut second, mut millisecond) = (0, 0, 0, 0);
     if cursor.eat(b'T') || cursor.eat(b't') || cursor.eat(b' ') {
         hour = cursor.digits(2, 2).ok_or_else(invalid)? as u32;
-        if !cursor.eat(b':') {
-            return Err(invalid());
-        }
+        if !cursor.eat(b':') { return Err(invalid()); }
         minute = cursor.digits(2, 2).ok_or_else(invalid)? as u32;
         if cursor.eat(b':') {
             second = cursor.digits(2, 2).ok_or_else(invalid)? as u32;
@@ -212,47 +159,31 @@ pub fn parse_iso(text: &str) -> Result<i64, String> {
             }
         }
     }
-    if hour > 23 || minute > 59 || second > 59 {
-        return Err(invalid());
-    }
+    if hour > 23 || minute > 59 || second > 59 { return Err(invalid()); }
     let mut offset = 0;
-    if cursor.eat(b'Z') || cursor.eat(b'z') {
-    } else if let Some(sign) = cursor.peek().filter(|byte| matches!(byte, b'+' | b'-')) {
+    if cursor.eat(b'Z') || cursor.eat(b'z') {} else if let Some(sign) = cursor.peek().filter(|byte| matches!(byte, b'+' | b'-')) {
         cursor.position += 1;
         let hours = cursor.digits(2, 2).ok_or_else(invalid)?;
         cursor.eat(b':');
         let minutes = cursor.digits(2, 2).ok_or_else(invalid)?;
         offset = (hours * 60 + minutes) * MS_PER_MINUTE * if sign == b'-' { -1 } else { 1 };
     }
-    if cursor.position != cursor.bytes.len() {
-        return Err(invalid());
-    }
+    if cursor.position != cursor.bytes.len() { return Err(invalid()); }
     let local = DateTime { year, month, day, hour, minute, second, millisecond }.to_millis().ok_or_else(invalid)?;
     local.checked_sub(offset).ok_or_else(invalid)
 }
 
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
+struct Cursor<'a> { bytes: &'a [u8], position: usize }
 
 impl Cursor<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.position).copied()
-    }
+    fn peek(&self) -> Option<u8> { self.bytes.get(self.position).copied() }
 
-    fn eat(&mut self, expected: u8) -> bool {
-        let matched = self.peek() == Some(expected);
-        self.position += usize::from(matched);
-        matched
-    }
+    fn eat(&mut self, expected: u8) -> bool { let matched = self.peek() == Some(expected); self.position += usize::from(matched); matched }
 
     /// Reads between `minimum` and `maximum` ASCII digits.
     fn digits(&mut self, minimum: usize, maximum: usize) -> Option<i64> {
         let start = self.position;
-        while self.position - start < maximum && self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
-            self.position += 1;
-        }
+        while self.position - start < maximum && self.peek().is_some_and(|byte| byte.is_ascii_digit()) { self.position += 1; }
         let text = std::str::from_utf8(&self.bytes[start..self.position]).ok()?;
         (self.position - start >= minimum).then(|| text.parse().ok()).flatten()
     }
@@ -266,10 +197,7 @@ pub fn format(millis: i64, pattern: &str) -> Result<String, String> {
     let mut output = String::with_capacity(pattern.len() + 16);
     let mut characters = pattern.chars();
     while let Some(character) = characters.next() {
-        if character != '%' {
-            output.push(character);
-            continue;
-        }
+        if character != '%' { output.push(character); continue; }
         match characters.next() {
             Some('Y') => output.push_str(&format_year(date.year)),
             Some('m') => output.push_str(&format!("{:02}", date.month)),
@@ -291,16 +219,11 @@ pub fn format(millis: i64, pattern: &str) -> Result<String, String> {
     Ok(output)
 }
 
-fn format_year(year: i64) -> String {
-    if year < 0 { format!("-{:04}", -year) } else { format!("{year:04}") }
-}
+fn format_year(year: i64) -> String { if year < 0 { format!("-{:04}", -year) } else { format!("{year:04}") } }
 
 /// Rendering of a date, `YYYY-MM-DD`, from its days since 1970-01-01.
 #[must_use]
-pub fn day_text(days: i64) -> String {
-    let (year, month, day) = civil_from_days(days);
-    format!("{}-{month:02}-{day:02}", format_year(year))
-}
+pub fn day_text(days: i64) -> String { let (year, month, day) = civil_from_days(days); format!("{}-{month:02}-{day:02}", format_year(year)) }
 
 /// The day holding an instant.
 #[must_use]
@@ -318,21 +241,15 @@ pub const EPOCH_MILLIS_FLOOR: i64 = 100_000_000_000;
 pub fn typed(text: &str) -> Option<crate::model::Value> {
     let bytes = text.as_bytes();
     let shaped = bytes.len() >= 10 && bytes[4] == b'-' && bytes[7] == b'-' && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|at| bytes[*at].is_ascii_digit());
-    if !shaped {
-        return None;
-    }
-    if bytes.len() == 10 {
-        return parse_iso(text).ok().map(|millis| crate::model::Value::date(day_of(millis)));
-    }
+    if !shaped { return None; }
+    if bytes.len() == 10 { return parse_iso(text).ok().map(|millis| crate::model::Value::date(day_of(millis))); }
     let timed = bytes.len() >= 19 && matches!(bytes[10], b'T' | b' ') && bytes[13] == b':' && bytes[16] == b':';
     timed.then(|| parse_iso(text).ok().map(crate::model::Value::timestamp)).flatten()
 }
 
 /// Canonical ISO-8601 rendering: `YYYY-MM-DDTHH:MM:SS.sssZ`.
 #[must_use]
-pub fn to_iso(millis: i64) -> String {
-    format(millis, "%FT%T.%LZ").expect("static date format is valid")
-}
+pub fn to_iso(millis: i64) -> String { format(millis, "%FT%T.%LZ").expect("static date format is valid") }
 
 /// Truncates to the start of the unit containing `millis` (weeks start on
 /// Monday); an error when that start is outside the millisecond range.
@@ -346,17 +263,14 @@ pub fn trunc(millis: i64, unit: DateUnit) -> Result<i64, String> {
         DateUnit::Quarter => DateTime { month: (date.month - 1) / 3 * 3 + 1, day: 1, ..date.date_only() }.to_millis(),
         DateUnit::Month => DateTime { day: 1, ..date.date_only() }.to_millis(),
         _ => (date.days() - (date.iso_weekday() - 1)).checked_mul(MS_PER_DAY),
-    }
-    .ok_or_else(|| "date_trunc overflows the supported range".to_owned())
+    }.ok_or_else(|| "date_trunc overflows the supported range".to_owned())
 }
 
 /// Adds `amount` units. Adding months clamps the day to the target month
 /// (`2026-01-31` + 1 month is `2026-02-28`).
 pub fn add(millis: i64, amount: i64, unit: DateUnit) -> Result<i64, String> {
     let overflow = || "date_add overflows the supported range".to_owned();
-    if let Some(length) = unit.fixed_millis() {
-        return amount.checked_mul(length).and_then(|delta| millis.checked_add(delta)).ok_or_else(overflow);
-    }
+    if let Some(length) = unit.fixed_millis() { return amount.checked_mul(length).and_then(|delta| millis.checked_add(delta)).ok_or_else(overflow); }
     let months = amount.checked_mul(unit.months().expect("calendar unit")).ok_or_else(overflow)?;
     let date = DateTime::from_millis(millis);
     let index = (date.year * 12 + i64::from(date.month) - 1).checked_add(months).ok_or_else(overflow)?;
@@ -379,10 +293,7 @@ pub fn diff(start: i64, end: i64, unit: DateUnit) -> Result<i64, String> {
         return Ok(index(to) - index(from));
     }
     let length = unit.fixed_millis().expect("non-calendar unit");
-    trunc(end, unit)?
-        .checked_sub(trunc(start, unit)?)
-        .map(|span| span / length)
-        .ok_or_else(|| "date_diff overflows the supported range".to_owned())
+    trunc(end, unit)?.checked_sub(trunc(start, unit)?).map(|span| span / length).ok_or_else(|| "date_diff overflows the supported range".to_owned())
 }
 
 /// The fiscal year holding `millis`, for a year that closes at the end of

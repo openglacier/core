@@ -29,9 +29,7 @@ impl Engine {
     /// rows get the scope's fields and must stay within its filters, as the
     /// rows of a scoped `load`.
     pub fn load(&self, collection: &str, scope: Option<DocumentScope>) -> EngineResult<EngineLoad> {
-        if collection.starts_with('_') {
-            return Err(unsupported("collection.load", "a load writes user collections only"));
-        }
+        if collection.starts_with('_') { return Err(unsupported("collection.load", "a load writes user collections only")); }
         let id = CollectionId::parse(collection).map_err(storage_engine_error)?;
         Ok(EngineLoad {
             before: Changes::changed(self.storage.as_ref(), collection),

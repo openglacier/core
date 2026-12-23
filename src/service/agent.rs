@@ -6,11 +6,7 @@
 //! `AgentCapabilityInvoker`, which lets standalone ogd use local capabilities
 //! while a fabric node delegates the same operations back through Gateway.
 
-use std::{
-    env,
-    error::Error,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{ env, error::Error, sync::atomic::{AtomicU64, Ordering} };
 
 use serde::Serialize;
 use serde_json::{json, Value as JsonValue};
@@ -90,13 +86,7 @@ Use at most one tool per turn. If a tool fails, use the error as information and
 /// Process-wide Agent configuration. It contains limits only; no conversation
 /// or run state is retained by the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentConfig {
-    pub max_steps: u32,
-    pub llm_max_tokens: u32,
-    pub synthesis_max_tokens: u32,
-    pub max_database_queries: u32,
-    pub max_tool_bytes: usize,
-}
+pub struct AgentConfig { pub max_steps: u32, pub llm_max_tokens: u32, pub synthesis_max_tokens: u32, pub max_database_queries: u32, pub max_tool_bytes: usize }
 
 impl Default for AgentConfig {
     fn default() -> Self {
@@ -149,40 +139,19 @@ pub struct AgentStatus {
 
 /// One capability result normalized for the Agent loop.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AgentCapabilityResponse {
-    pub partials: Vec<JsonValue>,
-    pub data: Option<JsonValue>,
-    pub statistics: Option<JsonValue>,
-}
+pub struct AgentCapabilityResponse { pub partials: Vec<JsonValue>, pub data: Option<JsonValue>, pub statistics: Option<JsonValue> }
 
 impl AgentCapabilityResponse {
     #[must_use]
-    pub const fn message(data: JsonValue) -> Self {
-        Self {
-            partials: Vec::new(),
-            data: Some(data),
-            statistics: None,
-        }
-    }
+    pub const fn message(data: JsonValue) -> Self { Self { partials: Vec::new(), data: Some(data), statistics: None } }
 
     #[must_use]
-    pub fn stream(partials: Vec<JsonValue>, statistics: Option<JsonValue>) -> Self {
-        Self {
-            partials,
-            data: None,
-            statistics,
-        }
-    }
+    pub fn stream(partials: Vec<JsonValue>, statistics: Option<JsonValue>) -> Self { Self { partials, data: None, statistics } }
 
     fn tool_value(&self) -> JsonValue {
         if !self.partials.is_empty() {
-            json!({
-                "items": self.partials.clone(),
-                "statistics": self.statistics.clone(),
-            })
-        } else {
-            self.data.clone().unwrap_or(JsonValue::Null)
-        }
+            json!({ "items": self.partials.clone(), "statistics": self.statistics.clone() })
+        } else { self.data.clone().unwrap_or(JsonValue::Null) }
     }
 
     fn generated_turn(&self) -> Result<AgentModelTurn, AgentError> {
@@ -190,58 +159,25 @@ impl AgentCapabilityResponse {
         let mut tool_call = None;
         for partial in &self.partials {
             match partial.str_field("type") {
-                Some("token") => {
-                    if let Some(text) = partial.str_field("text") {
-                        content.push_str(text);
-                    }
-                }
+                Some("token") => { if let Some(text) = partial.str_field("text") { content.push_str(text); } }
                 Some("toolCall") => {
-                    if tool_call.is_some() {
-                        return Err(AgentError::InvalidToolCall(
-                            "llm returned more than one tool call in a turn".to_owned(),
-                        ));
-                    }
-                    let id = partial.str_field("id")
-                        .filter(|value| !value.trim().is_empty())
-                        .ok_or_else(|| {
-                            AgentError::InvalidToolCall(
-                                "llm tool call requires a non-empty id".to_owned(),
-                            )
+                    if tool_call.is_some() { return Err(AgentError::InvalidToolCall("llm returned more than one tool call in a turn".to_owned())); }
+                    let id = partial.str_field("id").filter(|value| !value.trim().is_empty()).ok_or_else(|| {
+                            AgentError::InvalidToolCall("llm tool call requires a non-empty id".to_owned())
                         })?;
-                    let name = partial.str_field("name")
-                        .filter(|value| !value.trim().is_empty())
-                        .ok_or_else(|| {
-                            AgentError::InvalidToolCall(
-                                "llm tool call requires a non-empty name".to_owned(),
-                            )
+                    let name = partial.str_field("name").filter(|value| !value.trim().is_empty()).ok_or_else(|| {
+                            AgentError::InvalidToolCall("llm tool call requires a non-empty name".to_owned())
                         })?;
-                    let arguments = partial
-                        .get("arguments")
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    if !arguments.is_object() {
-                        return Err(AgentError::InvalidToolCall(
-                            "llm tool call arguments must be an object".to_owned(),
-                        ));
-                    }
+                    let arguments = partial.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    if !arguments.is_object() { return Err(AgentError::InvalidToolCall("llm tool call arguments must be an object".to_owned())); }
                     tool_call = Some((id.to_owned(), name.to_owned(), arguments));
                 }
                 _ => {}
             }
         }
-        if let Some((id, name, arguments)) = tool_call {
-            return Ok(AgentModelTurn::Tool {
-                id,
-                name,
-                arguments,
-                content,
-            });
-        }
+        if let Some((id, name, arguments)) = tool_call { return Ok(AgentModelTurn::Tool { id, name, arguments, content }); }
         if content.trim().is_empty() {
-            return Err(AgentError::capability(
-                "llm.generate",
-                "provider completed without emitting assistant content or a tool call",
-            ));
+            return Err(AgentError::capability("llm.generate", "provider completed without emitting assistant content or a tool call"));
         }
         Ok(AgentModelTurn::Final(content))
     }
@@ -252,11 +188,7 @@ impl AgentCapabilityResponse {
 /// The Agent never chooses local vs remote providers; the ogd host supplies an
 /// implementation that preserves the inherited execution/delegation scope.
 pub trait AgentCapabilityInvoker {
-    fn invoke(
-        &mut self,
-        operation: &str,
-        data: JsonValue,
-    ) -> Result<AgentCapabilityResponse, AgentError>;
+    fn invoke(&mut self, operation: &str, data: JsonValue) -> Result<AgentCapabilityResponse, AgentError>;
 
     /// What changes when the data these queries read change in the Agent's Place (the engine's change tokens of the
     /// collections they read, views included), to keep what was computed from them; `None` when this invoker cannot
@@ -295,10 +227,7 @@ impl AgentError {
 
     #[must_use]
     pub fn capability(operation: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::Capability {
-            operation: operation.into(),
-            message: message.into(),
-        }
+        Self::Capability { operation: operation.into(), message: message.into() }
     }
 }
 
@@ -306,23 +235,13 @@ impl Error for AgentError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentRunStats {
-    pub steps: u32,
-    pub llm_calls: u32,
-    pub tool_calls: u32,
-}
+pub struct AgentRunStats { pub steps: u32, pub llm_calls: u32, pub tool_calls: u32 }
 
 #[derive(Debug, Clone)]
-pub struct AgentService {
-    config: AgentConfig,
-}
+pub struct AgentService { config: AgentConfig }
 
 impl AgentService {
-    pub fn from_environment() -> Result<Self, AgentError> {
-        Ok(Self {
-            config: AgentConfig::from_environment()?,
-        })
-    }
+    pub fn from_environment() -> Result<Self, AgentError> { Ok(Self { config: AgentConfig::from_environment()? }) }
 
     #[must_use]
     pub fn status(&self) -> AgentStatus {
@@ -346,32 +265,23 @@ impl AgentService {
         }
     }
 
-    pub fn run<F>( &self, input: &AgentRunInput, invoker: &mut dyn AgentCapabilityInvoker, emit: F, ) -> Result<AgentRunStats, AgentError> where F: FnMut(JsonValue) -> bool, {
+    pub fn run<F>(&self, input: &AgentRunInput, invoker: &mut dyn AgentCapabilityInvoker, emit: F) -> Result<AgentRunStats, AgentError> where F: FnMut(JsonValue) -> bool {
         self.run_in(input, None, invoker, emit)
     }
 
     /// [`Self::run`] with the model of the Place as `reader` reads it (the one `agent.app` keeps, `None`: no model): what
     /// its Apps define that the question names goes into the system message, and `database.indicators` reads it.
-    pub fn run_in<F>( &self, input: &AgentRunInput, reader: Option<&str>, invoker: &mut dyn AgentCapabilityInvoker, mut emit: F, ) -> Result<AgentRunStats, AgentError> where F: FnMut(JsonValue) -> bool, {
+    pub fn run_in<F>(&self, input: &AgentRunInput, reader: Option<&str>, invoker: &mut dyn AgentCapabilityInvoker, mut emit: F) -> Result<AgentRunStats, AgentError> where F: FnMut(JsonValue) -> bool {
         let max_steps = input.max_steps.unwrap_or(self.config.max_steps);
         if max_steps == 0 || max_steps > self.config.max_steps {
-            return Err(AgentError::Configuration(format!(
-                "maxSteps must be between 1 and {}",
-                self.config.max_steps
-            )));
+            return Err(AgentError::Configuration(format!("maxSteps must be between 1 and {}", self.config.max_steps)));
         }
         // Keep planning/tool turns compact, but allow a larger final-answer
         // budget by default. An explicit request maxTokens remains a hard cap
         // for every turn, including synthesis.
         let max_tokens = input.max_tokens.unwrap_or(self.config.llm_max_tokens);
-        let synthesis_max_tokens = input
-            .max_tokens
-            .unwrap_or(self.config.synthesis_max_tokens);
-        if max_tokens == 0 || synthesis_max_tokens == 0 {
-            return Err(AgentError::Configuration(
-                "maxTokens must be greater than zero".to_owned(),
-            ));
-        }
+        let synthesis_max_tokens = input.max_tokens.unwrap_or(self.config.synthesis_max_tokens);
+        if max_tokens == 0 || synthesis_max_tokens == 0 { return Err(AgentError::Configuration("maxTokens must be greater than zero".to_owned())); }
 
         let model = reader.and_then(|reader| crate::service::generate::place_model_for(invoker, reader, &input.context.place_id).ok());
         let question = input.messages.iter().rev().find(|message| message.role.eq_ignore_ascii_case("user")).map_or("", |message| message.content.as_str());
@@ -387,8 +297,7 @@ impl AgentService {
         }
         let tools = agent_tools();
         let required_tool_on_first_turn = explicit_required_tool(&input.messages);
-        let minimum_database_queries = minimum_database_queries_for_request(&input.messages)
-            .min(self.config.max_database_queries);
+        let minimum_database_queries = minimum_database_queries_for_request(&input.messages).min(self.config.max_database_queries);
         let mut synthesize_next = false;
         let mut database_analysis_mode = false;
         let mut database_description_succeeded = false;
@@ -398,11 +307,7 @@ impl AgentService {
         let mut pending_database_pair: Option<(usize, String)> = None;
         let mut calls = Vec::<(String, JsonValue, u32)>::new();
 
-        let mut stats = AgentRunStats {
-            steps: 0,
-            llm_calls: 0,
-            tool_calls: 0,
-        };
+        let mut stats = AgentRunStats { steps: 0, llm_calls: 0, tool_calls: 0 };
         let llm_cache_key = new_agent_llm_cache_key();
 
         for step in 1..=max_steps {
@@ -412,73 +317,41 @@ impl AgentService {
             // The last step answers from what the tools returned: a run never ends without an answer.
             let synthesis_turn = synthesize_next || (step == max_steps && step > 1);
             synthesize_next = false;
-            let mandatory_database_query_turn = !synthesis_turn
-                && database_analysis_mode
-                && database_description_succeeded
-                && database_query_calls < minimum_database_queries;
+            let mandatory_database_query_turn = !synthesis_turn && database_analysis_mode
+                && database_description_succeeded && database_query_calls < minimum_database_queries;
             // A turn the model may answer in has the answer's budget: a call stops well before it, an answer was cut at 512.
             let (tool_choice, turn_tools, turn_max_tokens) = if synthesis_turn {
-                (
-                    LlmToolChoice::None,
-                    Vec::new(),
-                    synthesis_max_tokens,
-                )
+                (LlmToolChoice::None, Vec::new(), synthesis_max_tokens)
             } else if mandatory_database_query_turn {
-                (
-                    LlmToolChoice::Required,
-                    tools
-                        .iter()
-                        .filter(|tool| tool.name == "database.query")
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                    max_tokens,
-                )
+                (LlmToolChoice::Required, tools.iter().filter(|tool| tool.name == "database.query").cloned().collect::<Vec<_>>(), max_tokens)
             } else if database_analysis_mode {
                 (
                     LlmToolChoice::Auto,
-                    tools
-                        .iter()
-                        .filter(|tool| {
+                    tools.iter().filter(|tool| {
                             if database_description_succeeded {
                                 matches!(tool.name.as_str(), "database.query" | "database.search" | "database.indicators")
                             } else {
                                 matches!(tool.name.as_str(), "database.describe" | "database.links" | "database.query" | "database.search" | "database.indicators")
                             }
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>(),
+                        }).cloned().collect::<Vec<_>>(),
                     synthesis_max_tokens,
                 )
             } else if step == 1 {
                 match required_tool_on_first_turn {
                     Some(required_tool) => (
                         LlmToolChoice::Required,
-                        tools
-                            .iter()
-                            .filter(|tool| tool.name == required_tool)
-                            .cloned()
-                            .collect::<Vec<_>>(),
+                        tools.iter().filter(|tool| tool.name == required_tool).cloned().collect::<Vec<_>>(),
                         max_tokens,
                     ),
                     None => (LlmToolChoice::Auto, tools.clone(), synthesis_max_tokens),
                 }
-            } else {
-                (LlmToolChoice::Auto, tools.clone(), synthesis_max_tokens)
-            };
+            } else { (LlmToolChoice::Auto, tools.clone(), synthesis_max_tokens) };
 
             // The answer turn has no tool: models that saw calls before write one anyway, as text (Gemma 4).
             let turn_directive = if synthesis_turn { Some(SYNTHESIS_DIRECTIVE) } else { mandatory_database_query_turn.then_some(
-                if required_database_query_retries == 0 {
-                    REQUIRED_DATABASE_QUERY_DIRECTIVE
-                } else {
-                    REQUIRED_DATABASE_QUERY_RETRY_DIRECTIVE
-                },
+                if required_database_query_retries == 0 { REQUIRED_DATABASE_QUERY_DIRECTIVE } else { REQUIRED_DATABASE_QUERY_RETRY_DIRECTIVE },
             ) };
-            let llm_messages = messages_with_database_evidence(
-                &messages,
-                &database_evidence,
-                turn_directive,
-            );
+            let llm_messages = messages_with_database_evidence(&messages, &database_evidence, turn_directive);
             // The start every run shares, its system message and this turn's tools, while no evidence is added to it.
             let seed = database_evidence.is_empty().then(|| seed_of(&llm_messages[0].content, &turn_tools));
             let llm_response = invoke_llm_with_adaptive_budget(
@@ -498,8 +371,7 @@ impl AgentService {
                 AgentModelTurn::Final(content) => {
                     if mandatory_database_query_turn {
                         if required_database_query_retries < MAX_REQUIRED_DATABASE_QUERY_RETRIES {
-                            required_database_query_retries =
-                                required_database_query_retries.saturating_add(1);
+                            required_database_query_retries = required_database_query_retries.saturating_add(1);
                             database_analysis_mode = true;
                             continue;
                         }
@@ -508,26 +380,13 @@ impl AgentService {
                             MAX_REQUIRED_DATABASE_QUERY_RETRIES
                         )));
                     }
-                    emit_or_cancel(
-                        &mut emit,
-                        json!({
-                            "type":"message",
-                            "role":"assistant",
-                            "content":content,
-                        }),
-                    )?;
+                    emit_or_cancel(&mut emit, json!({ "type":"message", "role":"assistant", "content":content }))?;
                     return Ok(stats);
                 }
-                AgentModelTurn::Tool {
-                    id,
-                    name,
-                    arguments,
-                    content,
-                } => {
+                AgentModelTurn::Tool { id, name, arguments, content } => {
                     if mandatory_database_query_turn && name != "database.query" {
                         if required_database_query_retries < MAX_REQUIRED_DATABASE_QUERY_RETRIES {
-                            required_database_query_retries =
-                                required_database_query_retries.saturating_add(1);
+                            required_database_query_retries = required_database_query_retries.saturating_add(1);
                             database_analysis_mode = true;
                             continue;
                         }
@@ -536,20 +395,9 @@ impl AgentService {
                             MAX_REQUIRED_DATABASE_QUERY_RETRIES
                         )));
                     }
-                    if name == "database.query" {
-                        required_database_query_retries = 0;
-                    }
+                    if name == "database.query" { required_database_query_retries = 0; }
                     stats.tool_calls = stats.tool_calls.saturating_add(1);
-                    emit_or_cancel(
-                        &mut emit,
-                        json!({
-                            "type":"toolCall",
-                            "step":step,
-                            "id":id,
-                            "name":name,
-                            "arguments":arguments,
-                        }),
-                    )?;
+                    emit_or_cancel(&mut emit, json!({ "type":"toolCall", "step":step, "id":id, "name":name, "arguments":arguments }))?;
 
                     // The same call again gives the same result: Gemma 4 looped on one search and one query until the step limit.
                     let repeated = calls.iter().find(|(earlier, given, _)| *earlier == name && *given == arguments).map(|(_, _, at)| *at);
@@ -566,25 +414,12 @@ impl AgentService {
                         }
                     };
                     let database_tool = matches!(name.as_str(), "database.describe" | "database.links" | "database.query" | "database.search" | "database.indicators");
-                    let tool_context_bytes = if database_tool {
-                        self.config.max_tool_bytes.min(DATABASE_ACTIVE_TOOL_BYTES)
-                    } else {
+                    let tool_context_bytes = if database_tool { self.config.max_tool_bytes.min(DATABASE_ACTIVE_TOOL_BYTES) } else {
                         self.config.max_tool_bytes
                     };
                     let tool_text = bounded_tool_text(&tool_value, tool_context_bytes);
-                    let compact_database_evidence = database_tool.then(|| {
-                        database_evidence_entry(&name, &arguments, &tool_value)
-                    });
-                    emit_or_cancel(
-                        &mut emit,
-                        json!({
-                            "type":"toolResult",
-                            "step":step,
-                            "id":id,
-                            "name":name,
-                            "result": tool_value.clone(),
-                        }),
-                    )?;
+                    let compact_database_evidence = database_tool.then(|| { database_evidence_entry(&name, &arguments, &tool_value) });
+                    emit_or_cancel(&mut emit, json!({ "type":"toolResult", "step":step, "id":id, "name":name, "result": tool_value.clone() }))?;
 
                     if database_tool {
                         if let Some((pair_start, evidence)) = pending_database_pair.take() {
@@ -603,22 +438,11 @@ impl AgentService {
                     messages.push(LlmMessageInput {
                         role: "assistant".to_owned(),
                         content,
-                        tool_calls: vec![LlmToolCallInput {
-                            id: id.clone(),
-                            name: name.clone(),
-                            arguments,
-                        }],
+                        tool_calls: vec![LlmToolCallInput { id: id.clone(), name: name.clone(), arguments }],
                         tool_call_id: None,
                     });
-                    messages.push(LlmMessageInput {
-                        role: "tool".to_owned(),
-                        content: tool_text,
-                        tool_calls: Vec::new(),
-                        tool_call_id: Some(id),
-                    });
-                    if let Some(evidence) = compact_database_evidence {
-                        pending_database_pair = Some((pair_start, evidence));
-                    }
+                    messages.push(LlmMessageInput { role: "tool".to_owned(), content: tool_text, tool_calls: Vec::new(), tool_call_id: Some(id) });
+                    if let Some(evidence) = compact_database_evidence { pending_database_pair = Some((pair_start, evidence)); }
                     if tool_succeeded {
                         match name.as_str() {
                             "database.query" => {
@@ -626,37 +450,22 @@ impl AgentService {
                                 if database_query_calls >= self.config.max_database_queries {
                                     database_analysis_mode = false;
                                     synthesize_next = true;
-                                } else {
-                                    database_analysis_mode = true;
-                                }
+                                } else { database_analysis_mode = true; }
                             }
                             "database.describe" => {
                                 database_description_succeeded = true;
-                                if required_tool_on_first_turn == Some("database.describe")
-                                    && minimum_database_queries == 0
-                                {
+                                if required_tool_on_first_turn == Some("database.describe") && minimum_database_queries == 0 {
                                     database_analysis_mode = false;
                                     synthesize_next = true;
-                                } else {
-                                    database_analysis_mode = true;
-                                }
+                                } else { database_analysis_mode = true; }
                             }
                             "database.links" | "database.search" | "database.indicators" => database_analysis_mode = true,
                             "database.collections" => {
-                                if step == 1
-                                    && required_tool_on_first_turn == Some("database.collections")
-                                {
-                                    synthesize_next = true;
-                                } else {
-                                    database_analysis_mode = true;
-                                }
+                                if step == 1 && required_tool_on_first_turn == Some("database.collections")
+                                { synthesize_next = true; } else { database_analysis_mode = true; }
                             }
-                            "files.list" => {
-                                synthesize_next = true;
-                            }
-                            _ => {
-                                synthesize_next = true;
-                            }
+                            "files.list" => { synthesize_next = true; }
+                            _ => { synthesize_next = true; }
                         }
                     }
                 }
@@ -673,10 +482,8 @@ fn new_agent_llm_cache_key() -> String {
     format!("agent-{}-{unix_nanos}-{sequence}", std::process::id())
 }
 
-fn messages_with_database_evidence( messages: &[LlmMessageInput], evidence: &[String], turn_directive: Option<&str>, ) -> Vec<LlmMessageInput> {
-    let mut projected = if evidence.is_empty() {
-        messages.to_vec()
-    } else {
+fn messages_with_database_evidence(messages: &[LlmMessageInput], evidence: &[String], turn_directive: Option<&str>) -> Vec<LlmMessageInput> {
+    let mut projected = if evidence.is_empty() { messages.to_vec() } else {
         let mut projected = Vec::with_capacity(messages.len() + if turn_directive.is_some() { 1 } else { 0 });
         if let Some((first, rest)) = messages.split_first() {
             let mut system = first.clone();
@@ -690,12 +497,7 @@ fn messages_with_database_evidence( messages: &[LlmMessageInput], evidence: &[St
     };
 
     if let Some(directive) = turn_directive {
-        projected.push(LlmMessageInput {
-            role: "user".to_owned(),
-            content: directive.to_owned(),
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-        });
+        projected.push(LlmMessageInput { role: "user".to_owned(), content: directive.to_owned(), tool_calls: Vec::new(), tool_call_id: None });
     }
     projected
 }
@@ -708,11 +510,8 @@ fn database_evidence_entry(name: &str, arguments: &JsonValue, value: &JsonValue)
 
 fn push_database_evidence(evidence: &mut Vec<String>, entry: String) {
     evidence.push(entry);
-    while evidence.len() > 1
-        && evidence.iter().map(String::len).sum::<usize>() > DATABASE_EVIDENCE_TOTAL_BYTES
-    {
-        evidence.remove(0);
-    }
+    while evidence.len() > 1 && evidence.iter().map(String::len).sum::<usize>() > DATABASE_EVIDENCE_TOTAL_BYTES
+    { evidence.remove(0); }
 
     if evidence.iter().map(String::len).sum::<usize>() > DATABASE_EVIDENCE_TOTAL_BYTES {
         let last = evidence.pop().unwrap_or_default();
@@ -737,7 +536,7 @@ pub fn warm_request() -> JsonValue {
 #[derive(Clone, Copy)]
 struct LlmCall<'a> { cache_key: &'a str, cache_seed: Option<&'a str>, background: bool }
 
-fn invoke_llm_with_adaptive_budget( invoker: &mut dyn AgentCapabilityInvoker, messages: &[LlmMessageInput], tools: &[LlmToolDefinition], tool_choice: LlmToolChoice, max_tokens: u32, adaptive: bool, call: LlmCall<'_>, stats: &mut AgentRunStats, draft: &mut dyn FnMut(String) -> bool) -> Result<AgentCapabilityResponse, AgentError> {
+fn invoke_llm_with_adaptive_budget(invoker: &mut dyn AgentCapabilityInvoker, messages: &[LlmMessageInput], tools: &[LlmToolDefinition], tool_choice: LlmToolChoice, max_tokens: u32, adaptive: bool, call: LlmCall<'_>, stats: &mut AgentRunStats, draft: &mut dyn FnMut(String) -> bool) -> Result<AgentCapabilityResponse, AgentError> {
     let LlmCall { cache_key, cache_seed, background } = call;
     let mut budget = max_tokens;
     let mut working_messages = messages.to_vec();
@@ -758,24 +557,15 @@ fn invoke_llm_with_adaptive_budget( invoker: &mut dyn AgentCapabilityInvoker, me
         match invoker.invoke_drafting("llm.generate", request, draft) {
             Ok(response) => return Ok(response),
             Err(error) if adaptive => {
-                if let Some(reduced) = reduced_context_budget(&error, budget) {
-                    budget = reduced;
-                    continue;
-                }
+                if let Some(reduced) = reduced_context_budget(&error, budget) { budget = reduced; continue; }
 
                 // If the prompt itself no longer fits, reducing maxTokens cannot help.
                 // Progressively compact only database-derived context and retry.
-                if context_overflow(&error).is_some()
-                    && emergency_level < DATABASE_EMERGENCY_TOOL_BYTES.len()
-                    && compact_database_context_for_retry(
+                if context_overflow(&error).is_some() && emergency_level < DATABASE_EMERGENCY_TOOL_BYTES.len() && compact_database_context_for_retry(
                         &mut working_messages,
                         DATABASE_EMERGENCY_EVIDENCE_BYTES[emergency_level],
                         DATABASE_EMERGENCY_TOOL_BYTES[emergency_level],
-                    )
-                {
-                    emergency_level += 1;
-                    continue;
-                }
+                    ) { emergency_level += 1; continue; }
 
                 return Err(error);
             }
@@ -785,71 +575,43 @@ fn invoke_llm_with_adaptive_budget( invoker: &mut dyn AgentCapabilityInvoker, me
 }
 
 fn context_overflow(error: &AgentError) -> Option<(u64, u64)> {
-    let AgentError::Capability { operation, message } = error else {
-        return None;
-    };
-    if operation != "llm.generate"
-        || !message.contains("prompt plus generation budget requires")
-        || !message.contains("context size is")
-    {
-        return None;
-    }
-    Some((
-        number_after(message, "requires ")?,
-        number_after(message, "context size is ")?,
-    ))
+    let AgentError::Capability { operation, message } = error else { return None; };
+    if operation != "llm.generate" || !message.contains("prompt plus generation budget requires") || !message.contains("context size is") { return None; }
+    Some((number_after(message, "requires ")?, number_after(message, "context size is ")?))
 }
 
 fn reduced_context_budget(error: &AgentError, current_budget: u32) -> Option<u32> {
     let (required, context_size) = context_overflow(error)?;
     let overflow = required.checked_sub(context_size)?;
-    if overflow == 0 {
-        return None;
-    }
+    if overflow == 0 { return None; }
     let overflow = u32::try_from(overflow).ok()?;
     let available = current_budget.checked_sub(overflow)?;
-    let reduced = available
-        .saturating_sub(CONTEXT_BUDGET_RETRY_MARGIN_TOKENS)
-        .max(1);
+    let reduced = available.saturating_sub(CONTEXT_BUDGET_RETRY_MARGIN_TOKENS).max(1);
     (reduced < current_budget).then_some(reduced)
 }
 
-fn compact_database_context_for_retry( messages: &mut [LlmMessageInput], max_evidence_bytes: usize, max_tool_bytes: usize, ) -> bool {
+fn compact_database_context_for_retry(messages: &mut [LlmMessageInput], max_evidence_bytes: usize, max_tool_bytes: usize) -> bool {
     let mut changed = false;
 
     if let Some(system) = messages.first_mut() {
         if let Some(prefix_index) = system.content.find(DATABASE_EVIDENCE_PREFIX) {
             let evidence_start = prefix_index + DATABASE_EVIDENCE_PREFIX.len();
             let current = &system.content[evidence_start..];
-            let replacement = if max_evidence_bytes == 0 {
-                "[older database evidence omitted to fit the model context]".to_owned()
-            } else {
+            let replacement = if max_evidence_bytes == 0 { "[older database evidence omitted to fit the model context]".to_owned() } else {
                 truncate_utf8(current, max_evidence_bytes).to_owned()
             };
-            if replacement != current {
-                system.content.truncate(evidence_start);
-                system.content.push_str(&replacement);
-                changed = true;
-            }
+            if replacement != current { system.content.truncate(evidence_start); system.content.push_str(&replacement); changed = true; }
         }
     }
 
     for index in 1..messages.len() {
-        if !messages[index].role.eq_ignore_ascii_case("tool") {
-            continue;
-        }
-        let is_database_tool = messages
-            .get(index.saturating_sub(1))
-            .and_then(|message| message.tool_calls.first())
+        if !messages[index].role.eq_ignore_ascii_case("tool") { continue; }
+        let is_database_tool = messages.get(index.saturating_sub(1)).and_then(|message| message.tool_calls.first())
             .map(|call| matches!(call.name.as_str(), "database.describe" | "database.links" | "database.query" | "database.search" | "database.indicators"))
             .unwrap_or(false);
-        if !is_database_tool || messages[index].content.len() <= max_tool_bytes {
-            continue;
-        }
+        if !is_database_tool || messages[index].content.len() <= max_tool_bytes { continue; }
         let original_bytes = messages[index].content.len();
-        let marker = format!(
-            "[OpenGlacier database result compacted for context retry; previousBytes={original_bytes}]\n"
-        );
+        let marker = format!("[OpenGlacier database result compacted for context retry; previousBytes={original_bytes}]\n");
         let available = max_tool_bytes.saturating_sub(marker.len());
         let preview = truncate_utf8(&messages[index].content, available).to_owned();
         messages[index].content = format!("{marker}{preview}");
@@ -861,11 +623,7 @@ fn compact_database_context_for_retry( messages: &mut [LlmMessageInput], max_evi
 
 fn number_after(text: &str, marker: &str) -> Option<u64> {
     let tail = text.split_once(marker)?.1;
-    let digits = tail
-        .chars()
-        .skip_while(|character| !character.is_ascii_digit())
-        .take_while(|character| character.is_ascii_digit())
-        .collect::<String>();
+    let digits = tail.chars().skip_while(|character| !character.is_ascii_digit()).take_while(|character| character.is_ascii_digit()).collect::<String>();
     (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
 }
 
@@ -895,20 +653,10 @@ fn conversation(messages: &[LlmMessageInput]) -> Vec<LlmMessageInput> {
 }
 
 fn minimum_database_queries_for_request(messages: &[LlmMessageInput]) -> u32 {
-    let Some(message) = messages
-        .iter()
-        .rev()
-        .find(|message| message.role.eq_ignore_ascii_case("user"))
-    else {
-        return 0;
-    };
+    let Some(message) = messages.iter().rev().find(|message| message.role.eq_ignore_ascii_case("user")) else { return 0; };
     let text = message.content.to_lowercase();
-    let collection_reference = text.contains("collection")
-        || text.contains("table")
-        || text.contains("data_");
-    if !collection_reference {
-        return 0;
-    }
+    let collection_reference = text.contains("collection") || text.contains("table") || text.contains("data_");
+    if !collection_reference { return 0; }
 
     let detailed_intent = [
         "détaill", "detail", "statistic", "statistique", "stats",
@@ -916,27 +664,18 @@ fn minimum_database_queries_for_request(messages: &[LlmMessageInput]) -> u32 {
         "frequence", "values", "valeurs", "unique", "distinct", "groupement",
         "fréquences", "frequences", "moyenne", "average", "median", "médiane",
         "mediane", "minimum", "maximum",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle));
-    if detailed_intent {
-        return 2;
-    }
+    ].iter().any(|needle| text.contains(needle));
+    if detailed_intent { return 2; }
 
     let summary_intent = [
         "synthèse", "synthese", "summary", "overview", "résumé", "resume",
         "analyse", "analysis", "analyze", "profil", "profile",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle));
+    ].iter().any(|needle| text.contains(needle));
     u32::from(summary_intent)
 }
 
 fn explicit_required_tool(messages: &[LlmMessageInput]) -> Option<&'static str> {
-    let message = messages
-        .iter()
-        .rev()
-        .find(|message| message.role.eq_ignore_ascii_case("user"))?;
+    let message = messages.iter().rev().find(|message| message.role.eq_ignore_ascii_case("user"))?;
     let text = message.content.to_lowercase();
 
     let describe_intent = [
@@ -947,87 +686,41 @@ fn explicit_required_tool(messages: &[LlmMessageInput]) -> Option<&'static str> 
         "frequency", "fréquence", "frequence", "values", "valeurs", "unique",
         "distinct", "quelles données", "quelles donnees", "what data",
         "which data", "données présentes", "donnees presentes", "data present",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle));
+    ].iter().any(|needle| text.contains(needle));
     let links_intent = ["lien entre", "liens entre", "relation", "relié", "relie", "jointure", "join", "link between", "links between", "related to", "relate", "refer", "réfère", "référence", "reference", "renvoie", "pointe vers", "points to"]
         .iter().any(|needle| text.contains(needle));
-    if links_intent {
-        return Some("database.links");
-    }
-    let collection_reference = text.contains("collection")
-        || text.contains("table")
-        || text.contains("data_");
-    if describe_intent && collection_reference {
-        return Some("database.describe");
-    }
+    if links_intent { return Some("database.links"); }
+    let collection_reference = text.contains("collection") || text.contains("table") || text.contains("data_");
+    if describe_intent && collection_reference { return Some("database.describe"); }
 
     let list_intent = [
         "list", "show", "display", "available", "which", "what",
         "liste", "lister", "montre", "montrer", "affiche", "afficher",
         "disponib", "quelles", "quels", "énum", "enum", "existe", "exist",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle));
-    if !list_intent {
-        return None;
-    }
+    ].iter().any(|needle| text.contains(needle));
+    if !list_intent { return None; }
 
-    let collection_intent = text.contains("tables")
-        || text.contains("tableaux")
-        || text.contains("collections")
-        || (text.contains("collection")
-            && ["available", "disponib", "quelles", "which", "exist", "existe"]
-                .iter()
-                .any(|needle| text.contains(needle)))
-        || (text.contains("table")
-            && ["available", "disponib", "quelles", "which", "exist", "existe"]
-                .iter()
-                .any(|needle| text.contains(needle)));
-    let file_intent = [
-        "files", "folders", "directories", "fichiers", "dossiers",
-        "répertoires", "repertoires",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle));
+    let collection_intent = text.contains("tables") || text.contains("tableaux") || text.contains("collections") || (text.contains("collection")
+            && ["available", "disponib", "quelles", "which", "exist", "existe"].iter().any(|needle| text.contains(needle))) || (text.contains("table")
+            && ["available", "disponib", "quelles", "which", "exist", "existe"].iter().any(|needle| text.contains(needle)));
+    let file_intent = ["files", "folders", "directories", "fichiers", "dossiers", "répertoires", "repertoires"].iter().any(|needle| text.contains(needle));
 
-    match (collection_intent, file_intent) {
-        (true, false) => Some("database.collections"),
-        (false, true) => Some("files.list"),
-        _ => None,
-    }
+    match (collection_intent, file_intent) { (true, false) => Some("database.collections"), (false, true) => Some("files.list"), _ => None }
 }
 
-fn emit_or_cancel<F>(emit: &mut F, value: JsonValue) -> Result<(), AgentError> where F: FnMut(JsonValue) -> bool, {
-    if emit(value) {
-        Ok(())
-    } else {
-        Err(AgentError::Cancelled)
-    }
+fn emit_or_cancel<F>(emit: &mut F, value: JsonValue) -> Result<(), AgentError> where F: FnMut(JsonValue) -> bool {
+    if emit(value) { Ok(()) } else { Err(AgentError::Cancelled) }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum AgentModelTurn {
-    Tool {
-        id: String,
-        name: String,
-        arguments: JsonValue,
-        content: String,
-    },
-    Final(String),
-}
+enum AgentModelTurn { Tool { id: String, name: String, arguments: JsonValue, content: String }, Final(String) }
 
 fn agent_tools() -> Vec<LlmToolDefinition> {
     vec![
         LlmToolDefinition {
             name: "database.collections".to_owned(),
-            description: "List application database collections (tables) visible in the inherited execution scope."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false,
-            }),
+            description: "List application database collections (tables) visible in the inherited execution scope.".to_owned(),
+            parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
         LlmToolDefinition {
             name: "database.describe".to_owned(),
@@ -1077,9 +770,7 @@ fn agent_tools() -> Vec<LlmToolDefinition> {
             description: "Find where a name, code or word appears in the Place: the text values of every collection (each with its collection, field and rows), collection names, file names and file text. Call it with the name the user gives (a client, product, supplier, account, activity) to learn which collection and field hold it and how it is written, before querying, and before saying it is absent: a code in the data rarely reads as the user writes it. A placeholder (X, Y) is not a name: never search it.".to_owned(),
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "text": {"type": "string", "description": "The name or words to find, as the user wrote them, for example `ABC`."}
-                },
+                "properties": { "text": {"type": "string", "description": "The name or words to find, as the user wrote them, for example `ABC`."} },
                 "required": ["text"],
                 "additionalProperties": false,
             }),
@@ -1102,24 +793,16 @@ fn agent_tools() -> Vec<LlmToolDefinition> {
             description: "List files and folders in the inherited AppInstance. parentId is null for the root or a folder id returned by an earlier files.list call.".to_owned(),
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "parentId": {
-                        "type": ["string", "null"],
-                        "description": "Folder id to list, or null for the root."
-                    }
-                },
+                "properties": { "parentId": { "type": ["string", "null"], "description": "Folder id to list, or null for the root." } },
                 "additionalProperties": false,
             }),
         },
     ]
 }
 
-fn invoke_agent_tool( invoker: &mut dyn AgentCapabilityInvoker, name: &str, arguments: JsonValue, context: &RequestedExecutionContext, ) -> Result<JsonValue, AgentError> {
+fn invoke_agent_tool(invoker: &mut dyn AgentCapabilityInvoker, name: &str, arguments: JsonValue, context: &RequestedExecutionContext) -> Result<JsonValue, AgentError> {
     let (operation, mut data) = tool_operation(name, arguments)?;
-    if operation == "place.links" {
-        data["placeId"] = context.place_id.clone().into();
-        data["appInstanceId"] = context.app_instance_id.clone().into();
-    }
+    if operation == "place.links" { data["placeId"] = context.place_id.clone().into(); data["appInstanceId"] = context.app_instance_id.clone().into(); }
     if operation == "place.search" { data["placeId"] = context.place_id.clone().into(); }
     let value = invoker.invoke(operation, data.clone())?.tool_value();
     if operation == "place.links" { if let Some(out) = links_with_nearest(invoker, data, &value)? { return Ok(out); } }
@@ -1331,14 +1014,8 @@ fn links_evidence(value: &JsonValue) -> JsonValue {
 }
 
 pub(crate) fn response_documents(response: &AgentCapabilityResponse) -> Vec<&JsonValue> {
-    if !response.partials.is_empty() {
-        return response.partials.iter().collect();
-    }
-    match response.data.as_ref() {
-        Some(JsonValue::Array(items)) => items.iter().collect(),
-        Some(value @ JsonValue::Object(_)) => vec![value],
-        _ => Vec::new(),
-    }
+    if !response.partials.is_empty() { return response.partials.iter().collect(); }
+    match response.data.as_ref() { Some(JsonValue::Array(items)) => items.iter().collect(), Some(value @ JsonValue::Object(_)) => vec![value], _ => Vec::new() }
 }
 
 /// A collection the Agent may name: valid, not a system one.
@@ -1348,15 +1025,13 @@ fn agent_collection(name: &str) -> Result<String, AgentError> {
     Ok(collection.as_str().to_owned())
 }
 
-fn tool_operation( name: &str, arguments: JsonValue, ) -> Result<(&'static str, JsonValue), AgentError> {
+fn tool_operation(name: &str, arguments: JsonValue) -> Result<(&'static str, JsonValue), AgentError> {
     match name {
         "database.collections" => Ok(("collections.list", json!({"stats": false}))),
         "database.describe" => {
             let collection = arguments.str_field("collection").map(str::trim).unwrap_or_default();
             let collection = CollectionId::parse(collection).map_err(|error| AgentError::InvalidToolCall(format!("database.describe collection is invalid: {error}")))?;
-            if collection.as_str().starts_with('_') {
-                return Err(AgentError::ToolDenied("database.describe cannot access system collections".to_owned()));
-            }
+            if collection.as_str().starts_with('_') { return Err(AgentError::ToolDenied("database.describe cannot access system collections".to_owned())); }
             Ok(("collections.describe", json!({"collection": collection.as_str()})))
         }
         "database.links" => {
@@ -1370,18 +1045,10 @@ fn tool_operation( name: &str, arguments: JsonValue, ) -> Result<(&'static str, 
             Ok(("place.links", data))
         }
         "database.query" => {
-            let query = arguments.str_field("query")
-                .ok_or_else(|| {
-                    AgentError::InvalidToolCall(
-                        "database.query requires arguments.query".to_owned(),
-                    )
-                })?
-                .trim();
-            if query.is_empty() {
-                return Err(AgentError::InvalidToolCall(
-                    "database.query query must not be empty".to_owned(),
-                ));
-            }
+            let query = arguments.str_field("query").ok_or_else(|| {
+                    AgentError::InvalidToolCall("database.query requires arguments.query".to_owned())
+                })?.trim();
+            if query.is_empty() { return Err(AgentError::InvalidToolCall("database.query query must not be empty".to_owned())); }
             validate_read_only_query(query)?;
             Ok(("query.execute", json!({"query": query, "readOnly": true})))
         }
@@ -1395,47 +1062,23 @@ fn tool_operation( name: &str, arguments: JsonValue, ) -> Result<(&'static str, 
             Ok(("place.search", json!({"text": text, "limit": SEARCH_HITS})))
         }
         "files.list" => {
-            let parent_id = arguments
-                .get("parentId")
-                .cloned()
-                .unwrap_or(JsonValue::Null);
+            let parent_id = arguments.get("parentId").cloned().unwrap_or(JsonValue::Null);
             if !parent_id.is_null() && !parent_id.is_string() {
-                return Err(AgentError::InvalidToolCall(
-                    "files.list parentId must be null or a string".to_owned(),
-                ));
+                return Err(AgentError::InvalidToolCall("files.list parentId must be null or a string".to_owned()));
             }
             Ok(("file.list", json!({"parentId": parent_id})))
         }
-        other => Err(AgentError::ToolDenied(format!(
-            "tool {other:?} is not available to the Agent"
-        ))),
+        other => Err(AgentError::ToolDenied(format!("tool {other:?} is not available to the Agent"))),
     }
 }
 
 fn validate_read_only_query(query: &str) -> Result<(), AgentError> {
-    let access = QueryAccess::analyze(query)
-        .map_err(|error| AgentError::InvalidToolCall(format!("invalid database query: {error}")))?;
-    if access.collection.starts_with('_') {
-        return Err(AgentError::ToolDenied(
-            "database.query cannot access system collections".to_owned(),
-        ));
-    }
-    let ast = parse_query(query)
-        .map_err(|error| AgentError::InvalidToolCall(format!("invalid database query: {error}")))?;
-    let plan = Planner::new()
-        .plan_ast(query, &ast)
-        .map_err(|error| AgentError::InvalidToolCall(format!("invalid database query: {error}")))?;
-    if plan.is_write() {
-        return Err(AgentError::ToolDenied(
-            "database.query accepts read-only queries only".to_owned(),
-        ));
-    }
-    if plan.operators().iter().any(|operator| {
-        matches!(
-            operator,
-            PhysicalOperator::Custom { stage: Some(crate::query::Stage::Sample), .. }
-        )
-    }) {
+    let access = QueryAccess::analyze(query).map_err(|error| AgentError::InvalidToolCall(format!("invalid database query: {error}")))?;
+    if access.collection.starts_with('_') { return Err(AgentError::ToolDenied("database.query cannot access system collections".to_owned())); }
+    let ast = parse_query(query).map_err(|error| AgentError::InvalidToolCall(format!("invalid database query: {error}")))?;
+    let plan = Planner::new().plan_ast(query, &ast).map_err(|error| AgentError::InvalidToolCall(format!("invalid database query: {error}")))?;
+    if plan.is_write() { return Err(AgentError::ToolDenied("database.query accepts read-only queries only".to_owned())); }
+    if plan.operators().iter().any(|operator| { matches!(operator, PhysicalOperator::Custom { stage: Some(crate::query::Stage::Sample), .. }) }) {
         return Err(AgentError::ToolDenied(
             "database.query sample is disabled for the Agent because the current engine may materialize the full candidate set before sampling; use `limit N` for bounded examples".to_owned(),
         ));
@@ -1451,11 +1094,9 @@ fn with_absent_measures(name: &str, arguments: &JsonValue, mut value: JsonValue)
         return value;
     }
     let (Some(query), Some(items)) = (arguments.str_field("query"), value.get("items").and_then(JsonValue::as_array)) else { return value };
-    let absent = query.split('|').map(str::trim)
-        .filter(|stage| ["sum ", "avg ", "min ", "max "].iter().any(|word| stage.starts_with(word)))
+    let absent = query.split('|').map(str::trim).filter(|stage| ["sum ", "avg ", "min ", "max "].iter().any(|word| stage.starts_with(word)))
         .filter_map(|stage| stage.rsplit_once(" as ").map(|(_, alias)| alias.trim()))
-        .filter(|alias| !items.is_empty() && items.iter().all(|item| item.get(*alias).is_none()))
-        .collect::<Vec<_>>();
+        .filter(|alias| !items.is_empty() && items.iter().all(|item| item.get(*alias).is_none())).collect::<Vec<_>>();
     if name == "database.query" && !absent.is_empty() {
         value["warning"] = json!(format!("no row holds the field of the measure(s) {}: they are absent, not zero. Check the field names with database.describe.", absent.join(", ")));
     }
@@ -1472,10 +1113,7 @@ fn with_collection_facts(invoker: &mut dyn AgentCapabilityInvoker, name: &str, a
         "database.describe" if value.u64_field("documents") == Some(0) => arguments.str_field("collection").map(str::trim),
         _ => None,
     };
-    if let Some(warning) = named.and_then(|collection| unknown_collection(invoker, collection)) {
-        value["warning"] = json!(warning);
-        return value;
-    }
+    if let Some(warning) = named.and_then(|collection| unknown_collection(invoker, collection)) { value["warning"] = json!(warning); return value; }
     let Some(query) = arguments.str_field("query").filter(|_| name == "database.query") else { return value };
     let warned = value.get("warning").is_some();
     let stages = query.split('|').map(str::trim).collect::<Vec<_>>();
@@ -1536,38 +1174,22 @@ fn recoverable_tool_error(name: &str, error: &AgentError) -> JsonValue {
         ),
         _ => None,
     };
-    json!({
-        "ok": false,
-        "error": {
-            "code": error.code(),
-            "message": error.to_string(),
-        },
-        "hint": hint,
-    })
+    json!({ "ok": false, "error": { "code": error.code(), "message": error.to_string() }, "hint": hint })
 }
 
 fn bounded_tool_text(value: &JsonValue, max_bytes: usize) -> String {
     let serialized = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
-    if serialized.len() <= max_bytes {
-        return serialized;
-    }
+    if serialized.len() <= max_bytes { return serialized; }
 
-    let header = format!(
-        "[OpenGlacier tool result truncated for LLM context; originalBytes={}]\n",
-        serialized.len()
-    );
-    if header.len() >= max_bytes {
-        return truncate_utf8(&header, max_bytes).to_owned();
-    }
+    let header = format!("[OpenGlacier tool result truncated for LLM context; originalBytes={}]\n", serialized.len());
+    if header.len() >= max_bytes { return truncate_utf8(&header, max_bytes).to_owned(); }
     let preview_bytes = max_bytes - header.len();
     format!("{header}{}", truncate_utf8(&serialized, preview_bytes))
 }
 
 fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     let mut end = max_bytes.min(text.len());
-    while !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
+    while !text.is_char_boundary(end) { end = end.saturating_sub(1); }
     &text[..end]
 }
 
@@ -1576,35 +1198,18 @@ mod tests {
     use super::*;
 
     #[derive(Debug, Default)]
-    struct FakeInvoker {
-        calls: Vec<String>,
-        tool_requests: Vec<JsonValue>,
-        llm_outputs: Vec<Vec<JsonValue>>,
-        llm_requests: Vec<JsonValue>,
-    }
+    struct FakeInvoker { calls: Vec<String>, tool_requests: Vec<JsonValue>, llm_outputs: Vec<Vec<JsonValue>>, llm_requests: Vec<JsonValue> }
 
     impl AgentCapabilityInvoker for FakeInvoker {
-        fn invoke(
-            &mut self,
-            operation: &str,
-            data: JsonValue,
-        ) -> Result<AgentCapabilityResponse, AgentError> {
+        fn invoke(&mut self, operation: &str, data: JsonValue) -> Result<AgentCapabilityResponse, AgentError> {
             self.calls.push(operation.to_owned());
             match operation {
-                "llm.generate" => {
-                    self.llm_requests.push(data);
-                    Ok(AgentCapabilityResponse::stream(
-                        self.llm_outputs.remove(0),
-                        None,
-                    ))
-                }
+                "llm.generate" => { self.llm_requests.push(data); Ok(AgentCapabilityResponse::stream(self.llm_outputs.remove(0), None)) }
                 "query.execute" if data.str_field("query").is_some_and(|query| query.starts_with("on view finance.indicators |")) => { self.tool_requests.push(data.clone()); Ok(AgentCapabilityResponse::stream(vec![json!({"entity": "Div A", "version": null, "dio": 0.0, "cos_abs": 59_042_666.8}), json!({"entity": "Div E", "dio": 641.77, "cos_abs": 10_876_281.2})], None)) }
                 "query.execute" if data.str_field("query").is_some_and(|query| query.contains("missing")) => Err(AgentError::capability("query.execute", "field path \"missing\" is missing")),
                 "query.execute" => Ok(AgentCapabilityResponse::stream(
                     match data.str_field("query") {
-                        Some(query) if query.ends_with("| count") => {
-                            vec![json!({"count":2})]
-                        }
+                        Some(query) if query.ends_with("| count") => { vec![json!({"count":2})] }
                         _ => vec![json!({"name":"Ada"})],
                     },
                     None,
@@ -1629,12 +1234,7 @@ mod tests {
 
     fn request() -> AgentRunInput {
         AgentRunInput {
-            messages: vec![LlmMessageInput {
-                role: "user".to_owned(),
-                content: "Who is there?".to_owned(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            }],
+            messages: vec![LlmMessageInput { role: "user".to_owned(), content: "Who is there?".to_owned(), tool_calls: Vec::new(), tool_call_id: None }],
             context: crate::RequestedExecutionContext {
                 place_id: "place-1".to_owned(),
                 app_instance_id: Some("app-1".to_owned()),
@@ -1647,16 +1247,16 @@ mod tests {
         }
     }
 
-    #[test] fn status_is_ready_and_stateless() { let service = AgentService { config: AgentConfig::default(), }; let status = service.status(); assert!(status.ready); assert!(status.stateless); assert!(status.tools.contains(&"database.query")); }
-    #[test] fn the_warmed_start_is_the_one_a_first_turn_seeds() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Hello"})]], llm_requests: Vec::new(), }; service.run(&request(), &mut invoker, |_| true).unwrap(); let (first, warm) = (invoker.llm_requests.remove(0), warm_request()); assert_eq!((&first["messages"][0], &first["tools"], &first["cacheSeed"]), (&warm["messages"][0], &warm["tools"], &warm["cacheSeed"])); }
-    #[test] fn every_run_starts_with_the_same_seeded_system_message() { let service = AgentService { config: AgentConfig::default(), }; let first = |question: &str| { let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Hello"})]], llm_requests: Vec::new(), }; let mut input = request(); input.messages[0].content = question.to_owned(); service.run(&input, &mut invoker, |_| true).unwrap(); invoker.llm_requests.remove(0) }; let (one, two) = (first("Bonjour"), first("Quel est le chiffre d'affaires ?")); assert_eq!(one["messages"][0], two["messages"][0]); assert!(one["cacheSeed"].as_str().is_some_and(|seed| seed.starts_with("agent:")) && one["cacheSeed"] == two["cacheSeed"] && one["cacheKey"] != two["cacheKey"]); }
-    #[test] fn direct_answer_needs_only_one_llm_call() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Hello"})]], llm_requests: Vec::new(), }; let mut events = Vec::new(); let stats = service .run(&request(), &mut invoker, |event| { events.push(event); true }) .unwrap(); assert_eq!(stats.llm_calls, 1); assert_eq!(stats.tool_calls, 0); assert_eq!(invoker.calls, vec!["llm.generate"]); assert!(events.iter().any(|event| { event.str_field("type") == Some("message") && event.str_field("content") == Some("Hello") })); }
-    #[test] fn native_tool_call_round_trips_as_assistant_and_tool_messages() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | limit 1"} })], vec![json!({"type":"token","text":"Ada"})], ], llm_requests: Vec::new(), }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.llm_calls, 2); assert_eq!(stats.tool_calls, 1); assert_eq!( invoker.calls, vec!["llm.generate", "query.execute", "llm.generate"] ); let first = &invoker.llm_requests[0]; assert_eq!( first.array_field("tools").map(Vec::len), Some(7) ); let first_cache_key = first.str_field("cacheKey").unwrap(); assert!(first_cache_key.starts_with("agent-")); let second = &invoker.llm_requests[1]; assert_eq!( second.str_field("cacheKey"), Some(first_cache_key) ); assert_eq!( second.str_field("toolChoice"), Some("auto") ); assert_eq!( second.array_field("tools").map(Vec::len), Some(5) ); assert_eq!( second.u64_field("maxTokens"), Some(u64::from(DEFAULT_SYNTHESIS_MAX_TOKENS)) ); let second_messages = second.array_field("messages") .unwrap(); let assistant = &second_messages[second_messages.len() - 2]; assert_eq!( assistant.str_field("role"), Some("assistant") ); assert_eq!( assistant.array_field("toolCalls") .and_then(|calls| calls.first()) .and_then(|call| call.get("id")) .and_then(JsonValue::as_str), Some("call-1") ); let tool = &second_messages[second_messages.len() - 1]; assert_eq!(tool.str_field("role"), Some("tool")); assert_eq!( tool.str_field("toolCallId"), Some("call-1") ); }
+    #[test] fn status_is_ready_and_stateless() { let service = AgentService { config: AgentConfig::default() }; let status = service.status(); assert!(status.ready); assert!(status.stateless); assert!(status.tools.contains(&"database.query")); }
+    #[test] fn the_warmed_start_is_the_one_a_first_turn_seeds() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Hello"})]], llm_requests: Vec::new() }; service.run(&request(), &mut invoker, |_| true).unwrap(); let (first, warm) = (invoker.llm_requests.remove(0), warm_request()); assert_eq!((&first["messages"][0], &first["tools"], &first["cacheSeed"]), (&warm["messages"][0], &warm["tools"], &warm["cacheSeed"])); }
+    #[test] fn every_run_starts_with_the_same_seeded_system_message() { let service = AgentService { config: AgentConfig::default() }; let first = |question: &str| { let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Hello"})]], llm_requests: Vec::new() }; let mut input = request(); input.messages[0].content = question.to_owned(); service.run(&input, &mut invoker, |_| true).unwrap(); invoker.llm_requests.remove(0) }; let (one, two) = (first("Bonjour"), first("Quel est le chiffre d'affaires ?")); assert_eq!(one["messages"][0], two["messages"][0]); assert!(one["cacheSeed"].as_str().is_some_and(|seed| seed.starts_with("agent:")) && one["cacheSeed"] == two["cacheSeed"] && one["cacheKey"] != two["cacheKey"]); }
+    #[test] fn direct_answer_needs_only_one_llm_call() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Hello"})]], llm_requests: Vec::new() }; let mut events = Vec::new(); let stats = service.run(&request(), &mut invoker, |event| { events.push(event); true }).unwrap(); assert_eq!(stats.llm_calls, 1); assert_eq!(stats.tool_calls, 0); assert_eq!(invoker.calls, vec!["llm.generate"]); assert!(events.iter().any(|event| { event.str_field("type") == Some("message") && event.str_field("content") == Some("Hello") })); }
+    #[test] fn native_tool_call_round_trips_as_assistant_and_tool_messages() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | limit 1"} })], vec![json!({"type":"token","text":"Ada"})]], llm_requests: Vec::new() }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.llm_calls, 2); assert_eq!(stats.tool_calls, 1); assert_eq!(invoker.calls, vec!["llm.generate", "query.execute", "llm.generate"]); let first = &invoker.llm_requests[0]; assert_eq!(first.array_field("tools").map(Vec::len), Some(7)); let first_cache_key = first.str_field("cacheKey").unwrap(); assert!(first_cache_key.starts_with("agent-")); let second = &invoker.llm_requests[1]; assert_eq!(second.str_field("cacheKey"), Some(first_cache_key)); assert_eq!(second.str_field("toolChoice"), Some("auto")); assert_eq!(second.array_field("tools").map(Vec::len), Some(5)); assert_eq!(second.u64_field("maxTokens"), Some(u64::from(DEFAULT_SYNTHESIS_MAX_TOKENS))); let second_messages = second.array_field("messages").unwrap(); let assistant = &second_messages[second_messages.len() - 2]; assert_eq!(assistant.str_field("role"), Some("assistant")); assert_eq!(assistant.array_field("toolCalls").and_then(|calls| calls.first()).and_then(|call| call.get("id")).and_then(JsonValue::as_str), Some("call-1")); let tool = &second_messages[second_messages.len() - 1]; assert_eq!(tool.str_field("role"), Some("tool")); assert_eq!(tool.str_field("toolCallId"), Some("call-1")); }
     #[test] fn database_query_uses_gateway_canonical_read_only_payload() { let (operation, data) = tool_operation("database.query", json!({"query":"on people | limit 1"})).unwrap(); assert_eq!(operation, "query.execute"); assert_eq!(data.str_field("query"), Some("on people | limit 1")); assert_eq!(data.bool_field("readOnly"), Some(true)); assert!(data.get("read_only").is_none()); }
-    #[test] fn mutating_query_is_denied_before_capability_call() { let error = tool_operation("database.query", json!({"query":"on people | delete"})) .unwrap_err(); assert!(matches!(error, AgentError::ToolDenied(_))); }
-    #[test] fn sample_query_is_denied_before_capability_call() { let error = tool_operation("database.query", json!({"query":"on people | sample 5"})) .unwrap_err(); assert!(matches!(error, AgentError::ToolDenied(_))); assert!(error.to_string().contains("limit N")); }
-    #[test] fn database_query_tool_teaches_native_pipeline_syntax() { let tool = agent_tools() .into_iter() .find(|tool| tool.name == "database.query") .expect("database.query tool"); assert!(tool.description.contains("NOT SQL")); assert!(tool.description.contains("on <collection>")); let query_description = tool .parameters .get("properties") .and_then(|value| value.get("query")) .and_then(|value| value.get("description")) .and_then(JsonValue::as_str) .expect("query parameter description"); assert!(query_description.contains("on data_mtpzvkpt_fam | limit 20")); assert!(query_description.contains("Do not send SQL")); }
-    #[test] fn invalid_query_is_returned_to_model_for_retry() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"{'select': ['*'], 'from': 'people'}"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | limit 20"} })], vec![json!({"type":"token","text":"Ada"})], ], llm_requests: Vec::new(), }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.llm_calls, 3); assert_eq!(stats.tool_calls, 2); assert_eq!( invoker.calls, vec!["llm.generate", "llm.generate", "query.execute", "llm.generate"] ); let retry_messages = invoker.llm_requests[1].array_field("messages") .expect("retry messages"); let tool_message = retry_messages.last().expect("tool error message"); assert_eq!(tool_message.str_field("role"), Some("tool")); let content = tool_message.str_field("content") .expect("tool error content"); assert!(content.contains("native OpenGlacier pipeline DSL")); assert!(content.contains("database.describe")); }
+    #[test] fn mutating_query_is_denied_before_capability_call() { let error = tool_operation("database.query", json!({"query":"on people | delete"})).unwrap_err(); assert!(matches!(error, AgentError::ToolDenied(_))); }
+    #[test] fn sample_query_is_denied_before_capability_call() { let error = tool_operation("database.query", json!({"query":"on people | sample 5"})).unwrap_err(); assert!(matches!(error, AgentError::ToolDenied(_))); assert!(error.to_string().contains("limit N")); }
+    #[test] fn database_query_tool_teaches_native_pipeline_syntax() { let tool = agent_tools().into_iter().find(|tool| tool.name == "database.query").expect("database.query tool"); assert!(tool.description.contains("NOT SQL")); assert!(tool.description.contains("on <collection>")); let query_description = tool.parameters.get("properties").and_then(|value| value.get("query")).and_then(|value| value.get("description")).and_then(JsonValue::as_str).expect("query parameter description"); assert!(query_description.contains("on data_mtpzvkpt_fam | limit 20")); assert!(query_description.contains("Do not send SQL")); }
+    #[test] fn invalid_query_is_returned_to_model_for_retry() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"{'select': ['*'], 'from': 'people'}"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | limit 20"} })], vec![json!({"type":"token","text":"Ada"})]], llm_requests: Vec::new() }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.llm_calls, 3); assert_eq!(stats.tool_calls, 2); assert_eq!(invoker.calls, vec!["llm.generate", "llm.generate", "query.execute", "llm.generate"]); let retry_messages = invoker.llm_requests[1].array_field("messages").expect("retry messages"); let tool_message = retry_messages.last().expect("tool error message"); assert_eq!(tool_message.str_field("role"), Some("tool")); let content = tool_message.str_field("content").expect("tool error content"); assert!(content.contains("native OpenGlacier pipeline DSL")); assert!(content.contains("database.describe")); }
     #[test] fn a_described_collection_names_every_field_first_and_its_dates_as_days() { let out = describe_evidence(&json!({"collection":"sales","documents":2,"fields":[{"path":"date","role":"time","types":{"number":2},"distinct":1,"empty":0,"range":[1546300800000.0,1669852800000.0],"top":[[1669852800000.0,2]]},{"path":"client","role":"axis","types":{"string":2,"null":1},"distinct":2,"empty":1,"shape":"A9","labels":[{"field":"name"}],"top":[["C1",1]]},{"path":"revenue","role":"measure","types":{"number":2},"distinct":2,"empty":0}]})); assert_eq!(out["fields"], "date (time), client (axis), revenue (measure)"); assert_eq!(out["profile"], json!(["date: time, number, milliseconds since 1970 (`to_date(date) as day` gives the day), 1 distinct, from 2019-01-01 to 2022-12-01, top 2022-12-01 (2)", "client: axis, string, 1 empty, 2 distinct, shape A9, named by name, top C1 (1)", "revenue: measure, number, 2 distinct"])); assert_eq!(out["documents"], 2); }
     #[test] fn the_conversation_keeps_the_last_question_and_the_latest_turns_that_fit() { let message = |role: &str, content: String| LlmMessageInput { role: role.into(), content, tool_calls: vec![], tool_call_id: None }; let turns = (0..6).flat_map(|turn| [message("user", format!("q{turn}")), message("assistant", "a".repeat(2000))]).chain([message("user", "last".into())]).collect::<Vec<_>>(); let kept = conversation(&turns); assert_eq!(kept.last().unwrap().content, "last"); assert_eq!(kept[0].role, "user"); assert!(kept.len() < turns.len() && kept.len() % 2 == 1); assert!(kept.iter().filter(|message| message.role == "assistant").all(|message| message.content.len() <= EARLIER_ANSWER_BYTES + 3)); assert_eq!(kept[kept.len() - 3].content, "q5"); assert_eq!(conversation(&turns[12..]).len(), 1); }
     fn finance_model() -> crate::service::generate::PlaceModel {
@@ -1675,33 +1275,33 @@ mod tests {
     #[test] fn a_running_balance_summed_over_dates_is_flagged_with_the_last_date() { let mut invoker = FakeInvoker::default(); let summed = with_collection_facts(&mut invoker, "database.query", &json!({"query":"on s | where account == \"607\" | group | by entity | sum balance as b | end"}), json!({"items":[{"entity":"A","b":3.0}]}), &run_context()); assert!(summed.str_field("warning").is_some_and(|warning| warning.contains("balance is a running balance") && warning.contains("where date == \"2022-12-01\""))); assert!(with_collection_facts(&mut invoker, "database.query", &json!({"query":"on s | where date == \"2022-12-01\" | group | by entity | sum balance as b | end"}), json!({"items":[{"entity":"A","b":3.0}]}), &run_context()).get("warning").is_none()); assert!(with_collection_facts(&mut invoker, "database.query", &json!({"query":"on s | group | by entity | sum revenue as r | end"}), json!({"items":[{"entity":"A","r":3.0}]}), &run_context()).get("warning").is_none()); assert!(describe_evidence(&json!({"fields": [{"path": "balance", "role": "measure", "types": {"number": 3}, "aggregate": "last"}]}))["profile"][0].as_str().unwrap().contains("never sum it over dates")); }
     #[test] fn a_total_tells_the_period_its_rows_run_over_and_a_missing_measure_the_fields() { let mut invoker = FakeInvoker::default(); let total = with_collection_facts(&mut invoker, "database.query", &json!({"query":"on s | group | by 0 as all | sum revenue as ca | end"}), json!({"items":[{"all":0,"ca":3.0}]}), &run_context()); assert_eq!(total["period"], json!("the rows run over s.date from 2019-01-01 to 2022-12-01: a sum over them covers that whole period, not a year; say so, or filter one year")); assert!(total.get("fields").is_none()); let missing = with_collection_facts(&mut invoker, "database.query", &json!({"query":"on s | group | by to_date(date) as day | sum amount as total | end"}), json!({"items":[{"day":"2019-01-01"}], "warning":"absent"}), &run_context()); assert_eq!(missing["fields"], json!("date (time), revenue (measure), balance (measure)")); assert!(missing.get("period").is_none()); assert_eq!(with_collection_facts(&mut invoker, "database.query", &json!({"query":"on s | group | by k | sum v as v | end"}), json!({"items":[]}), &run_context()), json!({"items":[]})); assert!(with_collection_facts(&mut invoker, "database.query", &json!({"query":"on s | group | by entity | sum revenue as r | end"}), json!({"items":[{"entity":"A","r":3.0}]}), &run_context())["period"].as_str().is_some_and(|period| period.starts_with("the rows run over s.date from 2019-01-01 to 2022-12-01"))); }
     #[test] fn a_measure_no_row_holds_is_flagged() { let value = with_absent_measures("database.query", &json!({"query":"on s | group | by 0 as all | sum amount as total | sum revenue as ca | end"}), json!({"items":[{"all":0,"ca":3.0}]})); assert!(value.str_field("warning").is_some_and(|warning| warning.contains("total") && !warning.contains("ca"))); assert!(with_absent_measures("database.query", &json!({"query":"on s | group | by k | sum v as v | end"}), json!({"items":[]})).get("warning").is_none()); assert!(with_absent_measures("database.describe", &json!({"collection":"receivables"}), json!({"documents":0,"fields":[]})).str_field("warning").is_some_and(|warning| warning.contains("database.collections"))); }
-    #[test] fn a_failed_query_is_returned_to_model_for_retry() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | where missing == 1"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | limit 20"} })], vec![json!({"type":"token","text":"Ada"})], ], llm_requests: Vec::new(), }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.llm_calls, 3); assert_eq!(stats.tool_calls, 2); assert_eq!( invoker.calls, vec!["llm.generate", "query.execute", "llm.generate", "query.execute", "llm.generate"] ); let retry_messages = invoker.llm_requests[1].array_field("messages") .expect("retry messages"); let tool_message = retry_messages.last().expect("tool error message"); assert_eq!(tool_message.str_field("role"), Some("tool")); let content = tool_message.str_field("content") .expect("tool error content"); assert!(content.contains("agent.capability_failed") && content.contains("is missing") && content.contains("database.describe")); }
-    #[test] fn summary_request_requires_collection_description_first() { let service = AgentService { config: AgentConfig::default(), }; let mut input = request(); input.messages[0].content = "Fais moi une synthèse de la table data_people".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })]], llm_requests: Vec::new(), }; let result = service.run(&input, &mut invoker, |event| { event.str_field("type") != Some("toolCall") }); assert!(matches!(result, Err(AgentError::Cancelled))); assert_eq!( invoker.llm_requests[0].str_field("toolChoice"), Some("required") ); assert_eq!( invoker.llm_requests[0].array_field("tools") .and_then(|tools| tools.first()) .and_then(|tool| tool.get("name")) .and_then(JsonValue::as_str), Some("database.describe") ); }
+    #[test] fn a_failed_query_is_returned_to_model_for_retry() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | where missing == 1"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | limit 20"} })], vec![json!({"type":"token","text":"Ada"})]], llm_requests: Vec::new() }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.llm_calls, 3); assert_eq!(stats.tool_calls, 2); assert_eq!(invoker.calls, vec!["llm.generate", "query.execute", "llm.generate", "query.execute", "llm.generate"]); let retry_messages = invoker.llm_requests[1].array_field("messages").expect("retry messages"); let tool_message = retry_messages.last().expect("tool error message"); assert_eq!(tool_message.str_field("role"), Some("tool")); let content = tool_message.str_field("content").expect("tool error content"); assert!(content.contains("agent.capability_failed") && content.contains("is missing") && content.contains("database.describe")); }
+    #[test] fn summary_request_requires_collection_description_first() { let service = AgentService { config: AgentConfig::default() }; let mut input = request(); input.messages[0].content = "Fais moi une synthèse de la table data_people".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })]], llm_requests: Vec::new() }; let result = service.run(&input, &mut invoker, |event| { event.str_field("type") != Some("toolCall") }); assert!(matches!(result, Err(AgentError::Cancelled))); assert_eq!(invoker.llm_requests[0].str_field("toolChoice"), Some("required")); assert_eq!(invoker.llm_requests[0].array_field("tools").and_then(|tools| tools.first()).and_then(|tool| tool.get("name")).and_then(JsonValue::as_str), Some("database.describe")); }
     #[test] fn database_analysis_requirement_is_model_agnostic_and_intent_based() { let mut input = request(); input.messages[0].content = "Quels champs sont présents dans la table data_people ?".to_owned(); assert_eq!(minimum_database_queries_for_request(&input.messages), 0); input.messages[0].content = "Fais moi une synthèse de la table data_people".to_owned(); assert_eq!(minimum_database_queries_for_request(&input.messages), 1); input.messages[0].content = "Quelles données sont présentes dans data_people ? Avec valeurs et statistiques ?".to_owned(); assert_eq!(minimum_database_queries_for_request(&input.messages), 2); input.messages[0].content = "Give me statistics about France".to_owned(); assert_eq!(minimum_database_queries_for_request(&input.messages), 0); }
-    #[test] fn schema_only_request_describes_then_synthesizes() { let service = AgentService { config: AgentConfig::default(), }; let mut input = request(); input.messages[0].content = "Quels champs sont présents dans la table data_people ?".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({"type":"token","text":"name, country, score"})], ], llm_requests: Vec::new(), }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests.len(), 2); assert_eq!(invoker.llm_requests[0].str_field("toolChoice"), Some("required")); assert_eq!(invoker.llm_requests[1].str_field("toolChoice"), Some("none")); assert_eq!(invoker.llm_requests[1].array_field("tools").map(Vec::len), Some(0)); }
-    #[test] fn summary_requires_one_successful_query_before_auto_answer() { let service = AgentService { config: AgentConfig::default(), }; let mut input = request(); input.messages[0].content = "Fais moi une synthèse de la table data_people".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on data_people | group country | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"Summary"})], ], llm_requests: Vec::new(), }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests.len(), 3); assert_eq!(invoker.llm_requests[1].str_field("toolChoice"), Some("required")); let required_names = invoker.llm_requests[1].array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(required_names, vec!["database.query"]); assert_eq!(invoker.llm_requests[2].str_field("toolChoice"), Some("auto")); let auto_names = invoker.llm_requests[2].array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(auto_names, vec!["database.query", "database.search", "database.indicators"]); }
-    #[test] fn detailed_statistics_require_two_successful_queries_before_auto_answer() { let service = AgentService { config: AgentConfig::default(), }; let mut input = request(); input.messages[0].content = "Quelles données sont présentes dans data_people ? Avec valeurs et statistiques ?".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on data_people | group country | sort count desc | limit 20"} })], vec![json!({ "type":"toolCall", "id":"call-3", "name":"database.query", "arguments":{"query":"on data_people | distinct name | limit 20"} })], vec![json!({"type":"token","text":"Detailed statistics"})], ], llm_requests: Vec::new(), }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests.len(), 4); for request in &invoker.llm_requests[1..=2] { assert_eq!(request.str_field("toolChoice"), Some("required")); let names = request.array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(names, vec!["database.query"]); } assert_eq!(invoker.llm_requests[3].str_field("toolChoice"), Some("auto")); let final_names = invoker.llm_requests[3].array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(final_names, vec!["database.query", "database.search", "database.indicators"]); }
-    #[test] fn prose_during_required_query_phase_is_not_accepted_and_is_retried() { let service = AgentService { config: AgentConfig::default(), }; let mut input = request(); input.messages[0].content = "Fais moi une synthèse de la table data_people".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({"type":"token","text":"You could run a group query."})], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on data_people | group country | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"Summary from actual evidence"})], ], llm_requests: Vec::new(), }; let mut events = Vec::new(); service.run(&input, &mut invoker, |event| { events.push(event); true }).unwrap(); assert_eq!(invoker.llm_requests.len(), 4); assert_eq!(invoker.llm_requests[1].str_field("toolChoice"), Some("required")); assert_eq!(invoker.llm_requests[2].str_field("toolChoice"), Some("required")); let retry_messages = invoker.llm_requests[2].array_field("messages").unwrap(); assert_eq!(retry_messages.last().and_then(|message| message.get("role")).and_then(JsonValue::as_str), Some("user")); assert_eq!(retry_messages.last().and_then(|message| message.get("content")).and_then(JsonValue::as_str), Some(REQUIRED_DATABASE_QUERY_RETRY_DIRECTIVE)); assert!(!events.iter().any(|event| event.str_field("type") == Some("message") && event.str_field("content") == Some("You could run a group query."))); assert!(events.iter().any(|event| event.str_field("type") == Some("message") && event.str_field("content") == Some("Summary from actual evidence"))); }
+    #[test] fn schema_only_request_describes_then_synthesizes() { let service = AgentService { config: AgentConfig::default() }; let mut input = request(); input.messages[0].content = "Quels champs sont présents dans la table data_people ?".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({"type":"token","text":"name, country, score"})]], llm_requests: Vec::new() }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests.len(), 2); assert_eq!(invoker.llm_requests[0].str_field("toolChoice"), Some("required")); assert_eq!(invoker.llm_requests[1].str_field("toolChoice"), Some("none")); assert_eq!(invoker.llm_requests[1].array_field("tools").map(Vec::len), Some(0)); }
+    #[test] fn summary_requires_one_successful_query_before_auto_answer() { let service = AgentService { config: AgentConfig::default() }; let mut input = request(); input.messages[0].content = "Fais moi une synthèse de la table data_people".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on data_people | group country | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"Summary"})]], llm_requests: Vec::new() }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests.len(), 3); assert_eq!(invoker.llm_requests[1].str_field("toolChoice"), Some("required")); let required_names = invoker.llm_requests[1].array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(required_names, vec!["database.query"]); assert_eq!(invoker.llm_requests[2].str_field("toolChoice"), Some("auto")); let auto_names = invoker.llm_requests[2].array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(auto_names, vec!["database.query", "database.search", "database.indicators"]); }
+    #[test] fn detailed_statistics_require_two_successful_queries_before_auto_answer() { let service = AgentService { config: AgentConfig::default() }; let mut input = request(); input.messages[0].content = "Quelles données sont présentes dans data_people ? Avec valeurs et statistiques ?".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on data_people | group country | sort count desc | limit 20"} })], vec![json!({ "type":"toolCall", "id":"call-3", "name":"database.query", "arguments":{"query":"on data_people | distinct name | limit 20"} })], vec![json!({"type":"token","text":"Detailed statistics"})]], llm_requests: Vec::new() }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests.len(), 4); for request in &invoker.llm_requests[1..=2] { assert_eq!(request.str_field("toolChoice"), Some("required")); let names = request.array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(names, vec!["database.query"]); } assert_eq!(invoker.llm_requests[3].str_field("toolChoice"), Some("auto")); let final_names = invoker.llm_requests[3].array_field("tools").unwrap().iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(final_names, vec!["database.query", "database.search", "database.indicators"]); }
+    #[test] fn prose_during_required_query_phase_is_not_accepted_and_is_retried() { let service = AgentService { config: AgentConfig::default() }; let mut input = request(); input.messages[0].content = "Fais moi une synthèse de la table data_people".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.describe", "arguments":{"collection":"data_people"} })], vec![json!({"type":"token","text":"You could run a group query."})], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on data_people | group country | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"Summary from actual evidence"})]], llm_requests: Vec::new() }; let mut events = Vec::new(); service.run(&input, &mut invoker, |event| { events.push(event); true }).unwrap(); assert_eq!(invoker.llm_requests.len(), 4); assert_eq!(invoker.llm_requests[1].str_field("toolChoice"), Some("required")); assert_eq!(invoker.llm_requests[2].str_field("toolChoice"), Some("required")); let retry_messages = invoker.llm_requests[2].array_field("messages").unwrap(); assert_eq!(retry_messages.last().and_then(|message| message.get("role")).and_then(JsonValue::as_str), Some("user")); assert_eq!(retry_messages.last().and_then(|message| message.get("content")).and_then(JsonValue::as_str), Some(REQUIRED_DATABASE_QUERY_RETRY_DIRECTIVE)); assert!(!events.iter().any(|event| event.str_field("type") == Some("message") && event.str_field("content") == Some("You could run a group query."))); assert!(events.iter().any(|event| event.str_field("type") == Some("message") && event.str_field("content") == Some("Summary from actual evidence"))); }
     fn run_context() -> RequestedExecutionContext { RequestedExecutionContext { place_id: "p".into(), app_instance_id: Some("ask".into()), as_profile: None, as_of: None } }
     #[test] fn database_describe_is_the_collections_describe_operation() { let mut invoker = FakeInvoker::default(); invoke_agent_tool(&mut invoker, "database.describe", json!({"collection":" data_people "}), &run_context()).unwrap(); assert_eq!(invoker.calls, vec!["collections.describe"]); assert!(matches!(invoke_agent_tool(&mut invoker, "database.describe", json!({"collection":"_places"}), &run_context()), Err(AgentError::ToolDenied(_)))); }
     #[test] fn database_links_reads_the_links_of_the_run_place_one_line_each_with_its_proof() { let mut invoker = FakeInvoker::default(); let out = invoke_agent_tool(&mut invoker, "database.links", json!({"from": " sales ", "to": ""}), &run_context()).unwrap(); assert_eq!(invoker.tool_requests, [json!({"from": "sales", "placeId": "p", "appInstanceId": "ask"})]); assert_eq!(out, json!({"links": ["sales.client -> clients.code: reference N:1, declared, named \"Client\"; 98 % of its 50 codes found (99 % of the rows); 1 orphans such as C9; name field clients.name", "sales.family -> stocks.family: conformed N:N, guessed (score 0.87), its values written as if(family? != null, at(split(to_string(family?), \" \"), 0), null); 100 % of its 7 codes found (100 % of the rows); name field on the row family_name"], "axes": ["clients.group through sales.client>clients.code", "client_type written as if(client? != null, substr(to_string(client?), 0, 4), null), as orders.client_type is (through sales.client>orders.client)"], "empty": "no row in customers: empty, or no collection of that name; the nearest by name: customer_list (declared by an App, holds no row: never imported), database.links with it shows how it joins; the collections of the Place: sales, clients; declared by its Apps, holding no row: customer_list"})); assert!(matches!(invoke_agent_tool(&mut invoker, "database.links", json!({"collections": ["sales", "_apps"]}), &run_context()), Err(AgentError::ToolDenied(_)))); assert_eq!(explicit_required_tool(&[LlmMessageInput { role: "user".into(), content: "Quel est le lien entre les ventes et les créances ?".into(), tool_calls: vec![], tool_call_id: None }]), Some("database.links")); assert_eq!(explicit_required_tool(&[LlmMessageInput { role: "user".into(), content: "Which collection does the client code of the receivables refer to?".into(), tool_calls: vec![], tool_call_id: None }]), Some("database.links")); }
-    #[test] fn database_analysis_can_issue_multiple_queries_before_answering() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | group country | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"There are people in several countries."})], ], llm_requests: Vec::new(), }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.tool_calls, 2); assert_eq!(stats.llm_calls, 3); assert_eq!( invoker.calls, vec![ "llm.generate", "query.execute", "llm.generate", "query.execute", "llm.generate", ] ); for request in &invoker.llm_requests[1..] { assert_eq!( request.str_field("toolChoice"), Some("auto") ); let names = request.array_field("tools") .expect("database tools") .iter() .filter_map(|tool| tool.str_field("name")) .collect::<Vec<_>>(); assert_eq!(names, vec!["database.describe", "database.links", "database.query", "database.search", "database.indicators"]); } }
-    #[test] fn database_query_limit_forces_a_tool_free_synthesis_turn() { let service = AgentService { config: AgentConfig { max_database_queries: 2, ..AgentConfig::default() }, }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | group country"} })], vec![json!({"type":"token","text":"Summary"})], ], llm_requests: Vec::new(), }; service.run(&request(), &mut invoker, |_| true).unwrap(); let final_request = invoker.llm_requests.last().expect("final request"); assert_eq!( final_request.str_field("toolChoice"), Some("none") ); assert_eq!( final_request.array_field("tools") .map(Vec::len), Some(0) ); assert_eq!( final_request.u64_field("maxTokens"), Some(u64::from(DEFAULT_SYNTHESIS_MAX_TOKENS)) ); }
-    #[test] fn database_analysis_compacts_older_tool_pairs_into_evidence() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | group country | sort count desc | limit 20"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | group city | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"Summary"})], ], llm_requests: Vec::new(), }; service.run(&request(), &mut invoker, |_| true).unwrap(); let third = &invoker.llm_requests[2]; let messages = third.array_field("messages") .expect("messages"); let system = messages .first() .and_then(|message| message.get("content")) .and_then(JsonValue::as_str) .expect("system content"); assert!(system.contains(DATABASE_EVIDENCE_PREFIX.trim())); assert!(system.contains("group country")); assert!(!system.contains("call-1")); let tool_messages = messages .iter() .filter(|message| message.str_field("role") == Some("tool")) .count(); assert_eq!(tool_messages, 1); let latest_tool = messages .iter() .rev() .find(|message| message.str_field("role") == Some("tool")) .expect("latest tool"); assert_eq!( latest_tool.str_field("toolCallId"), Some("call-2") ); }
-    #[test] fn database_evidence_ledger_stays_bounded() { let mut evidence = Vec::new(); for index in 0..10 { push_database_evidence( &mut evidence, format!("- query-{index}: {}", "x".repeat(DATABASE_EVIDENCE_ENTRY_BYTES)), ); } assert!(evidence.iter().map(String::len).sum::<usize>() <= DATABASE_EVIDENCE_TOTAL_BYTES); assert!(!evidence.is_empty()); }
+    #[test] fn database_analysis_can_issue_multiple_queries_before_answering() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | group country | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"There are people in several countries."})]], llm_requests: Vec::new() }; let stats = service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(stats.tool_calls, 2); assert_eq!(stats.llm_calls, 3); assert_eq!(invoker.calls, vec!["llm.generate", "query.execute", "llm.generate", "query.execute", "llm.generate"]); for request in &invoker.llm_requests[1..] { assert_eq!(request.str_field("toolChoice"), Some("auto")); let names = request.array_field("tools").expect("database tools").iter().filter_map(|tool| tool.str_field("name")).collect::<Vec<_>>(); assert_eq!(names, vec!["database.describe", "database.links", "database.query", "database.search", "database.indicators"]); } }
+    #[test] fn database_query_limit_forces_a_tool_free_synthesis_turn() { let service = AgentService { config: AgentConfig { max_database_queries: 2, ..AgentConfig::default() } }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | group country"} })], vec![json!({"type":"token","text":"Summary"})]], llm_requests: Vec::new() }; service.run(&request(), &mut invoker, |_| true).unwrap(); let final_request = invoker.llm_requests.last().expect("final request"); assert_eq!(final_request.str_field("toolChoice"), Some("none")); assert_eq!(final_request.array_field("tools").map(Vec::len), Some(0)); assert_eq!(final_request.u64_field("maxTokens"), Some(u64::from(DEFAULT_SYNTHESIS_MAX_TOKENS))); }
+    #[test] fn database_analysis_compacts_older_tool_pairs_into_evidence() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | group country | sort count desc | limit 20"} })], vec![json!({ "type":"toolCall", "id":"call-2", "name":"database.query", "arguments":{"query":"on people | group city | sort count desc | limit 20"} })], vec![json!({"type":"token","text":"Summary"})]], llm_requests: Vec::new() }; service.run(&request(), &mut invoker, |_| true).unwrap(); let third = &invoker.llm_requests[2]; let messages = third.array_field("messages").expect("messages"); let system = messages.first().and_then(|message| message.get("content")).and_then(JsonValue::as_str).expect("system content"); assert!(system.contains(DATABASE_EVIDENCE_PREFIX.trim())); assert!(system.contains("group country")); assert!(!system.contains("call-1")); let tool_messages = messages.iter().filter(|message| message.str_field("role") == Some("tool")).count(); assert_eq!(tool_messages, 1); let latest_tool = messages.iter().rev().find(|message| message.str_field("role") == Some("tool")).expect("latest tool"); assert_eq!(latest_tool.str_field("toolCallId"), Some("call-2")); }
+    #[test] fn database_evidence_ledger_stays_bounded() { let mut evidence = Vec::new(); for index in 0..10 { push_database_evidence(&mut evidence, format!("- query-{index}: {}", "x".repeat(DATABASE_EVIDENCE_ENTRY_BYTES))); } assert!(evidence.iter().map(String::len).sum::<usize>() <= DATABASE_EVIDENCE_TOTAL_BYTES); assert!(!evidence.is_empty()); }
     #[test] fn database_tool_context_is_smaller_than_general_tool_context() { assert_eq!(DATABASE_ACTIVE_TOOL_BYTES, 2 * 1024); assert!(DATABASE_ACTIVE_TOOL_BYTES < AgentConfig::default().max_tool_bytes); }
-    #[test] fn malformed_semantic_tool_call_is_rejected() { let response = AgentCapabilityResponse::stream( vec![json!({ "type":"toolCall", "name":"database.query", "arguments":{"query":"on people | limit 1"} })], None, ); let error = response.generated_turn().unwrap_err(); assert!(matches!(error, AgentError::InvalidToolCall(_))); }
-    #[test] fn multiple_tool_calls_in_one_turn_are_rejected() { let response = AgentCapabilityResponse::stream( vec![ json!({"type":"toolCall","id":"1","name":"files.list","arguments":{}}), json!({"type":"toolCall","id":"2","name":"files.list","arguments":{}}), ], None, ); let error = response.generated_turn().unwrap_err(); assert!(matches!(error, AgentError::InvalidToolCall(_))); }
-    #[test] fn explicit_collection_listing_requires_a_tool_on_first_turn() { let service = AgentService { config: AgentConfig::default(), }; let mut input = request(); input.messages[0].content = "Montre moi les collections disponibles".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.collections", "arguments":{} })], vec![json!({"type":"token","text":"people"})], ], llm_requests: Vec::new(), }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!( invoker.llm_requests[0].str_field("toolChoice"), Some("required") ); assert_eq!( invoker.llm_requests[0].array_field("tools") .map(Vec::len), Some(1) ); assert_eq!( invoker.llm_requests[0].array_field("tools") .and_then(|tools| tools.first()) .and_then(|tool| tool.get("name")) .and_then(JsonValue::as_str), Some("database.collections") ); assert_eq!( invoker.llm_requests[1].str_field("toolChoice"), Some("none") ); assert_eq!( invoker.llm_requests[1].array_field("tools") .map(Vec::len), Some(0) ); }
-    #[test] fn general_request_keeps_tool_choice_auto() { let service = AgentService { config: AgentConfig::default(), }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Out of scope"})]], llm_requests: Vec::new(), }; service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!( invoker.llm_requests[0].str_field("toolChoice"), Some("auto") ); }
+    #[test] fn malformed_semantic_tool_call_is_rejected() { let response = AgentCapabilityResponse::stream(vec![json!({ "type":"toolCall", "name":"database.query", "arguments":{"query":"on people | limit 1"} })], None); let error = response.generated_turn().unwrap_err(); assert!(matches!(error, AgentError::InvalidToolCall(_))); }
+    #[test] fn multiple_tool_calls_in_one_turn_are_rejected() { let response = AgentCapabilityResponse::stream(vec![json!({"type":"toolCall","id":"1","name":"files.list","arguments":{}}), json!({"type":"toolCall","id":"2","name":"files.list","arguments":{}})], None); let error = response.generated_turn().unwrap_err(); assert!(matches!(error, AgentError::InvalidToolCall(_))); }
+    #[test] fn explicit_collection_listing_requires_a_tool_on_first_turn() { let service = AgentService { config: AgentConfig::default() }; let mut input = request(); input.messages[0].content = "Montre moi les collections disponibles".to_owned(); let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.collections", "arguments":{} })], vec![json!({"type":"token","text":"people"})]], llm_requests: Vec::new() }; service.run(&input, &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests[0].str_field("toolChoice"), Some("required")); assert_eq!(invoker.llm_requests[0].array_field("tools").map(Vec::len), Some(1)); assert_eq!(invoker.llm_requests[0].array_field("tools").and_then(|tools| tools.first()).and_then(|tool| tool.get("name")).and_then(JsonValue::as_str), Some("database.collections")); assert_eq!(invoker.llm_requests[1].str_field("toolChoice"), Some("none")); assert_eq!(invoker.llm_requests[1].array_field("tools").map(Vec::len), Some(0)); }
+    #[test] fn general_request_keeps_tool_choice_auto() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({"type":"token","text":"Out of scope"})]], llm_requests: Vec::new() }; service.run(&request(), &mut invoker, |_| true).unwrap(); assert_eq!(invoker.llm_requests[0].str_field("toolChoice"), Some("auto")); }
     #[test] fn default_tool_context_budget_is_eight_kib() { assert_eq!(AgentConfig::default().max_tool_bytes, 8 * 1024); }
     #[test] fn bounded_tool_text_is_actually_bounded_and_marks_truncation() { let value = json!({"items": ["x".repeat(20_000)]}); let text = bounded_tool_text(&value, 8 * 1024); assert!(text.len() <= 8 * 1024); assert!(text.contains("truncated for LLM context")); assert!(text.contains("originalBytes=")); }
-    #[test] fn default_synthesis_budget_is_larger_than_planning_budget() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({"type":"token","text":"Summary"})], ], llm_requests: Vec::new(), }; let mut req = request(); req.max_tokens = None; let mut cfg = service.config; cfg.max_database_queries = 1; let service = AgentService { config: cfg }; service.run(&req, &mut invoker, |_| true).unwrap(); let final_request = invoker.llm_requests.last().expect("final request"); assert_eq!( final_request.u64_field("maxTokens"), Some(u64::from(DEFAULT_SYNTHESIS_MAX_TOKENS)) ); }
-    #[test] fn explicit_max_tokens_caps_synthesis_too() { let mut req = request(); req.max_tokens = Some(333); let service = AgentService { config: AgentConfig { max_database_queries: 1, ..AgentConfig::default() } }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![ vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({"type":"token","text":"Summary"})], ], llm_requests: Vec::new(), }; service.run(&req, &mut invoker, |_| true).unwrap(); let final_request = invoker.llm_requests.last().expect("final request"); assert_eq!( final_request.u64_field("maxTokens"), Some(333) ); }
-    #[test] fn synthesis_context_overflow_reduces_generation_budget() { let error = AgentError::capability( "llm.generate", r#"{"code":"llm.invalid_request","message":"prompt plus generation budget requires 4213 tokens but context size is 4096"}"#, ); assert_eq!(reduced_context_budget(&error, 256), Some(131)); }
+    #[test] fn default_synthesis_budget_is_larger_than_planning_budget() { let service = AgentService { config: AgentConfig::default() }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({"type":"token","text":"Summary"})]], llm_requests: Vec::new() }; let mut req = request(); req.max_tokens = None; let mut cfg = service.config; cfg.max_database_queries = 1; let service = AgentService { config: cfg }; service.run(&req, &mut invoker, |_| true).unwrap(); let final_request = invoker.llm_requests.last().expect("final request"); assert_eq!(final_request.u64_field("maxTokens"), Some(u64::from(DEFAULT_SYNTHESIS_MAX_TOKENS))); }
+    #[test] fn explicit_max_tokens_caps_synthesis_too() { let mut req = request(); req.max_tokens = Some(333); let service = AgentService { config: AgentConfig { max_database_queries: 1, ..AgentConfig::default() } }; let mut invoker = FakeInvoker { calls: Vec::new(), tool_requests: Vec::new(), llm_outputs: vec![vec![json!({ "type":"toolCall", "id":"call-1", "name":"database.query", "arguments":{"query":"on people | count"} })], vec![json!({"type":"token","text":"Summary"})]], llm_requests: Vec::new() }; service.run(&req, &mut invoker, |_| true).unwrap(); let final_request = invoker.llm_requests.last().expect("final request"); assert_eq!(final_request.u64_field("maxTokens"), Some(333)); }
+    #[test] fn synthesis_context_overflow_reduces_generation_budget() { let error = AgentError::capability("llm.generate", r#"{"code":"llm.invalid_request","message":"prompt plus generation budget requires 4213 tokens but context size is 4096"}"#); assert_eq!(reduced_context_budget(&error, 256), Some(131)); }
     #[test] fn unrelated_llm_errors_do_not_trigger_budget_retry() { let error = AgentError::capability("llm.generate", "provider unavailable"); assert_eq!(reduced_context_budget(&error, 256), None); }
-    #[test] fn prompt_overflow_can_trigger_database_context_compaction() { let mut messages = vec![ LlmMessageInput { role: "system".to_owned(), content: format!("{SYSTEM_PROMPT}\n\n{DATABASE_EVIDENCE_PREFIX}{}", "e".repeat(4000)), tool_calls: Vec::new(), tool_call_id: None, }, LlmMessageInput { role: "assistant".to_owned(), content: String::new(), tool_calls: vec![LlmToolCallInput { id: "call-1".to_owned(), name: "database.query".to_owned(), arguments: json!({"query":"on data_people | distinct country | limit 20"}), }], tool_call_id: None, }, LlmMessageInput { role: "tool".to_owned(), content: "x".repeat(4000), tool_calls: Vec::new(), tool_call_id: Some("call-1".to_owned()), }, ]; assert!(compact_database_context_for_retry(&mut messages, 512, 768)); assert!(messages[0].content.len() < SYSTEM_PROMPT.len() + 1024); assert!(messages[2].content.len() <= 768); }
-    #[test] fn prompt_only_overflow_is_detected_even_when_budget_cannot_be_reduced() { let error = AgentError::capability( "llm.generate", r#"{"code":"llm.invalid_request","message":"prompt plus generation budget requires 5567 tokens but context size is 4096"}"#, ); assert_eq!(context_overflow(&error), Some((5567, 4096))); assert_eq!(reduced_context_budget(&error, 512), None); }
+    #[test] fn prompt_overflow_can_trigger_database_context_compaction() { let mut messages = vec![LlmMessageInput { role: "system".to_owned(), content: format!("{SYSTEM_PROMPT}\n\n{DATABASE_EVIDENCE_PREFIX}{}", "e".repeat(4000)), tool_calls: Vec::new(), tool_call_id: None }, LlmMessageInput { role: "assistant".to_owned(), content: String::new(), tool_calls: vec![LlmToolCallInput { id: "call-1".to_owned(), name: "database.query".to_owned(), arguments: json!({"query":"on data_people | distinct country | limit 20"}) }], tool_call_id: None }, LlmMessageInput { role: "tool".to_owned(), content: "x".repeat(4000), tool_calls: Vec::new(), tool_call_id: Some("call-1".to_owned()) }]; assert!(compact_database_context_for_retry(&mut messages, 512, 768)); assert!(messages[0].content.len() < SYSTEM_PROMPT.len() + 1024); assert!(messages[2].content.len() <= 768); }
+    #[test] fn prompt_only_overflow_is_detected_even_when_budget_cannot_be_reduced() { let error = AgentError::capability("llm.generate", r#"{"code":"llm.invalid_request","message":"prompt plus generation budget requires 5567 tokens but context size is 4096"}"#); assert_eq!(context_overflow(&error), Some((5567, 4096))); assert_eq!(reduced_context_budget(&error, 512), None); }
     #[test] fn an_app_shown_keeps_its_figures_in_the_conversation() { let message = |role: &str, content: String| LlmMessageInput { role: role.to_owned(), content, tool_calls: Vec::new(), tool_call_id: None }; let app = format!("[App shown: but: tendance]\n[App figures, mars 2024]\n{}", "Avr | 7 123 | 3 210\n".repeat(120)); let kept = conversation(&[message("user", "CA vs N-1".into()), message("assistant", app.clone()), message("user", "Qu'en penses-tu ?".into())]); assert!(kept[1].content.len() > EARLIER_ANSWER_BYTES && kept[1].content.len() <= EARLIER_APP_BYTES + 3); assert!(kept[1].content.starts_with("[App shown")); }
     #[test] fn an_app_shown_brings_the_opinion_note() { let message = |role: &str, content: &str| LlmMessageInput { role: role.to_owned(), content: content.to_owned(), tool_calls: Vec::new(), tool_call_id: None }; assert!(shows_app(&[message("user", "CA vs N-1"), message("assistant", "[App shown: but: tendance]"), message("user", "Qu'en penses-tu ?")])); assert!(!shows_app(&[message("user", "Quel CA ?"), message("assistant", "Le CA est de 83 k€."), message("user", "[App shown]")])); }
     #[test] fn system_prompt_contains_policy_not_a_model_output_protocol() { assert!(SYSTEM_PROMPT.contains("READ-ONLY")); assert!(SYSTEM_PROMPT.contains("database.describe")); assert!(!SYSTEM_PROMPT.contains("Return exactly ONE JSON")); assert!(!SYSTEM_PROMPT.contains("Markdown fences")); assert_eq!(agent_tools().len(), 7); }

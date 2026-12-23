@@ -254,11 +254,7 @@ fn draw_line(out: &mut impl Write, prompt: &str, line: &Line) -> io::Result<()> 
     let (text, at) = (shown(&line.text), text_width(&shown(&line.text[..line.cursor])));
     let skip = at.saturating_sub(room - 1);
     let (mut column, mut visible) = (0, String::new());
-    for c in text.chars() {
-        let width = char_width(c);
-        if column >= skip && column + width <= skip + room { visible.push(c); }
-        column += width;
-    }
+    for c in text.chars() { let width = char_width(c); if column >= skip && column + width <= skip + room { visible.push(c); } column += width; }
     write!(out, "\r{prompt}{visible}\x1b[K\r")?;
     let right = text_width(prompt) + at - skip;
     if right > 0 { write!(out, "\x1b[{right}C")?; }

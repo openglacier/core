@@ -32,15 +32,8 @@ impl GroupPruning {
     #[must_use]
     pub fn new(operators: &[PhysicalOperator], fields: &[FieldPath]) -> Option<Self> {
         let mut conjuncts = Vec::new();
-        for operator in operators {
-            match operator {
-                PhysicalOperator::Filter { predicate } => flatten(predicate, &mut conjuncts),
-                _ => break,
-            }
-        }
-        if !conjuncts.iter().any(|conjunct| comparison(conjunct).is_some()) {
-            return None;
-        }
+        for operator in operators { match operator { PhysicalOperator::Filter { predicate } => flatten(predicate, &mut conjuncts), _ => break } }
+        if !conjuncts.iter().any(|conjunct| comparison(conjunct).is_some()) { return None; }
         let fields = fields.iter().map(|field| field.segments.iter().map(|segment| Arc::from(segment.as_str())).collect()).collect();
         Some(Self { conjuncts, fields })
     }
@@ -60,25 +53,15 @@ impl GroupPruning {
             // any value, its equality only runs on strings. A group whose
             // field holds no string, or none that can equal the scope's
             // value, has no row in the scope.
-            if super::scope::type_guard(conjunct).is_some() {
-                continue;
-            }
+            if super::scope::type_guard(conjunct).is_some() { continue; }
             if let Some((path, value)) = super::scope::optional_equality(conjunct) {
                 if index > 0 && super::scope::type_guard(&self.conjuncts[index - 1]) == Some(path) {
-                    if path.len() == 1 && facts_of(path).is_some_and(|facts| never_scoped(facts, value)) {
-                        return true;
-                    }
+                    if path.len() == 1 && facts_of(path).is_some_and(|facts| never_scoped(facts, value)) { return true; }
                     continue;
                 }
             }
-            if total_kinds(conjunct, &kinds) != Some(Kinds::of(PhysicalKind::Bool)) && !signed_comparison(conjunct, &facts_of) {
-                return false;
-            }
-            if let Some((path, test)) = comparison(conjunct) {
-                if facts_of(path).is_some_and(|facts| never_true(&test, facts)) {
-                    return true;
-                }
-            }
+            if total_kinds(conjunct, &kinds) != Some(Kinds::of(PhysicalKind::Bool)) && !signed_comparison(conjunct, &facts_of) { return false; }
+            if let Some((path, test)) = comparison(conjunct) { if facts_of(path).is_some_and(|facts| never_true(&test, facts)) { return true; } }
         }
         false
     }
@@ -87,35 +70,22 @@ impl GroupPruning {
 fn flatten(expression: &Expression, out: &mut Vec<Expression>) {
     match expression.view() {
         ExpressionView::Group(inner) => flatten(inner, out),
-        ExpressionView::Binary { left, operator: BinaryOperator::And, right } => {
-            flatten(left, out);
-            flatten(right, out);
-        }
+        ExpressionView::Binary { left, operator: BinaryOperator::And, right } => { flatten(left, out); flatten(right, out); }
         _ => out.push(expression.clone()),
     }
 }
 
 /// `field operator constant`, as read from the field's side.
 #[derive(Debug)]
-enum Test<'e> {
-    Compare(BinaryOperator, &'e Value),
-    Between(&'e Value, &'e Value),
-}
+enum Test<'e> { Compare(BinaryOperator, &'e Value), Between(&'e Value, &'e Value) }
 
-fn field(expression: &Expression) -> Option<&ExpressionFieldPath> {
-    match expression.view() {
-        ExpressionView::Field(path) => Some(path),
-        _ => None,
-    }
-}
+fn field(expression: &Expression) -> Option<&ExpressionFieldPath> { match expression.view() { ExpressionView::Field(path) => Some(path), _ => None } }
 
 fn comparison(expression: &Expression) -> Option<(&ExpressionFieldPath, Test<'_>)> {
     match expression.view() {
         ExpressionView::Group(inner) => comparison(inner),
         ExpressionView::Binary { left, operator, right } if operator.is_comparison() => {
-            if let (Some(path), Some(value)) = (field(left), right.constant()) {
-                return Some((path, Test::Compare(operator, value)));
-            }
+            if let (Some(path), Some(value)) = (field(left), right.constant()) { return Some((path, Test::Compare(operator, value))); }
             let mirrored = match operator {
                 BinaryOperator::LessThan => BinaryOperator::GreaterThan,
                 BinaryOperator::LessThanOrEqual => BinaryOperator::GreaterThanOrEqual,
@@ -147,16 +117,12 @@ fn signed_comparison<'f>(conjunct: &Expression, facts_of: &dyn Fn(&ExpressionFie
 
 /// Whether no row of a group with these facts holds the string `value`.
 fn never_scoped(facts: &GroupFacts<'_>, value: &str) -> bool {
-    if !facts.kinds.contains(&PhysicalKind::String) {
-        return true;
-    }
+    if !facts.kinds.contains(&PhysicalKind::String) { return true; }
     facts.bounds.string.as_ref().is_some_and(|(low, high)| value < low.as_ref() || value > high.as_ref()) || no_string(facts, &mut |string| string == value)
 }
 
 /// Whether the group's strings are listed ([`crate::storage::GroupValues`]) and none passes `test`.
-fn no_string(facts: &GroupFacts<'_>, test: &mut dyn FnMut(&str) -> bool) -> bool {
-    facts.values.and_then(|values| values.any_string(test)) == Some(false)
-}
+fn no_string(facts: &GroupFacts<'_>, test: &mut dyn FnMut(&str) -> bool) -> bool { facts.values.and_then(|values| values.any_string(test)) == Some(false) }
 
 /// Whether the group's integers are listed ([`crate::storage::GroupValues`]) and none passes `test`, a test of
 /// integers: as a range of them.
@@ -175,19 +141,12 @@ fn no_signed(facts: &GroupFacts<'_>, test: &Test<'_>) -> bool {
 }
 
 /// `a < b`, `None` when comparing fails.
-fn less(a: &Value, b: &Value) -> Option<bool> {
-    match binary(BinaryOperator::LessThan, a, b) {
-        Ok(Value::Bool(less)) => Some(less),
-        _ => None,
-    }
-}
+fn less(a: &Value, b: &Value) -> Option<bool> { match binary(BinaryOperator::LessThan, a, b) { Ok(Value::Bool(less)) => Some(less), _ => None } }
 
 /// Whether `test` is false for every value the facts allow. Assumes the
 /// test is total on them (checked by the caller).
 fn never_true(test: &Test<'_>, facts: &GroupFacts<'_>) -> bool {
-    let constant = match test {
-        Test::Compare(_, value) | Test::Between(value, _) => value,
-    };
+    let constant = match test { Test::Compare(_, value) | Test::Between(value, _) => value };
     let equality = matches!(test, Test::Compare(BinaryOperator::Equal, _));
     // Dates and timestamps compare as instants with a date, an ISO text or epoch milliseconds: a group of one of
     // them (and nulls, for equality) is left out by its bounds; any other mix is kept.
@@ -201,15 +160,9 @@ fn never_true(test: &Test<'_>, facts: &GroupFacts<'_>) -> bool {
         };
         return range.is_some_and(|(low, high)| outside(test, &low, &high) == Some(true));
     }
-    let family = match constant {
-        Value::Number(_) => PhysicalKind::Number,
-        Value::String(_) => PhysicalKind::String,
-        _ => return false,
-    };
+    let family = match constant { Value::Number(_) => PhysicalKind::Number, Value::String(_) => PhysicalKind::String, _ => return false };
     // Equality is false across other kinds; any other test needs one kind.
-    if !equality && facts.kinds.iter().any(|kind| *kind != family) {
-        return false;
-    }
+    if !equality && facts.kinds.iter().any(|kind| *kind != family) { return false; }
     let bounds = facts.bounds;
     let mut ranges = Vec::new();
     if facts.kinds.contains(&family) {
@@ -217,29 +170,16 @@ fn never_true(test: &Test<'_>, facts: &GroupFacts<'_>) -> bool {
             ranges.extend(bounds.signed.map(|(low, high)| (Value::signed(low), Value::signed(high))));
             ranges.extend(bounds.unsigned.map(|(low, high)| (Value::unsigned(low), Value::unsigned(high))));
             if let Some((low, high)) = bounds.float {
-                match (Value::float(low), Value::float(high)) {
-                    (Ok(low), Ok(high)) => ranges.push((low, high)),
-                    _ => return false,
-                }
+                match (Value::float(low), Value::float(high)) { (Ok(low), Ok(high)) => ranges.push((low, high)), _ => return false }
             }
         } else {
-            match &bounds.string {
-                Some((low, high)) => ranges.push((Value::String(Arc::clone(low)), Value::String(Arc::clone(high)))),
-                None => return false,
-            }
+            match &bounds.string { Some((low, high)) => ranges.push((Value::String(Arc::clone(low)), Value::String(Arc::clone(high)))), None => return false }
         }
-        if ranges.is_empty() {
-            return false;
-        }
+        if ranges.is_empty() { return false; }
     }
-    if ranges.iter().all(|(low, high)| outside(test, low, high) == Some(true)) {
-        return true;
-    }
+    if ranges.iter().all(|(low, high)| outside(test, low, high) == Some(true)) { return true; }
     // Within the bounds, yet no string, or integer, of the group may pass: each one is its own range.
-    match family {
-        PhysicalKind::String => no_string(facts, &mut |string| may_hold(test, string)),
-        _ => no_signed(facts, test),
-    }
+    match family { PhysicalKind::String => no_string(facts, &mut |string| may_hold(test, string)), _ => no_signed(facts, test) }
 }
 
 /// Whether `test` may be true for `string`: strings order as [`str`] does, as their bounds do.
@@ -283,9 +223,7 @@ mod tests {
         GroupPruning::new(&operators, &fields).expect("a comparison")
     }
 
-    fn strings(low: &str, high: &str) -> FieldBounds {
-        FieldBounds { string: Some((Arc::from(low), Arc::from(high))), ..FieldBounds::default() }
-    }
+    fn strings(low: &str, high: &str) -> FieldBounds { FieldBounds { string: Some((Arc::from(low), Arc::from(high))), ..FieldBounds::default() } }
 
     fn facts<'a>(missing: bool, kinds: &[PhysicalKind], bounds: &'a FieldBounds) -> Option<GroupFacts<'a>> {
         Some(GroupFacts { missing, exact: false, kinds: kinds.to_vec(), bounds, values: None })

@@ -22,9 +22,7 @@ pub type CoercionResult<T> = std::result::Result<T, CoercionFailure>;
 
 /// The number `text` writes, without spaces around it: an integer, signed when it fits, or a finite float.
 pub fn parse_number_value(text: &str) -> CoercionResult<Number> {
-    if text.is_empty() || text.trim() != text {
-        return Err(CoercionFailure::IncompatibleValue);
-    }
+    if text.is_empty() || text.trim() != text { return Err(CoercionFailure::IncompatibleValue); }
     if is_integer_syntax(text) {
         let failure = |error: ParseIntError| match error.kind() { IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => CoercionFailure::OutOfRange, _ => CoercionFailure::IncompatibleValue };
         return match text.parse::<i64>() { Ok(value) => Ok(Number::Signed(value)), Err(error) if text.starts_with('-') => Err(failure(error)), Err(_) => text.parse::<u64>().map(Number::Unsigned).map_err(failure) };

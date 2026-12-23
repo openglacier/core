@@ -11,25 +11,14 @@ use og_core::{
 };
 
 fn stage(name: &str, arguments: &str) -> PlannerStage {
-    PlannerStage::new(
-        StageName::parse(name).expect("valid stage name"),
-        arguments,
-        Span::new(0, arguments.len()),
-    )
+    PlannerStage::new(StageName::parse(name).expect("valid stage name"), arguments, Span::new(0, arguments.len()))
 }
 
-fn engine_with_rows(
-    collection: &str,
-    rows: impl IntoIterator<Item = (DocumentId, Document)>,
-) -> Engine {
+fn engine_with_rows(collection: &str, rows: impl IntoIterator<Item = (DocumentId, Document)>) -> Engine {
     let storage = Arc::new(MemoryStorage::new());
     let collection = CollectionId::parse(collection).unwrap();
     let mut transaction = storage.begin().unwrap();
-    for (id, document) in rows {
-        transaction
-            .insert(&collection, id, Arc::new(document))
-            .unwrap();
-    }
+    for (id, document) in rows { transaction.insert(&collection, id, Arc::new(document)).unwrap(); }
     transaction.commit().unwrap();
 
     Engine::new(storage)

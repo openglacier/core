@@ -7,11 +7,7 @@
 //! primary Files service at the Place root while keeping other app-owned trees
 //! below [`APP_FILES_DIRECTORY`].
 
-use std::{
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::{ fs, io::{self, Write}, path::{Path, PathBuf} };
 
 use serde::{Deserialize, Serialize};
 
@@ -46,112 +42,60 @@ pub struct FileSyncConfig {
 
 impl FileSyncConfig {
     #[must_use]
-    pub const fn new(root: PathBuf) -> Self {
-        Self {
-            version: FILE_SYNC_CONFIG_VERSION,
-            root,
-            selections: Vec::new(),
-            local_baseline_required: false,
-        }
-    }
+    pub const fn new(root: PathBuf) -> Self { Self { version: FILE_SYNC_CONFIG_VERSION, root, selections: Vec::new(), local_baseline_required: false } }
 
     #[must_use]
     pub fn selection(&self, place_id: &str, app_instance_id: &str) -> Option<&FileSyncSelection> {
-        self.selections.iter().find(|selection| {
-            selection.place_id == place_id && selection.app_instance_id == app_instance_id
-        })
+        self.selections.iter().find(|selection| { selection.place_id == place_id && selection.app_instance_id == app_instance_id })
     }
 
     /// Replaces one app-instance selection. Folder IDs are canonicalized so the
     /// persisted state remains stable across UI ordering differences.
-    pub fn set_selection(
-        &mut self,
-        place_id: impl Into<String>,
-        app_instance_id: impl Into<String>,
-        mode: FileSyncSelectionMode,
-        mut folder_ids: Vec<String>,
-    ) {
+    pub fn set_selection(&mut self, place_id: impl Into<String>, app_instance_id: impl Into<String>, mode: FileSyncSelectionMode, mut folder_ids: Vec<String>) {
         let place_id = place_id.into();
         let app_instance_id = app_instance_id.into();
         folder_ids.retain(|value| !value.is_empty());
         folder_ids.sort();
         folder_ids.dedup();
-        if mode == FileSyncSelectionMode::All {
-            folder_ids.clear();
-        }
+        if mode == FileSyncSelectionMode::All { folder_ids.clear(); }
 
-        self.selections.retain(|selection| {
-            !(selection.place_id == place_id && selection.app_instance_id == app_instance_id)
-        });
-        self.selections.push(FileSyncSelection {
-            place_id,
-            app_instance_id,
-            mode,
-            folder_ids,
-        });
-        self.selections.sort_by(|left, right| {
-            (&left.place_id, &left.app_instance_id).cmp(&(&right.place_id, &right.app_instance_id))
-        });
+        self.selections.retain(|selection| { !(selection.place_id == place_id && selection.app_instance_id == app_instance_id) });
+        self.selections.push(FileSyncSelection { place_id, app_instance_id, mode, folder_ids });
+        self.selections.sort_by(|left, right| { (&left.place_id, &left.app_instance_id).cmp(&(&right.place_id, &right.app_instance_id)) });
     }
 
     pub fn remove_selection(&mut self, place_id: &str, app_instance_id: &str) {
-        self.selections.retain(|selection| {
-            selection.place_id != place_id || selection.app_instance_id != app_instance_id
-        });
+        self.selections.retain(|selection| { selection.place_id != place_id || selection.app_instance_id != app_instance_id });
     }
 
     pub fn validate(&self) -> io::Result<()> {
         if self.version != FILE_SYNC_CONFIG_VERSION {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unsupported Files sync config version {}", self.version),
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported Files sync config version {}", self.version)));
         }
-        if self.root.as_os_str().is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Files sync root must not be empty",
-            ));
-        }
+        if self.root.as_os_str().is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidData, "Files sync root must not be empty")); }
         if self.selections.iter().any(|selection| {
-            selection.place_id.is_empty()
-                || selection.app_instance_id.is_empty()
-                || (selection.mode == FileSyncSelectionMode::Selected
-                    && selection.folder_ids.is_empty())
-                || selection.folder_ids.iter().any(String::is_empty)
-        }) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Files sync selections contain an invalid scope or folder identifier",
-            ));
-        }
+            selection.place_id.is_empty() || selection.app_instance_id.is_empty()
+                || (selection.mode == FileSyncSelectionMode::Selected && selection.folder_ids.is_empty()) || selection.folder_ids.iter().any(String::is_empty)
+        }) { return Err(io::Error::new(io::ErrorKind::InvalidData, "Files sync selections contain an invalid scope or folder identifier")); }
         Ok(())
     }
 
     pub fn load(path: &Path) -> io::Result<Option<Self>> {
         let config = load_json::<Self>(path)?;
-        if let Some(config) = config.as_ref() {
-            config.validate()?;
-        }
+        if let Some(config) = config.as_ref() { config.validate()?; }
         Ok(config)
     }
 
     /// Persists through a sibling temporary file and rename so `ogd` never
     /// observes a partially-written local sync configuration.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        self.validate()?;
-        save_json(path, self)
-    }
+    pub fn save(&self, path: &Path) -> io::Result<()> { self.validate()?; save_json(path, self) }
 }
 
 /// Whether an app-scoped Files tree is fully materialized or limited to
 /// explicitly selected logical folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FileSyncSelectionMode {
-    All,
-    Selected,
-}
+pub enum FileSyncSelectionMode { All, Selected }
 
 /// Selection of logical folders to materialize for one existing Files scope.
 /// IDs are used instead of paths so renames do not invalidate selection.
@@ -168,14 +112,7 @@ pub struct FileSyncSelection {
 /// Reconciliation state for one materialized logical file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FileSyncEntryState {
-    Synced,
-    PendingUpload,
-    PendingDownload,
-    Conflict,
-    Ignored,
-    Error,
-}
+pub enum FileSyncEntryState { Synced, PendingUpload, PendingDownload, Conflict, Ignored, Error }
 
 /// Device-local reconciliation record. The logical IDs remain canonical; the
 /// materialized path is relative to the configured sync root and is only the current local projection and may change after
@@ -201,19 +138,10 @@ pub struct FileSyncIndexEntry {
 /// the user-facing sync tree and must live in ogd's private data directory.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileSyncIndex {
-    pub version: u32,
-    #[serde(default)]
-    pub entries: Vec<FileSyncIndexEntry>,
-}
+pub struct FileSyncIndex { pub version: u32, #[serde(default)] pub entries: Vec<FileSyncIndexEntry> }
 
 impl Default for FileSyncIndex {
-    fn default() -> Self {
-        Self {
-            version: FILE_SYNC_CONFIG_VERSION,
-            entries: Vec::new(),
-        }
-    }
+    fn default() -> Self { Self { version: FILE_SYNC_CONFIG_VERSION, entries: Vec::new() } }
 }
 
 impl FileSyncIndex {
@@ -221,10 +149,7 @@ impl FileSyncIndex {
         let index = load_json::<Self>(path)?;
         if let Some(index) = index.as_ref() {
             if index.version != FILE_SYNC_CONFIG_VERSION {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("unsupported Files sync index version {}", index.version),
-                ));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported Files sync index version {}", index.version)));
             }
         }
         Ok(index)
@@ -232,10 +157,7 @@ impl FileSyncIndex {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if self.version != FILE_SYNC_CONFIG_VERSION {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unsupported Files sync index version {}", self.version),
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported Files sync index version {}", self.version)));
         }
         save_json(path, self)
     }
@@ -248,32 +170,18 @@ impl FileSyncIndex {
 pub fn file_sync_projection_component(label: &str, fallback: &str) -> String {
     let mut value = String::with_capacity(label.len());
     for character in label.trim().chars() {
-        let invalid = character.is_control()
-            || matches!(
-                character,
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
-            );
+        let invalid = character.is_control() || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
         value.push(if invalid { '_' } else { character });
     }
-    while value.ends_with(' ') || value.ends_with('.') {
-        value.pop();
-    }
-    if value.is_empty() || matches!(value.as_str(), "." | "..") {
-        value = fallback.to_owned();
-    }
+    while value.ends_with(' ') || value.ends_with('.') { value.pop(); }
+    if value.is_empty() || matches!(value.as_str(), "." | "..") { value = fallback.to_owned(); }
 
     let stem = value.split('.').next().unwrap_or_default();
     let upper = stem.to_ascii_uppercase();
-    let windows_reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || upper.strip_prefix("COM").is_some_and(|suffix| {
+    let windows_reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") || upper.strip_prefix("COM").is_some_and(|suffix| {
             matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-        })
-        || upper.strip_prefix("LPT").is_some_and(|suffix| {
-            matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
-        });
-    if windows_reserved {
-        value.push('_');
-    }
+        }) || upper.strip_prefix("LPT").is_some_and(|suffix| { matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") });
+    if windows_reserved { value.push('_'); }
     value
 }
 
@@ -281,32 +189,21 @@ pub fn file_sync_projection_component(label: &str, fallback: &str) -> String {
 /// materialize to the same user-facing filesystem path.
 #[must_use]
 pub fn file_sync_projection_suffix(stable_id: &str) -> String {
-    let compact: String = stable_id
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(8)
-        .collect();
-    if compact.is_empty() {
-        "item".to_owned()
-    } else {
-        compact
-    }
+    let compact: String = stable_id.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
+    if compact.is_empty() { "item".to_owned() } else { compact }
 }
 
-fn load_json<T>(path: &Path) -> io::Result<Option<T>> where T: for<'de> Deserialize<'de>, {
+fn load_json<T>(path: &Path) -> io::Result<Option<T>> where T: for<'de> Deserialize<'de> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    serde_json::from_slice::<T>(&bytes)
-        .map(Some)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    serde_json::from_slice::<T>(&bytes).map(Some).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn save_json<T>(path: &Path, value: &T) -> io::Result<()> where T: Serialize, {
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+fn save_json<T>(path: &Path, value: &T) -> io::Result<()> where T: Serialize {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     write_file_atomic(path, &path.with_extension("tmp"), |output| output.write_all(&bytes))
 }
 
@@ -314,8 +211,8 @@ fn save_json<T>(path: &Path, value: &T) -> io::Result<()> where T: Serialize, {
 mod tests {
     use super::*;
 
-    #[test] fn selections_are_stable_and_id_based() { let mut config = FileSyncConfig::new(PathBuf::from("OpenGlacier")); config.set_selection( "place-1", "files-main", FileSyncSelectionMode::Selected, vec!["folder-b".into(), "folder-a".into(), "folder-a".into()], ); let selection = config .selection("place-1", "files-main") .expect("selection"); assert_eq!(selection.mode, FileSyncSelectionMode::Selected); assert_eq!(selection.folder_ids, ["folder-a", "folder-b"]); }
-    #[test] fn all_selection_does_not_persist_redundant_folder_ids() { let mut config = FileSyncConfig::new(PathBuf::from("OpenGlacier")); config.set_selection( "place-1", "files-main", FileSyncSelectionMode::All, vec!["folder-a".into()], ); let selection = config .selection("place-1", "files-main") .expect("selection"); assert_eq!(selection.mode, FileSyncSelectionMode::All); assert!(selection.folder_ids.is_empty()); }
+    #[test] fn selections_are_stable_and_id_based() { let mut config = FileSyncConfig::new(PathBuf::from("OpenGlacier")); config.set_selection("place-1", "files-main", FileSyncSelectionMode::Selected, vec!["folder-b".into(), "folder-a".into(), "folder-a".into()]); let selection = config.selection("place-1", "files-main").expect("selection"); assert_eq!(selection.mode, FileSyncSelectionMode::Selected); assert_eq!(selection.folder_ids, ["folder-a", "folder-b"]); }
+    #[test] fn all_selection_does_not_persist_redundant_folder_ids() { let mut config = FileSyncConfig::new(PathBuf::from("OpenGlacier")); config.set_selection("place-1", "files-main", FileSyncSelectionMode::All, vec!["folder-a".into()]); let selection = config.selection("place-1", "files-main").expect("selection"); assert_eq!(selection.mode, FileSyncSelectionMode::All); assert!(selection.folder_ids.is_empty()); }
     #[test] fn reserved_projection_names_are_explicit() { assert_eq!(APP_FILES_DIRECTORY, "Apps"); assert_eq!(PRIMARY_APPS_COLLISION_NAME, "Apps (Files)"); }
-    #[test] fn projection_components_are_portable() { assert_eq!( file_sync_projection_component(" Maison ", "Place"), "Maison" ); assert_eq!(file_sync_projection_component("A/B:C*", "Place"), "A_B_C_"); assert_eq!(file_sync_projection_component("CON", "Place"), "CON_"); assert_eq!(file_sync_projection_component("..", "Place"), "Place"); }
+    #[test] fn projection_components_are_portable() { assert_eq!(file_sync_projection_component(" Maison ", "Place"), "Maison"); assert_eq!(file_sync_projection_component("A/B:C*", "Place"), "A_B_C_"); assert_eq!(file_sync_projection_component("CON", "Place"), "CON_"); assert_eq!(file_sync_projection_component("..", "Place"), "Place"); }
 }

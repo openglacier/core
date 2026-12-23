@@ -6,58 +6,28 @@ use std::sync::Arc;
 use super::{ExpressionFieldPath, SortKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Flow {
-    Streaming,
-    GovernedBlocking,
-    Specialized,
-}
+pub enum Flow { Streaming, GovernedBlocking, Specialized }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CardinalityEffect {
-    Preserve,
-    Reduce,
-    Expand,
-    Unknown,
-}
+pub enum CardinalityEffect { Preserve, Reduce, Expand, Unknown }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Bound {
-    Unknown,
-    AtMost(usize),
-    Exact(usize),
-}
+pub enum Bound { Unknown, AtMost(usize), Exact(usize) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Shape {
-    Linear,
-    Scalar,
-}
+pub enum Shape { Linear, Scalar }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Scope {
-    Row,
-    Set,
-}
+pub enum Scope { Row, Set }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Order<'a> {
-    Unknown,
-    Preserved,
-    Ordered(&'a Arc<[SortKey]>),
-}
+pub enum Order<'a> { Unknown, Preserved, Ordered(&'a Arc<[SortKey]>) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Effect {
-    ReadOnly,
-    Write,
-}
+pub enum Effect { ReadOnly, Write }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ProjectedAccess {
-    None,
-    Stage,
-    Consumer,
-}
+pub enum ProjectedAccess { None, Stage, Consumer }
 
 /// Whether an operator semantically requires a fully materialized document.
 ///
@@ -67,10 +37,7 @@ pub enum ProjectedAccess {
 /// [`ProjectedAccess`] lets planning grow capabilities without encoding stage
 /// identities in storage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Materialization {
-    Required,
-    Deferred,
-}
+pub enum Materialization { Required, Deferred }
 
 /// Whether source projections consumed by this operator are safe to reuse.
 ///
@@ -78,10 +45,7 @@ pub enum Materialization {
 /// result. A filter can therefore consume a reusable projection even when its
 /// predicate itself is evaluated at runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ProjectionReuse {
-    None,
-    Reusable,
-}
+pub enum ProjectionReuse { None, Reusable }
 
 /// Output fields of a stage relative to its input fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -131,19 +95,13 @@ pub struct ExecutionProperties<'a> {
 
 impl ExecutionProperties<'_> {
     #[must_use]
-    pub const fn writes(self) -> bool {
-        matches!(self.effect, Effect::Write)
-    }
+    pub const fn writes(self) -> bool { matches!(self.effect, Effect::Write) }
 
     #[must_use]
-    pub const fn reuses_projection(self) -> bool {
-        matches!(self.projection_reuse, ProjectionReuse::Reusable)
-    }
+    pub const fn reuses_projection(self) -> bool { matches!(self.projection_reuse, ProjectionReuse::Reusable) }
 
     #[must_use]
-    pub const fn closes_linear_pipeline(self) -> bool {
-        self.writes() || !matches!(self.shape, Shape::Linear)
-    }
+    pub const fn closes_linear_pipeline(self) -> bool { self.writes() || !matches!(self.shape, Shape::Linear) }
 
     /// Returns how many rows a streaming, order-preserving, read-only linear
     /// reducer lets through, whatever it does to their fields.
@@ -152,18 +110,9 @@ impl ExecutionProperties<'_> {
     /// row-bounded extension stage such as `first` stop the scan the same way.
     #[must_use]
     pub const fn stream_row_bound(self) -> Option<usize> {
-        if !matches!(self.flow, Flow::Streaming)
-            || !matches!(self.cardinality, CardinalityEffect::Reduce)
-            || !matches!(self.order, Order::Preserved)
-            || !matches!(self.shape, Shape::Linear)
-            || !matches!(self.effect, Effect::ReadOnly)
-        {
-            return None;
-        }
-        match self.bound {
-            Bound::AtMost(value) | Bound::Exact(value) => Some(value),
-            Bound::Unknown => None,
-        }
+        if !matches!(self.flow, Flow::Streaming) || !matches!(self.cardinality, CardinalityEffect::Reduce)
+            || !matches!(self.order, Order::Preserved) || !matches!(self.shape, Shape::Linear) || !matches!(self.effect, Effect::ReadOnly) { return None; }
+        match self.bound { Bound::AtMost(value) | Bound::Exact(value) => Some(value), Bound::Unknown => None }
     }
 
     /// Returns how many rows a blocking stage retains at most (`sample n`).
@@ -172,10 +121,7 @@ impl ExecutionProperties<'_> {
     /// by this count.
     #[must_use]
     pub const fn retained_rows(self) -> Option<usize> {
-        match (self.flow, self.bound, self.effect) {
-            (Flow::GovernedBlocking, Bound::AtMost(count), Effect::ReadOnly) => Some(count),
-            _ => None,
-        }
+        match (self.flow, self.bound, self.effect) { (Flow::GovernedBlocking, Bound::AtMost(count), Effect::ReadOnly) => Some(count), _ => None }
     }
 
     /// Returns the exact number of rows a streaming stage requires (`single`).
@@ -183,10 +129,5 @@ impl ExecutionProperties<'_> {
     /// Such a stage is also a row bound; executors additionally fail when
     /// fewer or more rows reach it.
     #[must_use]
-    pub const fn exact_rows(self) -> Option<usize> {
-        match (self.stream_row_bound(), self.bound) {
-            (Some(count), Bound::Exact(_)) => Some(count),
-            _ => None,
-        }
-    }
+    pub const fn exact_rows(self) -> Option<usize> { match (self.stream_row_bound(), self.bound) { (Some(count), Bound::Exact(_)) => Some(count), _ => None } }
 }

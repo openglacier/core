@@ -31,32 +31,20 @@ pub(crate) struct KeyHasher(u64);
 impl std::hash::Hasher for KeyHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
-            self.write_u64(u64::from_le_bytes(word));
-        }
+        for chunk in bytes.chunks(8) { let mut word = [0u8; 8]; word[..chunk.len()].copy_from_slice(chunk); self.write_u64(u64::from_le_bytes(word)); }
     }
 
     #[inline]
-    fn write_u8(&mut self, value: u8) {
-        self.write_u64(u64::from(value));
-    }
+    fn write_u8(&mut self, value: u8) { self.write_u64(u64::from(value)); }
 
     #[inline]
-    fn write_u32(&mut self, value: u32) {
-        self.write_u64(u64::from(value));
-    }
+    fn write_u32(&mut self, value: u32) { self.write_u64(u64::from(value)); }
 
     #[inline]
-    fn write_usize(&mut self, value: usize) {
-        self.write_u64(value as u64);
-    }
+    fn write_usize(&mut self, value: usize) { self.write_u64(value as u64); }
 
     #[inline]
-    fn write_u64(&mut self, value: u64) {
-        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
+    fn write_u64(&mut self, value: u64) { self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95); }
 
     #[inline]
     fn finish(&self) -> u64 {
@@ -153,11 +141,7 @@ impl Cell<'_> {
         match self {
             Cell::Scalar(tag, bits) => std::hash::Hasher::write_u64(hasher, bits ^ u64::from(*tag) << 56),
             Cell::Text(text) => std::hash::Hasher::write(hasher, text.as_bytes()),
-            Cell::Composite(value) => {
-                let mut bytes = Vec::new();
-                encode_value(&mut bytes, value);
-                std::hash::Hasher::write(hasher, &bytes);
-            }
+            Cell::Composite(value) => { let mut bytes = Vec::new(); encode_value(&mut bytes, value); std::hash::Hasher::write(hasher, &bytes); }
         }
     }
 
@@ -233,39 +217,24 @@ impl ValueIds {
     /// code; `cell` gives the cell for a code not seen yet.
     #[inline(always)]
     fn of_code<'c>(&mut self, dictionary: u64, code: u32, cell: impl FnOnce() -> Cell<'c>) -> u32 {
-        if self.dictionary != Some(dictionary) {
-            self.dictionary = Some(dictionary);
-            self.by_code.clear();
-        }
+        if self.dictionary != Some(dictionary) { self.dictionary = Some(dictionary); self.by_code.clear(); }
         let code = code as usize;
-        if let Some(&id) = self.by_code.get(code) {
-            if id != u32::MAX {
-                return id;
-            }
-        }
+        if let Some(&id) = self.by_code.get(code) { if id != u32::MAX { return id; } }
         let id = self.of_cell(cell());
-        if code >= self.by_code.len() {
-            self.by_code.resize(code + 1, u32::MAX);
-        }
+        if code >= self.by_code.len() { self.by_code.resize(code + 1, u32::MAX); }
         self.by_code[code] = id;
         id
     }
 
     /// Identifier of a value read row by row (`None`: missing).
-    pub(crate) fn of_ref(&mut self, value: Option<&ProjectedValueRef<'_>>) -> u32 {
-        self.of_cell(Cell::of_ref(value))
-    }
+    pub(crate) fn of_ref(&mut self, value: Option<&ProjectedValueRef<'_>>) -> u32 { self.of_cell(Cell::of_ref(value)) }
 
     #[inline]
     fn of_cell(&mut self, cell: Cell<'_>) -> u32 {
         match cell {
             Cell::Scalar(tag, bits) => self.of_scalar(tag, bits),
             Cell::Text(text) => {
-                if let Some((last, id)) = &self.last_text {
-                    if last.as_str() == text {
-                        return *id;
-                    }
-                }
+                if let Some((last, id)) = &self.last_text { if last.as_str() == text { return *id; } }
                 let id = self.of_word(WordIndex::hash(text.as_bytes()), Self::TEXT, &cell, Some(text));
                 let (last, last_id) = self.last_text.get_or_insert_with(|| (String::new(), id));
                 last.clear();
@@ -292,15 +261,8 @@ impl ValueIds {
     /// Identifier of a scalar: looked up inline, inserted out of line.
     #[inline(always)]
     fn of_scalar(&mut self, tag: u8, bits: u64) -> u32 {
-        if let Some((last_tag, last_bits, id)) = self.last {
-            if (last_tag, last_bits) == (tag, bits) {
-                return id;
-            }
-        }
-        let id = match self.words.find(bits, tag) {
-            Some(id) => id,
-            None => self.of_word(bits, tag, &Cell::Scalar(tag, bits), None),
-        };
+        if let Some((last_tag, last_bits, id)) = self.last { if (last_tag, last_bits) == (tag, bits) { return id; } }
+        let id = match self.words.find(bits, tag) { Some(id) => id, None => self.of_word(bits, tag, &Cell::Scalar(tag, bits), None) };
         self.last = Some((tag, bits, id));
         id
     }
@@ -321,9 +283,7 @@ impl ValueIds {
     fn of_word(&mut self, word: u64, tag: u8, cell: &Cell<'_>, text: Option<&str>) -> u32 {
         let next = u32::try_from(self.values.len()).expect("fewer than 2^32 distinct values");
         let id = self.words.find_or_insert(word, tag, next, |id| text.is_none_or(|text| self.values[id as usize].as_ref().and_then(Value::as_str) == Some(text)));
-        if id == next {
-            self.add(cell);
-        }
+        if id == next { self.add(cell); }
         id
     }
 
@@ -331,35 +291,23 @@ impl ValueIds {
     /// field), appended to `ids`. (Touching their slots first costs as
     /// much as it saves: the slots of 121 k values are L2/L3 hits.)
     pub(crate) fn of_rows(&mut self, column: Option<&Column>, rows: &[u32], ids: &mut Vec<u32>) {
-        let Some(column) = column else {
-            let missing = self.of_ref(None);
-            ids.resize(ids.len() + rows.len(), missing);
-            return;
-        };
+        let Some(column) = column else { let missing = self.of_ref(None); ids.resize(ids.len() + rows.len(), missing); return; };
         ids.extend(rows.iter().map(|row| self.of_column(column, *row as usize)));
     }
 
     #[must_use]
-    pub(crate) fn len(&self) -> usize {
-        self.values.len()
-    }
+    pub(crate) fn len(&self) -> usize { self.values.len() }
 
     /// Cell of identifier `id`.
-    fn cell(&self, id: u32) -> Cell<'_> {
-        self.values[id as usize].as_ref().map_or(Cell::Scalar(0, 0), Cell::of_value)
-    }
+    fn cell(&self, id: u32) -> Cell<'_> { self.values[id as usize].as_ref().map_or(Cell::Scalar(0, 0), Cell::of_value) }
 
     /// Value of identifier `id` (`None`: missing).
     #[must_use]
-    pub(crate) fn value(&self, id: u32) -> Option<&Value> {
-        self.values[id as usize].as_ref()
-    }
+    pub(crate) fn value(&self, id: u32) -> Option<&Value> { self.values[id as usize].as_ref() }
 
     /// Bytes retained, estimated.
     #[must_use]
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes + self.by_code.len() * 4
-    }
+    pub(crate) fn bytes(&self) -> usize { self.bytes + self.by_code.len() * 4 }
 }
 
 /// Open-addressing index of words to dense keys, without an allocation per
@@ -379,11 +327,7 @@ impl WordIndex {
     /// Slots beyond which the index outgrows the caches (16 MiB).
     const CACHED_SLOTS: usize = 1 << 20;
 
-    fn hash(bytes: &[u8]) -> u64 {
-        let mut hasher = KeyHasher::default();
-        std::hash::Hasher::write(&mut hasher, bytes);
-        std::hash::Hasher::finish(&hasher)
-    }
+    fn hash(bytes: &[u8]) -> u64 { let mut hasher = KeyHasher::default(); std::hash::Hasher::write(&mut hasher, bytes); std::hash::Hasher::finish(&hasher) }
 
     #[inline]
     fn slot_of(word: u64, mask: usize) -> usize {
@@ -394,21 +338,13 @@ impl WordIndex {
 
     /// Key of scalar `(word, tag)`, if present.
     #[inline(always)]
-    fn find(&self, word: u64, tag: u8) -> Option<u32> {
-        self.probe(word, tag, |_| true).ok()
-    }
+    fn find(&self, word: u64, tag: u8) -> Option<u32> { self.probe(word, tag, |_| true).ok() }
 
     /// Key of `(word, tag)`, or `next` once inserted.
     #[inline]
     fn find_or_insert(&mut self, word: u64, tag: u8, next: u32, same: impl Fn(u32) -> bool) -> u32 {
-        if (self.used + 1) * 2 > self.slots.len() {
-            self.grow();
-        }
-        self.probe(word, tag, same).unwrap_or_else(|at| {
-            self.slots[at] = (word, next, tag);
-            self.used += 1;
-            next
-        })
+        if (self.used + 1) * 2 > self.slots.len() { self.grow(); }
+        self.probe(word, tag, same).unwrap_or_else(|at| { self.slots[at] = (word, next, tag); self.used += 1; next })
     }
 
     /// Key of `(word, tag)` that `same` accepts, else the free slot ending
@@ -419,12 +355,8 @@ impl WordIndex {
         let mut at = Self::slot_of(word, mask);
         loop {
             let (stored, key, stored_tag) = self.slots[at];
-            if key == Self::EMPTY {
-                return Err(at);
-            }
-            if stored == word && stored_tag == tag && same(key) {
-                return Ok(key);
-            }
+            if key == Self::EMPTY { return Err(at); }
+            if stored == word && stored_tag == tag && same(key) { return Ok(key); }
             at = (at + 1) & mask;
         }
     }
@@ -433,9 +365,7 @@ impl WordIndex {
     /// lookups: the loads are independent, so their cache misses overlap.
     fn touch(&self, words: impl Iterator<Item = u64>) {
         let mask = self.slots.len().wrapping_sub(1);
-        if mask != usize::MAX {
-            std::hint::black_box(words.fold(0u32, |sum, word| sum ^ self.slots[Self::slot_of(word, mask)].1));
-        }
+        if mask != usize::MAX { std::hint::black_box(words.fold(0u32, |sum, word| sum ^ self.slots[Self::slot_of(word, mask)].1)); }
     }
 
     fn grow(&mut self) {
@@ -444,9 +374,7 @@ impl WordIndex {
         let mask = slots - 1;
         for slot in old.into_iter().filter(|slot| slot.1 != Self::EMPTY) {
             let mut at = Self::slot_of(slot.0, mask);
-            while self.slots[at].1 != Self::EMPTY {
-                at = (at + 1) & mask;
-            }
+            while self.slots[at].1 != Self::EMPTY { at = (at + 1) & mask; }
             self.slots[at] = slot;
         }
     }
@@ -455,11 +383,7 @@ impl WordIndex {
 /// Distinct byte strings numbered in order of first sight, held end to end in one buffer: no allocation per
 /// string, where a map of boxed strings makes one and frees it.
 #[derive(Default)]
-pub(crate) struct ByteKeys {
-    bytes: Vec<u8>,
-    ends: Vec<usize>,
-    index: WordIndex,
-}
+pub(crate) struct ByteKeys { bytes: Vec<u8>, ends: Vec<usize>, index: WordIndex }
 
 impl ByteKeys {
     /// Number of `key`, and whether it is new.
@@ -467,10 +391,7 @@ impl ByteKeys {
         let next = u32::try_from(self.ends.len()).expect("fewer than 2^32 distinct keys");
         let (bytes, ends) = (&self.bytes, &self.ends);
         let id = self.index.find_or_insert(WordIndex::hash(key), 0, next, |id| Self::slice(bytes, ends, id) == key);
-        if id == next {
-            self.bytes.extend_from_slice(key);
-            self.ends.push(self.bytes.len());
-        }
+        if id == next { self.bytes.extend_from_slice(key); self.ends.push(self.bytes.len()); }
         (id, id == next)
     }
 
@@ -519,9 +440,7 @@ pub(crate) struct KeyTable {
 fn ranks_of(mut order: Vec<(u128, u32)>) -> Vec<u32> {
     order.sort_unstable();
     let mut ranks = vec![0u32; order.len()];
-    for (rank, (_, id)) in order.into_iter().enumerate() {
-        ranks[id as usize] = rank as u32;
-    }
+    for (rank, (_, id)) in order.into_iter().enumerate() { ranks[id as usize] = rank as u32; }
     ranks
 }
 
@@ -532,9 +451,7 @@ impl KeyTable {
     /// A table of keys of `width` fields: two fields or more, compact keys, their scalar cells held as they are
     /// (no value per distinct scalar, one lookup per row), unless the first cells it sees hold texts.
     #[must_use]
-    pub(crate) fn new(width: usize) -> Self {
-        Self { compact: width > 1, ..Self::by_fields(width) }
-    }
+    pub(crate) fn new(width: usize) -> Self { Self { compact: width > 1, ..Self::by_fields(width) } }
 
     /// A table whose keys combine dense identifiers of each field's values, which a bounded group reads field by
     /// field ([`Self::batch_field`]).
@@ -549,20 +466,13 @@ impl KeyTable {
     fn of_atoms(&mut self, atoms: &[(u64, u8)]) -> u32 {
         let next = u32::try_from(self.keys).expect("fewer than 2^32 distinct keys");
         let mut hasher = KeyHasher::default();
-        for (word, tag) in atoms {
-            std::hash::Hasher::write_u64(&mut hasher, *word);
-            std::hash::Hasher::write_u8(&mut hasher, *tag);
-        }
+        for (word, tag) in atoms { std::hash::Hasher::write_u64(&mut hasher, *word); std::hash::Hasher::write_u8(&mut hasher, *tag); }
         let (words, tags, width) = (&self.words, &self.tags, atoms.len());
         let key = self.by_tuple.find_or_insert(std::hash::Hasher::finish(&hasher), 0, next, |key| {
             let at = key as usize * width;
             atoms.iter().zip(&words[at..at + width]).zip(&tags[at..at + width]).all(|((atom, word), tag)| atom.0 == *word && atom.1 == *tag)
         });
-        if key == next {
-            self.words.extend(atoms.iter().map(|atom| atom.0));
-            self.tags.extend(atoms.iter().map(|atom| atom.1));
-            self.keys += 1;
-        }
+        if key == next { self.words.extend(atoms.iter().map(|atom| atom.0)); self.tags.extend(atoms.iter().map(|atom| atom.1)); self.keys += 1; }
         key
     }
 
@@ -584,10 +494,7 @@ impl KeyTable {
 
     /// Atom of a cell read row by row (compact keys).
     fn atom_of_ref(values: &mut ValueIds, value: Option<&ProjectedValueRef<'_>>) -> (u64, u8) {
-        match Cell::of_ref(value) {
-            Cell::Scalar(tag, bits) => (bits, tag),
-            cell => (u64::from(values.of_cell(cell)), ATOM_ID),
-        }
+        match Cell::of_ref(value) { Cell::Scalar(tag, bits) => (bits, tag), cell => (u64::from(values.of_cell(cell)), ATOM_ID) }
     }
 
     /// Keys of every row of a block's key column, for a one-field key, into
@@ -621,23 +528,17 @@ impl KeyTable {
 
     /// Fields of a key.
     #[must_use]
-    pub(crate) fn width(&self) -> usize {
-        self.fields.len()
-    }
+    pub(crate) fn width(&self) -> usize { self.fields.len() }
 
     /// Keys seen so far.
     #[must_use]
-    pub(crate) fn len(&self) -> usize {
-        if self.fields.len() == 1 { self.fields[0].len() } else { self.keys }
-    }
+    pub(crate) fn len(&self) -> usize { if self.fields.len() == 1 { self.fields[0].len() } else { self.keys } }
 
     /// Key of each row of `selection`, into `keys` (cleared first): `columns`
     /// holds the key fields of a batch, `None` for a field no row holds.
     pub(crate) fn batch(&mut self, columns: &[Option<&Column>], selection: &[u32], keys: &mut Vec<u32>) {
         keys.clear();
-        if let [column] = columns {
-            return self.fields[0].of_rows(*column, selection, keys);
-        }
+        if let [column] = columns { return self.fields[0].of_rows(*column, selection, keys); }
         // Keys holding texts keep identifiers by fields, which find a row's tuple again through `recent`: an
         // empty table decides on its first batch.
         if self.compact && self.keys == 0 && columns.iter().flatten().any(|column| selection.iter().any(|row| matches!(column.tag(*row as usize), Tag::Str | Tag::Other | Tag::List))) {
@@ -662,9 +563,7 @@ impl KeyTable {
         self.batches = self.batches.wrapping_add(1);
         if self.recent_on || sampled {
             let hits = self.batch_recent(selection.len(), keys);
-            if sampled {
-                self.recent_on = hits * 4 >= selection.len();
-            }
+            if sampled { self.recent_on = hits * 4 >= selection.len(); }
             return;
         }
         let batch = &self.batch;
@@ -697,9 +596,7 @@ impl KeyTable {
             let found = self.recent.get(first).filter(|(latest, key)| *latest == word && *key != u32::MAX && (width == 2 || self.tuples[*key as usize * width..][..width] == *tuple)).map(|(_, key)| *key);
             hits += usize::from(found.is_some());
             let key = found.unwrap_or_else(|| self.of_tuple(&tuple));
-            if first >= self.recent.len() {
-                self.recent.resize(first + 1, (0, u32::MAX));
-            }
+            if first >= self.recent.len() { self.recent.resize(first + 1, (0, u32::MAX)); }
             self.recent[first] = (word, key);
             keys.push(key);
         }
@@ -711,10 +608,7 @@ impl KeyTable {
     /// `selection` ([`Self::batch_value`]), without their keys yet
     /// ([`Self::key_at`]).
     pub(crate) fn batch_fields(&mut self, columns: &[Option<&Column>], selection: &[u32]) {
-        for ((field, column), ids) in self.fields.iter_mut().zip(columns).zip(&mut self.batch) {
-            ids.clear();
-            field.of_rows(*column, selection, ids);
-        }
+        for ((field, column), ids) in self.fields.iter_mut().zip(columns).zip(&mut self.batch) { ids.clear(); field.of_rows(*column, selection, ids); }
     }
 
     /// Like [`Self::batch_fields`] for field `field` only, and only for the
@@ -724,18 +618,12 @@ impl KeyTable {
         debug_assert!(!self.compact, "field by field, keys by fields ([`Self::by_fields`])");
         let (values, ids) = (&mut self.fields[field], &mut self.batch[field]);
         match positions {
-            None => {
-                ids.clear();
-                values.of_rows(column, selection, ids);
-            }
+            None => { ids.clear(); values.of_rows(column, selection, ids); }
             Some(positions) => {
                 ids.resize(selection.len(), u32::MAX);
                 for &position in positions {
                     let position = position as usize;
-                    ids[position] = match column {
-                        Some(column) => values.of_column(column, selection[position] as usize),
-                        None => values.of_ref(None),
-                    };
+                    ids[position] = match column { Some(column) => values.of_column(column, selection[position] as usize), None => values.of_ref(None) };
                 }
             }
         }
@@ -745,16 +633,12 @@ impl KeyTable {
     /// last [`Self::batch_fields`].
     #[inline]
     #[must_use]
-    pub(crate) fn batch_value(&self, field: usize, position: usize) -> u32 {
-        self.batch[field][position]
-    }
+    pub(crate) fn batch_value(&self, field: usize, position: usize) -> u32 { self.batch[field][position] }
 
     /// Key of the row at `position` of the last [`Self::batch_fields`].
     #[inline]
     pub(crate) fn key_at(&mut self, position: usize) -> u32 {
-        if self.fields.len() == 1 {
-            return self.batch[0][position];
-        }
+        if self.fields.len() == 1 { return self.batch[0][position]; }
         let mut tuple = std::mem::take(&mut self.tuple);
         tuple.clear();
         tuple.extend(self.batch.iter().map(|ids| ids[position]));
@@ -766,13 +650,7 @@ impl KeyTable {
     /// Writes the encoded key component of value `id` of field `field`, as
     /// [`Self::write_key`] writes it.
     pub(crate) fn write_component(&self, field: usize, id: u32, output: &mut Vec<u8>) {
-        match self.fields[field].value(id) {
-            Some(value) => {
-                output.push(1);
-                encode_value(output, value);
-            }
-            None => output.push(0),
-        }
+        match self.fields[field].value(id) { Some(value) => { output.push(1); encode_value(output, value); } None => output.push(0) }
     }
 
     /// Bytes before the first component in [`Self::write_key`].
@@ -783,10 +661,7 @@ impl KeyTable {
     fn cell(&self, key: u32, field: usize) -> Cell<'_> {
         if self.compact {
             let at = key as usize * self.fields.len() + field;
-            return match (self.words[at], self.tags[at]) {
-                (id, ATOM_ID) => self.fields[field].cell(id as u32),
-                (bits, tag) => Cell::Scalar(tag, bits),
-            };
+            return match (self.words[at], self.tags[at]) { (id, ATOM_ID) => self.fields[field].cell(id as u32), (bits, tag) => Cell::Scalar(tag, bits) };
         }
         let id = if self.fields.len() == 1 { key } else { self.tuples[key as usize * self.fields.len() + field] };
         self.fields[field].cell(id)
@@ -794,9 +669,7 @@ impl KeyTable {
 
     /// A hash of key `key` read from its cells: a key hashes alike in every table of the same fields (the
     /// partition of a key among the tables of a parallel scan's workers).
-    pub(crate) fn key_hash(&self, key: u32) -> u64 {
-        Self::hash_cells((0..self.fields.len()).map(|field| self.cell(key, field)))
-    }
+    pub(crate) fn key_hash(&self, key: u32) -> u64 { Self::hash_cells((0..self.fields.len()).map(|field| self.cell(key, field))) }
 
     #[inline]
     fn hash_cells<'a>(cells: impl Iterator<Item = Cell<'a>>) -> u64 {
@@ -814,29 +687,19 @@ impl KeyTable {
 
     /// [`Self::key_hash`] of the one-field key of row `row` of a storage block's key column.
     #[inline]
-    pub(crate) fn block_hash(column: &BlockColumn<'_, '_>, row: usize) -> u64 {
-        Self::hash_cells(std::iter::once(Cell::of_block(column, row)))
-    }
+    pub(crate) fn block_hash(column: &BlockColumn<'_, '_>, row: usize) -> u64 { Self::hash_cells(std::iter::once(Cell::of_block(column, row))) }
 
     /// Whether a key field took a text.
-    pub(crate) fn holds_texts(&self) -> bool {
-        self.fields.iter().any(|field| field.last_text.is_some())
-    }
+    pub(crate) fn holds_texts(&self) -> bool { self.fields.iter().any(|field| field.last_text.is_some()) }
 
     /// [`Self::key_hash`] of a key read row by row.
-    pub(crate) fn ref_hash(values: &[Option<ProjectedValueRef<'_>>]) -> u64 {
-        Self::hash_cells(values.iter().map(|value| Cell::of_ref(value.as_ref())))
-    }
+    pub(crate) fn ref_hash(values: &[Option<ProjectedValueRef<'_>>]) -> u64 { Self::hash_cells(values.iter().map(|value| Cell::of_ref(value.as_ref()))) }
 
     /// Key of key `key` of `other`, a table of the same fields, added when new: [`Self::row`] of its values,
     /// read as cells, no value built.
     pub(crate) fn absorb(&mut self, other: &Self, key: u32) -> u32 {
-        if let [field] = self.fields.as_mut_slice() {
-            return field.of_cell(other.cell(key, 0));
-        }
-        if self.compact && self.keys == 0 && (0..self.fields.len()).any(|field| !matches!(other.cell(key, field), Cell::Scalar(..))) {
-            self.compact = false;
-        }
+        if let [field] = self.fields.as_mut_slice() { return field.of_cell(other.cell(key, 0)); }
+        if self.compact && self.keys == 0 && (0..self.fields.len()).any(|field| !matches!(other.cell(key, field), Cell::Scalar(..))) { self.compact = false; }
         if self.compact {
             let mut atoms = std::mem::take(&mut self.atoms);
             atoms.clear();
@@ -857,9 +720,7 @@ impl KeyTable {
     }
 
     pub(crate) fn row(&mut self, values: &[Option<ProjectedValueRef<'_>>]) -> u32 {
-        if let ([field], [value]) = (self.fields.as_mut_slice(), values) {
-            return field.of_ref(value.as_ref());
-        }
+        if let ([field], [value]) = (self.fields.as_mut_slice(), values) { return field.of_ref(value.as_ref()); }
         if self.compact && self.keys == 0 && values.iter().flatten().any(|value| matches!(value, ProjectedValueRef::String(_) | ProjectedValueRef::Owned(_))) {
             self.compact = false;
         }
@@ -882,9 +743,7 @@ impl KeyTable {
     /// Word of a tuple in `by_tuple`: two identifiers packed, else their hash.
     #[inline]
     fn word(mut ids: impl ExactSizeIterator<Item = u32>) -> u64 {
-        if ids.len() == 2 {
-            return u64::from(ids.next().unwrap_or(0)) << 32 | u64::from(ids.next().unwrap_or(0));
-        }
+        if ids.len() == 2 { return u64::from(ids.next().unwrap_or(0)) << 32 | u64::from(ids.next().unwrap_or(0)); }
         let mut hasher = KeyHasher::default();
         ids.for_each(|id| std::hash::Hasher::write_u32(&mut hasher, id));
         std::hash::Hasher::finish(&hasher)
@@ -895,10 +754,7 @@ impl KeyTable {
         let next = u32::try_from(self.keys).expect("fewer than 2^32 distinct keys");
         let (tuples, packed) = (&self.tuples, tuple.len() == 2);
         let key = self.by_tuple.find_or_insert(Self::word(tuple.iter().copied()), 0, next, |key| packed || tuples[key as usize * tuple.len()..][..tuple.len()] == *tuple);
-        if key == next {
-            self.tuples.extend_from_slice(tuple);
-            self.keys += 1;
-        }
+        if key == next { self.tuples.extend_from_slice(tuple); self.keys += 1; }
         key
     }
 
@@ -923,13 +779,7 @@ impl KeyTable {
         output.push(1);
         encode_len(output, self.fields.len());
         for field in 0..self.fields.len() {
-            match self.value(key, field) {
-                Some(value) => {
-                    output.push(1);
-                    encode_value(output, &value);
-                }
-                None => output.push(0),
-            }
+            match self.value(key, field) { Some(value) => { output.push(1); encode_value(output, &value); } None => output.push(0) }
         }
     }
 
@@ -941,10 +791,7 @@ impl KeyTable {
         output.push(0);
         encode_len(output, (0..self.fields.len()).filter(|field| self.value(key, *field).is_some()).count());
         for (field, name) in names.iter().enumerate() {
-            if let Some(value) = self.value(key, field) {
-                encode_bytes(output, name.as_bytes());
-                encode_value(output, &value);
-            }
+            if let Some(value) = self.value(key, field) { encode_bytes(output, name.as_bytes()); encode_value(output, &value); }
         }
     }
 
@@ -980,9 +827,7 @@ impl KeyTable {
             let atom = (self.words[key * width + field], self.tags[key * width + field]);
             let next = distinct.len() as u32;
             let id = index.find_or_insert(atom.0, atom.1, next, |_| true);
-            if id == next {
-                distinct.push(atom);
-            }
+            if id == next { distinct.push(atom); }
             local.push(id);
         }
         if let Some(order) = distinct.iter().zip(0..).map(|(&(word, tag), id)| (tag != ATOM_ID).then(|| Cell::Scalar(tag, word).order()).flatten().map(|order| (order, id))).collect::<Option<Vec<_>>>() {
@@ -992,22 +837,14 @@ impl KeyTable {
         let (mut encoded, mut ends) = (Vec::new(), Vec::with_capacity(distinct.len()));
         for &(word, tag) in &distinct {
             let value = if tag == ATOM_ID { self.fields[field].value(word as u32).cloned() } else { Cell::Scalar(tag, word).value() };
-            match value {
-                Some(value) => {
-                    encoded.push(1);
-                    encode_value(&mut encoded, &value);
-                }
-                None => encoded.push(0),
-            }
+            match value { Some(value) => { encoded.push(1); encode_value(&mut encoded, &value); } None => encoded.push(0) }
             ends.push(encoded.len());
         }
         let component = |id: u32| &encoded[if id == 0 { 0 } else { ends[id as usize - 1] }..ends[id as usize]];
         let mut order = (0..distinct.len() as u32).collect::<Vec<_>>();
         order.sort_unstable_by(|left, right| component(*left).cmp(component(*right)));
         let mut ranks = vec![0u32; distinct.len()];
-        for (rank, id) in order.into_iter().enumerate() {
-            ranks[id as usize] = rank as u32;
-        }
+        for (rank, id) in order.into_iter().enumerate() { ranks[id as usize] = rank as u32; }
         local.into_iter().map(|id| ranks[id as usize]).collect()
     }
 
@@ -1019,26 +856,19 @@ impl KeyTable {
             return ranks_of(order);
         }
         let (mut encoded, mut ends) = (Vec::new(), Vec::with_capacity(count));
-        for id in 0..count as u32 {
-            self.write_component(field, id, &mut encoded);
-            ends.push(encoded.len());
-        }
+        for id in 0..count as u32 { self.write_component(field, id, &mut encoded); ends.push(encoded.len()); }
         let component = |id: u32| &encoded[if id == 0 { 0 } else { ends[id as usize - 1] }..ends[id as usize]];
         let mut order = (0..count as u32).collect::<Vec<_>>();
         order.sort_unstable_by(|left, right| component(*left).cmp(component(*right)));
         let mut ranks = vec![0u32; count];
-        for (rank, id) in order.into_iter().enumerate() {
-            ranks[id as usize] = rank as u32;
-        }
+        for (rank, id) in order.into_iter().enumerate() { ranks[id as usize] = rank as u32; }
         ranks
     }
 
     /// Bytes retained, estimated.
     #[must_use]
     pub(crate) fn bytes(&self) -> usize {
-        if self.compact {
-            return self.fields.iter().map(ValueIds::bytes).sum::<usize>() + self.keys * self.fields.len() * 9 + self.by_tuple.slots.len() * 16;
-        }
+        if self.compact { return self.fields.iter().map(ValueIds::bytes).sum::<usize>() + self.keys * self.fields.len() * 9 + self.by_tuple.slots.len() * 16; }
         self.fields.iter().map(ValueIds::bytes).sum::<usize>() + self.keys * (self.fields.len() * 8 + ENTRY_BYTES) + self.recent.len() * 16
     }
 }

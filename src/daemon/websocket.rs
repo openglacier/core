@@ -60,9 +60,7 @@ pub(super) enum NodeStream { Plain(TcpStream), Tls(Box<StreamOwned<ClientConnect
 
 impl NodeStream {
     /// The TCP stream, under TLS or not: timeouts, blocking mode, poll.
-    pub(super) fn tcp(&mut self) -> &mut TcpStream {
-        match self { Self::Plain(stream) => stream, Self::Tls(stream) => stream.get_mut() }
-    }
+    pub(super) fn tcp(&mut self) -> &mut TcpStream { match self { Self::Plain(stream) => stream, Self::Tls(stream) => stream.get_mut() } }
 }
 
 impl Read for NodeStream {
@@ -75,9 +73,7 @@ impl Write for NodeStream {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         match self { Self::Plain(stream) => stream.write(buffer), Self::Tls(stream) => stream.write(buffer) }
     }
-    fn flush(&mut self) -> io::Result<()> {
-        match self { Self::Plain(stream) => stream.flush(), Self::Tls(stream) => stream.flush() }
-    }
+    fn flush(&mut self) -> io::Result<()> { match self { Self::Plain(stream) => stream.flush(), Self::Tls(stream) => stream.flush() } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,9 +118,7 @@ pub(super) fn connect_with(url: &str, tls: Arc<ClientConfig>) -> Result<WebSocke
         let name = ServerName::try_from(host.to_owned()).map_err(|error| Error::Handshake(format!("invalid TLS server name {host:?}: {error}")))?;
         let connection = ClientConnection::new(tls, name).map_err(|error| Error::Handshake(error.to_string()))?;
         NodeStream::Tls(Box::new(StreamOwned::new(connection, tcp)))
-    } else {
-        NodeStream::Plain(tcp)
-    };
+    } else { NodeStream::Plain(tcp) };
     client_handshake(stream, authority, &path)
 }
 
@@ -143,8 +137,7 @@ fn tls_config() -> Arc<ClientConfig> {
     Arc::clone(CONFIG.get_or_init(|| {
         let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         Arc::new(ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions().expect("ring offers TLS 1.2 and 1.3")
-            .with_root_certificates(roots).with_no_client_auth())
+            .with_safe_default_protocol_versions().expect("ring offers TLS 1.2 and 1.3").with_root_certificates(roots).with_no_client_auth())
     }))
 }
 
@@ -166,9 +159,7 @@ fn client_handshake<S: Read + Write>(mut stream: S, authority: &str, path: &str)
     let (head, rest) = read_head(&mut stream)?;
     let mut lines = head.split("\r\n");
     let status = lines.next().unwrap_or_default();
-    if status.split_whitespace().nth(1) != Some("101") {
-        return Err(Error::Handshake(format!("the server answered {:?}", status.trim())));
-    }
+    if status.split_whitespace().nth(1) != Some("101") { return Err(Error::Handshake(format!("the server answered {:?}", status.trim()))); }
     let headers: Vec<(&str, &str)> = lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim(), value.trim())).collect();
     let header = |name: &str| headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| *value);
     if !header("Upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket")) || !header("Connection").is_some_and(|value| value.split(',').any(|token| token.trim().eq_ignore_ascii_case("upgrade"))) {
@@ -206,9 +197,7 @@ fn read_head<S: Read>(stream: &mut S) -> Result<(String, Vec<u8>), Error> {
             let head = String::from_utf8(buffer).map_err(|_| Error::Handshake("the HTTP head is not UTF-8".to_owned()))?;
             return Ok((head, rest));
         }
-        if buffer.len() > MAX_HEAD {
-            return Err(Error::Handshake("the HTTP head is too long".to_owned()));
-        }
+        if buffer.len() > MAX_HEAD { return Err(Error::Handshake("the HTTP head is too long".to_owned())); }
         match stream.read(&mut chunk)? {
             0 => return Err(Error::Handshake("the connection closed during the handshake".to_owned())),
             bytes => buffer.extend_from_slice(&chunk[..bytes]),
@@ -229,21 +218,15 @@ impl<S: Read + Write> WebSocket<S> {
         loop {
             // The pongs and the close echo go out first.
             match self.write_pending() { Err(error) if !error.would_block() => return Err(error), _ => {} }
-            if self.received_close {
-                return Err(Error::ConnectionClosed);
-            }
-            if let Some(message) = self.parse()? {
-                return Ok(message);
-            }
+            if self.received_close { return Err(Error::ConnectionClosed); }
+            if let Some(message) = self.parse()? { return Ok(message); }
             self.fill()?;
         }
     }
 
     /// Queues `message` and writes out what the stream takes.
     pub(super) fn write(&mut self, message: Message) -> Result<(), Error> {
-        if self.sent_close {
-            return Err(Error::AlreadyClosed);
-        }
+        if self.sent_close { return Err(Error::AlreadyClosed); }
         match message {
             Message::Text(text) => self.frame(TEXT, text.as_bytes()),
             Message::Binary(bytes) => self.frame(BINARY, &bytes),
@@ -255,21 +238,12 @@ impl<S: Read + Write> WebSocket<S> {
     }
 
     /// Writes `message` out, whole.
-    pub(super) fn send(&mut self, message: Message) -> Result<(), Error> {
-        self.write(message)?;
-        self.flush()
-    }
+    pub(super) fn send(&mut self, message: Message) -> Result<(), Error> { self.write(message)?; self.flush() }
 
     pub(super) fn flush(&mut self) -> Result<(), Error> { self.write_pending() }
 
     /// Starts the close handshake (a close frame without code); the peer's echo ends it.
-    pub(super) fn close(&mut self) -> Result<(), Error> {
-        if !self.sent_close {
-            self.frame(CLOSE, &[]);
-            self.sent_close = true;
-        }
-        self.write_pending()
-    }
+    pub(super) fn close(&mut self) -> Result<(), Error> { if !self.sent_close { self.frame(CLOSE, &[]); self.sent_close = true; } self.write_pending() }
 
     fn write_pending(&mut self) -> Result<(), Error> {
         while self.written < self.output.len() {
@@ -297,10 +271,7 @@ impl<S: Read + Write> WebSocket<S> {
             length @ 126..=0xFFFF => { self.output.push(mask_bit | 126); self.output.extend_from_slice(&(length as u16).to_be_bytes()); }
             length => { self.output.push(mask_bit | 127); self.output.extend_from_slice(&(length as u64).to_be_bytes()); }
         }
-        if !masked {
-            self.output.extend_from_slice(payload);
-            return;
-        }
+        if !masked { self.output.extend_from_slice(payload); return; }
         let mut mask = [0u8; 4];
         // Without a random mask, a fixed one: masking only shields intermediaries, which TLS or a loopback do as well.
         let _ = getrandom::fill(&mut mask);
@@ -312,17 +283,11 @@ impl<S: Read + Write> WebSocket<S> {
 
     /// Reads what the stream has into `input`.
     fn fill(&mut self) -> Result<(), Error> {
-        if self.start > 0 && self.start * 2 >= self.input.len() {
-            self.input.drain(..self.start);
-            self.start = 0;
-        }
+        if self.start > 0 && self.start * 2 >= self.input.len() { self.input.drain(..self.start); self.start = 0; }
         let length = self.input.len();
         self.input.resize(length + READ_CHUNK, 0);
         let read = loop {
-            match self.stream.read(&mut self.input[length..]) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                other => break other,
-            }
+            match self.stream.read(&mut self.input[length..]) { Err(error) if error.kind() == io::ErrorKind::Interrupted => {} other => break other }
         };
         self.input.truncate(length + *read.as_ref().unwrap_or(&0));
         match read? {
@@ -336,13 +301,9 @@ impl<S: Read + Write> WebSocket<S> {
     fn parse(&mut self) -> Result<Option<Message>, Error> {
         loop {
             let buffer = &self.input[self.start..];
-            if buffer.len() < 2 {
-                return Ok(None);
-            }
+            if buffer.len() < 2 { return Ok(None); }
             let (first, second) = (buffer[0], buffer[1]);
-            if first & 0x70 != 0 {
-                return Err(Error::Protocol("reserved bits set (no extension was agreed)".to_owned()));
-            }
+            if first & 0x70 != 0 { return Err(Error::Protocol("reserved bits set (no extension was agreed)".to_owned())); }
             let (fin, opcode, masked) = (first & 0x80 != 0, first & 0x0F, second & 0x80 != 0);
             if masked != (self.role == Role::Server) {
                 return Err(Error::Protocol(if masked { "a server frame is masked" } else { "a client frame is not masked" }.to_owned()));
@@ -353,47 +314,32 @@ impl<S: Read + Write> WebSocket<S> {
                 126 | 127 => return Ok(None),
                 length => (u64::from(length), 2),
             };
-            if length > MAX_FRAME as u64 {
-                return Err(Error::Protocol(format!("a frame of {length} bytes, over {MAX_FRAME}")));
-            }
+            if length > MAX_FRAME as u64 { return Err(Error::Protocol(format!("a frame of {length} bytes, over {MAX_FRAME}"))); }
             let length = length as usize;
             let mask = if masked {
                 let Some(mask) = buffer.get(at..at + 4) else { return Ok(None) };
                 at += 4;
                 Some([mask[0], mask[1], mask[2], mask[3]])
-            } else {
-                None
-            };
-            if buffer.len() < at + length {
-                return Ok(None);
-            }
+            } else { None };
+            if buffer.len() < at + length { return Ok(None); }
             let mut payload = buffer[at..at + length].to_vec();
             self.start += at + length;
-            if let Some(mask) = mask {
-                apply_mask(&mut payload, mask);
-            }
-            if opcode >= CLOSE && (!fin || length > 125) {
-                return Err(Error::Protocol("a control frame fragmented or over 125 bytes".to_owned()));
-            }
+            if let Some(mask) = mask { apply_mask(&mut payload, mask); }
+            if opcode >= CLOSE && (!fin || length > 125) { return Err(Error::Protocol("a control frame fragmented or over 125 bytes".to_owned())); }
             let (opcode, payload) = match opcode {
                 TEXT | BINARY if self.partial.is_some() => return Err(Error::Protocol("a new message before the end of a fragmented one".to_owned())),
                 TEXT | BINARY if !fin => { self.partial = Some((opcode, payload)); continue; }
                 TEXT | BINARY => (opcode, payload),
                 CONTINUATION => {
                     let Some((first, mut gathered)) = self.partial.take() else { return Err(Error::Protocol("a continuation frame outside a message".to_owned())) };
-                    if gathered.len() + payload.len() > MAX_MESSAGE {
-                        return Err(Error::Protocol(format!("a message over {MAX_MESSAGE} bytes")));
-                    }
+                    if gathered.len() + payload.len() > MAX_MESSAGE { return Err(Error::Protocol(format!("a message over {MAX_MESSAGE} bytes"))); }
                     gathered.extend_from_slice(&payload);
                     if !fin { self.partial = Some((first, gathered)); continue; }
                     (first, gathered)
                 }
                 CLOSE => {
                     let code = (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]));
-                    if !self.sent_close {
-                        self.frame(CLOSE, &payload[..payload.len().min(2)]);
-                        self.sent_close = true;
-                    }
+                    if !self.sent_close { self.frame(CLOSE, &payload[..payload.len().min(2)]); self.sent_close = true; }
                     self.received_close = true;
                     // The echo leaves now, the caller may well drop the connection on this message; a peer gone already
                     // does not hide its close.
@@ -406,9 +352,7 @@ impl<S: Read + Write> WebSocket<S> {
             };
             return Ok(Some(if opcode == TEXT {
                 Message::Text(String::from_utf8(payload).map_err(|_| Error::Protocol("a text message that is not UTF-8".to_owned()))?)
-            } else {
-                Message::Binary(payload)
-            }));
+            } else { Message::Binary(payload) }));
         }
     }
 }
@@ -416,13 +360,8 @@ impl<S: Read + Write> WebSocket<S> {
 fn apply_mask(bytes: &mut [u8], mask: [u8; 4]) {
     let word = u32::from_ne_bytes(mask);
     let mut chunks = bytes.chunks_exact_mut(4);
-    for chunk in &mut chunks {
-        let value = u32::from_ne_bytes(chunk.try_into().expect("four bytes")) ^ word;
-        chunk.copy_from_slice(&value.to_ne_bytes());
-    }
-    for (index, byte) in chunks.into_remainder().iter_mut().enumerate() {
-        *byte ^= mask[index];
-    }
+    for chunk in &mut chunks { let value = u32::from_ne_bytes(chunk.try_into().expect("four bytes")) ^ word; chunk.copy_from_slice(&value.to_ne_bytes()); }
+    for (index, byte) in chunks.into_remainder().iter_mut().enumerate() { *byte ^= mask[index]; }
 }
 
 /// A certificate authority and a server certificate of `localhost` and 127.0.0.1 (P-256, valid until 2126), for the

@@ -49,21 +49,15 @@ impl Completer {
         let start = before.rfind(|c: char| !(crate::helpers::is_identifier_continue(c) || c == '.')).map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
         let word = &before[start..];
         let candidates: Vec<String> = if index == 0 {
-            if word.starts_with('.') {
-                OPERATION_CATALOG.iter().map(|op| format!(".{}", op.name)).collect()
-            } else {
+            if word.starts_with('.') { OPERATION_CATALOG.iter().map(|op| format!(".{}", op.name)).collect() } else {
                 COMMANDS.iter().chain(&["on", "from"]).map(|s| s.to_string()).collect()
             }
-        } else if first == "import" {
-            if index == 2 { self.collections() } else { vec!["--sep".into(), "--text".into()] }
-        } else if first == "format" {
+        } else if first == "import" { if index == 2 { self.collections() } else { vec!["--sep".into(), "--text".into()] } } else if first == "format" {
             FORMATS.iter().map(|s| s.to_string()).collect()
         } else if before[..start].trim_end_matches([' ', '\t']).ends_with(['|', ';', '\n']) {
             // A stage starts after `|`, after `;` and at the start of a line.
             STAGE_CATALOG.iter().flat_map(|entry| std::iter::once(entry.name).chain(entry.aliases.iter().copied())).map(str::to_owned).collect()
-        } else if words.get(index.wrapping_sub(1)).is_some_and(|w| COLLECTION_AFTER.contains(w)) {
-            self.collections()
-        } else {
+        } else if words.get(index.wrapping_sub(1)).is_some_and(|w| COLLECTION_AFTER.contains(w)) { self.collections() } else {
             let collection = words.windows(2).find(|w| w[0] == "on" || w[0] == "from").map(|w| w[1].trim_end_matches(['|', ';']));
             let mut fields = collection.map(|c| self.fields(c)).unwrap_or_default();
             fields.extend(KEYWORDS.iter().map(|s| s.to_string()));
@@ -82,8 +76,7 @@ impl Completer {
         if let Some((at, names)) = &cache.collections { if at.elapsed() < STALE { return names.clone() } }
         let names = self.ask(|client| client.operation("collections.list", json!({})))
             .and_then(|data| data.get("collections").and_then(Value::as_array).cloned())
-            .map(|list| list.iter().filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned)).collect())
-            .unwrap_or_default();
+            .map(|list| list.iter().filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned)).collect()).unwrap_or_default();
         cache.collections = Some((Instant::now(), names));
         cache.collections.as_ref().map(|c| c.1.clone()).unwrap_or_default()
     }

@@ -31,28 +31,16 @@ fn row(index: u32) -> Document {
         2 => Some(Value::from(i64::from(index % 4))),
         3 => Some(Value::float(f64::from(index % 4)).unwrap()),
         4 => Some(Value::array([Value::from("x"), Value::from(i64::from(index % 2))])),
-        5 => {
-            let mut object = Document::new();
-            object.insert("k", Value::from(i64::from(index % 3)));
-            Some(Value::object(object))
-        }
+        5 => { let mut object = Document::new(); object.insert("k", Value::from(i64::from(index % 3))); Some(Value::object(object)) }
         _ => Some(Value::from(format!("m{}", index % 5))),
     };
-    if let Some(mixed) = mixed {
-        row.insert("mixed", mixed);
-    }
-    if index.is_multiple_of(5) {
-        row.insert("note", Value::from(format!("promo{}", index % 3)));
-    }
-    if index.is_multiple_of(11) {
-        row.insert("note2", Value::null());
-    }
+    if let Some(mixed) = mixed { row.insert("mixed", mixed); }
+    if index.is_multiple_of(5) { row.insert("note", Value::from(format!("promo{}", index % 3))); }
+    if index.is_multiple_of(11) { row.insert("note2", Value::null()); }
     row
 }
 
-fn id(index: u32) -> DocumentId {
-    DocumentId::parse(format!("01900000-0000-7000-8000-{:012x}", index + 1)).unwrap()
-}
+fn id(index: u32) -> DocumentId { DocumentId::parse(format!("01900000-0000-7000-8000-{:012x}", index + 1)).unwrap() }
 
 /// Loads the rows in two commits (and, for Glacier, a checkpoint between
 /// them: segments then delta), then deletes a few. (Replaced rows move in
@@ -61,16 +49,12 @@ fn load(storage: Arc<dyn StorageEngine>, between: &dyn Fn()) -> Engine {
     let collection = CollectionId::parse("sales").unwrap();
     for range in [0..ROWS / 2, ROWS / 2..ROWS] {
         let mut transaction = storage.begin().unwrap();
-        for index in range {
-            transaction.insert(&collection, id(index), Arc::new(row(index))).unwrap();
-        }
+        for index in range { transaction.insert(&collection, id(index), Arc::new(row(index))).unwrap(); }
         transaction.commit().unwrap();
         between();
     }
     let mut transaction = storage.begin().unwrap();
-    for index in (0..ROWS).filter(|index| index % 97 == 0) {
-        transaction.delete(&collection, &id(index), og_core::storage::VersionPrecondition::Any).unwrap();
-    }
+    for index in (0..ROWS).filter(|index| index % 97 == 0) { transaction.delete(&collection, &id(index), og_core::storage::VersionPrecondition::Any).unwrap(); }
     transaction.commit().unwrap();
     // Many distinct keys, for bounded groups that keep few of them.
     let wide = CollectionId::parse("wide").unwrap();
@@ -87,15 +71,11 @@ fn load(storage: Arc<dyn StorageEngine>, between: &dyn Fn()) -> Engine {
     Engine::new(storage)
 }
 
-struct Engines {
-    memory: Engine,
-    glacier: Engine,
-    directory: std::path::PathBuf,
-}
+struct Engines { memory: Engine, glacier: Engine, directory: std::path::PathBuf }
 
 impl Engines {
     fn new() -> Self {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = og_core::helpers::unix_time_nanos();
         let directory = std::env::temp_dir().join(format!("og-batch-keys-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let memory = load(Arc::new(MemoryStorage::new()), &|| {});
@@ -117,9 +97,7 @@ impl Engines {
 }
 
 impl Drop for Engines {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
-    }
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.directory); }
 }
 
 /// An error without the value that raised it: an order-free consumer reads
@@ -139,8 +117,7 @@ fn outcome(engine: &Engine, text: &str) -> Result<Vec<String>, String> {
         engine.stream_governed_blocking_pipeline(planned.physical(), &mut |row| { rows.push(row.document().clone()); Ok(()) })
     } else {
         engine.stream_read_pipeline(planned.physical(), &mut |stored| { rows.push(stored.document().clone()); Ok(()) })
-    }
-    .map_err(|error| error.to_string())?;
+    }.map_err(|error| error.to_string())?;
     assert!(statistics.is_some(), "{text}: no streaming executor");
     Ok(rows.iter().map(|row| og_core::helpers::value_to_json(&Value::object(row.clone())).to_string()).collect())
 }

@@ -1,44 +1,19 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 //! Bounded, invalidatable LRU cache for compiled plans.
-use crate::{
-    engine::PlannedQuery,
-    memory::{MemoryClass, MemoryGovernor, MemoryReservation},
-};
-use std::{
-    collections::{HashMap, VecDeque},
-    mem::{size_of, size_of_val},
-    sync::Mutex,
-};
+use crate::{ engine::PlannedQuery, memory::{MemoryClass, MemoryGovernor, MemoryReservation} };
+use std::{ collections::{HashMap, VecDeque}, mem::{size_of, size_of_val}, sync::Mutex };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PlannerCacheStats {
-    pub hits: u64,
-    pub misses: u64,
-    pub evictions: u64,
-}
+pub struct PlannerCacheStats { pub hits: u64, pub misses: u64, pub evictions: u64 }
 
 #[derive(Debug)]
-struct CacheEntry {
-    value: PlannedQuery,
-    _reservation: MemoryReservation,
-    bytes: usize,
-}
+struct CacheEntry { value: PlannedQuery, _reservation: MemoryReservation, bytes: usize }
 
 #[derive(Debug)]
-struct State {
-    map: HashMap<String, CacheEntry>,
-    lru: VecDeque<String>,
-    stats: PlannerCacheStats,
-    current_bytes: usize,
-}
+struct State { map: HashMap<String, CacheEntry>, lru: VecDeque<String>, stats: PlannerCacheStats, current_bytes: usize }
 
 #[derive(Debug)]
-pub struct PlannerCache {
-    capacity: usize,
-    max_bytes: usize,
-    governor: MemoryGovernor,
-    state: Mutex<State>,
-}
+pub struct PlannerCache { capacity: usize, max_bytes: usize, governor: MemoryGovernor, state: Mutex<State> }
 impl PlannerCache {
     #[must_use]
     pub fn new_governed(capacity: usize, max_bytes: usize, governor: MemoryGovernor) -> Self {
@@ -46,12 +21,7 @@ impl PlannerCache {
             capacity: capacity.max(1),
             max_bytes: max_bytes.max(1),
             governor,
-            state: Mutex::new(State {
-                map: HashMap::new(),
-                lru: VecDeque::new(),
-                stats: PlannerCacheStats::default(),
-                current_bytes: 0,
-            }),
+            state: Mutex::new(State { map: HashMap::new(), lru: VecDeque::new(), stats: PlannerCacheStats::default(), current_bytes: 0 }),
         }
     }
 
@@ -62,30 +32,18 @@ impl PlannerCache {
             s.stats.hits = s.stats.hits.saturating_add(1);
             s.lru.retain(|cached| cached != key);
             s.lru.push_back(key.to_owned());
-        } else {
-            s.stats.misses = s.stats.misses.saturating_add(1);
-        }
+        } else { s.stats.misses = s.stats.misses.saturating_add(1); }
         value
     }
 
     pub fn insert(&self, key: String, value: PlannedQuery) {
         let bytes = estimated_entry_bytes(&key, &value);
-        if bytes > self.max_bytes {
-            return;
-        }
+        if bytes > self.max_bytes { return; }
 
         let mut s = crate::helpers::lock_unpoisoned(&self.state);
-        if let Some(previous) = s.map.remove(&key) {
-            s.current_bytes = s.current_bytes.saturating_sub(previous.bytes);
-            s.lru.retain(|cached| cached != &key);
-        }
+        if let Some(previous) = s.map.remove(&key) { s.current_bytes = s.current_bytes.saturating_sub(previous.bytes); s.lru.retain(|cached| cached != &key); }
 
-        while s.map.len() >= self.capacity || s.current_bytes.saturating_add(bytes) > self.max_bytes
-        {
-            if !evict_one(&mut s) {
-                break;
-            }
-        }
+        while s.map.len() >= self.capacity || s.current_bytes.saturating_add(bytes) > self.max_bytes { if !evict_one(&mut s) { break; } }
 
         let reservation = loop {
             match self.governor.reserve(MemoryClass::Planner, bytes) {
@@ -95,28 +53,16 @@ impl PlannerCache {
             }
         };
 
-        let Some(reservation) = reservation else {
-            return;
-        };
+        let Some(reservation) = reservation else { return; };
 
         s.current_bytes = s.current_bytes.saturating_add(bytes);
-        s.map.insert(
-            key.clone(),
-            CacheEntry {
-                value,
-                _reservation: reservation,
-                bytes,
-            },
-        );
+        s.map.insert(key.clone(), CacheEntry { value, _reservation: reservation, bytes });
         s.lru.push_back(key);
     }
 }
 
 fn estimated_entry_bytes(key: &str, value: &PlannedQuery) -> usize {
-    key.len()
-        .saturating_add(size_of_val(value))
-        .saturating_add(size_of::<CacheEntry>())
-        .max(1)
+    key.len().saturating_add(size_of_val(value)).saturating_add(size_of::<CacheEntry>()).max(1)
 }
 
 fn evict_one(state: &mut State) -> bool {

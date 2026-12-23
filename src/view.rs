@@ -43,16 +43,11 @@ pub enum Statement {
 impl Statement {
     /// True when `query` starts with `define view` or `undefine view`.
     #[must_use]
-    pub fn is_statement(query: &str) -> bool {
-        head(query).is_some()
-    }
+    pub fn is_statement(query: &str) -> bool { head(query).is_some() }
 
     /// The statement `query` holds, `None` when it is not a view statement.
     #[must_use]
-    pub fn parse(query: &str) -> Option<Result<Self, String>> {
-        let (define, _) = head(query)?;
-        Some(parse_statement(query.trim(), define))
-    }
+    pub fn parse(query: &str) -> Option<Result<Self, String>> { let (define, _) = head(query)?; Some(parse_statement(query.trim(), define)) }
 
     /// Runs the statement for `place` (`None`: a standard view) and returns
     /// the written version; `dry` checks it without writing (`explain`).
@@ -89,9 +84,7 @@ impl Statement {
                 let next = versions.first().and_then(|row| row["version"].as_i64()).unwrap_or(0) + 1;
                 let mut view = json!({"name": name, "version": next, "state": "active", "description": description, "query": query, "parameters": parameters, "reads": reads, "materialized": materialized, "createdBy": author, "createdAt": now});
                 if !dry {
-                    if let Some(place) = place {
-                        view[PLACE_SCOPE_FIELD] = json!(place);
-                    }
+                    if let Some(place) = place { view[PLACE_SCOPE_FIELD] = json!(place); }
                     rows(engine, &insert_query(VIEWS_COLLECTION, &view))?;
                     rows(engine, &format!("on {VIEWS_COLLECTION} | where {scope} and state == \"active\" and version < {next} | set state = \"superseded\""))?;
                     notify(place, name);
@@ -104,11 +97,7 @@ impl Statement {
 }
 
 /// Hands a redefined view to the refresh thread, when the daemon runs one.
-fn notify(place: Option<&str>, name: &str) {
-    if let Some(sender) = REFRESHER.get() {
-        let _ = sender.send((place.map(str::to_owned), name.to_owned()));
-    }
-}
+fn notify(place: Option<&str>, name: &str) { if let Some(sender) = REFRESHER.get() { let _ = sender.send((place.map(str::to_owned), name.to_owned())); } }
 
 /// Delivers the standard views of App `app` (its `definition.queryViews`,
 /// `[{name, description?, query, materialized?}]`, in order: a view may read the views
@@ -137,18 +126,14 @@ pub fn deliver(engine: &Engine, app: &str, views: &[JsonValue]) -> Result<(), St
 /// `_values.<hash of the rows>`: written once, then read like any
 /// collection (indexes of `lookup`, streaming), by every Place.
 pub fn literals(engine: &Engine, query: &str) -> Result<String, String> {
-    if !query.contains("values") {
-        return Ok(query.to_owned());
-    }
+    if !query.contains("values") { return Ok(query.to_owned()); }
     let offset = |part: &str| part.as_ptr() as usize - query.as_ptr() as usize;
     let (mut rewritten, mut copied) = (String::with_capacity(query.len()), 0);
     for range in stage_ranges(query)? {
         let stage = query[range].trim_start();
         let Some(keyword) = ["on ", "from ", "lookup "].iter().find_map(|keyword| stage.strip_prefix(keyword)).map(str::trim_start).filter(|rest| rest.starts_with("values")) else { continue };
         let array = keyword["values".len()..].trim_start();
-        if !array.starts_with('[') {
-            continue;
-        }
+        if !array.starts_with('[') { continue; }
         let end = offset(array) + group_length(array)?;
         rewritten.push_str(&query[copied..offset(keyword)]);
         rewritten.push_str(&constant_collection(engine, &query[offset(array)..end])?);
@@ -185,9 +170,7 @@ fn head(query: &str) -> Option<(bool, &str)> {
     keyword(rest.trim_start(), "view").map(|rest| (define, rest))
 }
 
-fn keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
-    text.strip_prefix(word).filter(|rest| rest.starts_with(char::is_whitespace))
-}
+fn keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> { text.strip_prefix(word).filter(|rest| rest.starts_with(char::is_whitespace)) }
 
 /// A view name: identifiers joined by dots, such as `finance.cube`.
 pub(crate) fn is_name(name: &str) -> bool {
@@ -204,17 +187,12 @@ pub fn prepare(engine: &Engine, scope: Option<&DocumentScope>, query: &str, para
     let place = scope.map(DocumentScope::place_id);
     let rows = |query: &str| {
         let rows = execute(engine, scope, query, true)?;
-        if rows.len() > LET_ROWS {
-            return Err(format!("a query in `let` returns at most {LET_ROWS} rows"));
-        }
+        if rows.len() > LET_ROWS { return Err(format!("a query in `let` returns at most {LET_ROWS} rows")); }
         Ok(rows)
     };
     let view = |name: &str, version| {
         let view = definition(engine, place, name, version)?;
-        match materialized(engine, scope, &view)? {
-            Some(cache) => Ok(format!("on {cache}")),
-            None => query_of(&view),
-        }
+        match materialized(engine, scope, &view)? { Some(cache) => Ok(format!("on {cache}")), None => query_of(&view) }
     };
     prepare_view(query, parameters, Some(Sources { view: &view, rows: &rows }), Vec::new(), false).map(|(prepared, _)| prepared)
 }
@@ -224,9 +202,7 @@ pub fn prepare(engine: &Engine, scope: Option<&DocumentScope>, query: &str, para
 fn definition(engine: &Engine, place: Option<&str>, name: &str, version: Option<i64>) -> Result<JsonValue, String> {
     for layer in [place, None].into_iter().take(if place.is_some() { 2 } else { 1 }) {
         let versions = rows(engine, &format!("on {VIEWS_COLLECTION} | where name == {} and {PLACE_SCOPE_FIELD}? == {}", json!(name), json!(layer)))?;
-        if let Some(view) = versions.into_iter().find(|row| version.map_or(row["state"] == "active", |version| row["version"] == version)) {
-            return Ok(view);
-        }
+        if let Some(view) = versions.into_iter().find(|row| version.map_or(row["state"] == "active", |version| row["version"] == version)) { return Ok(view); }
     }
     Err(match version { Some(version) => format!("view {name} has no version {version}"), None => format!("view {name} is not defined") })
 }
@@ -249,9 +225,7 @@ fn dependencies(engine: &Engine, place: Option<&str>, view: &JsonValue) -> Resul
         for (name, version) in referenced.take() {
             let read = definition(engine, place, &name, version)?;
             let id = json!([name, read["version"], read[PLACE_SCOPE_FIELD]]);
-            if views.contains(&id) || views.len() > 256 {
-                continue;
-            }
+            if views.contains(&id) || views.len() > 256 { continue; }
             views.push(id);
             reads.extend(read["reads"].as_array().into_iter().flatten().filter_map(|read| read.as_str().map(str::to_owned)));
             pending.push(read);
@@ -272,9 +246,7 @@ fn materialized(engine: &Engine, scope: Option<&DocumentScope>, view: &JsonValue
     let (place, app_instance) = (scope.map(DocumentScope::place_id), scope.and_then(DocumentScope::app_instance_id));
     static REFRESHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // Read at a point of the past, it is computed from its sources then: its rows are those of now.
-    if view["materialized"] != true || crate::storage::history::default_as_of().is_some() {
-        return Ok(None);
-    }
+    if view["materialized"] != true || crate::storage::history::default_as_of().is_some() { return Ok(None); }
     let (views, through) = dependencies(engine, place, view)?;
     // Only the changes of this Place (and those og-core cannot attribute) count;
     // a storage that cannot tell computes it at every read.
@@ -289,16 +261,12 @@ fn materialized(engine: &Engine, scope: Option<&DocumentScope>, view: &JsonValue
     let key = format!("{:016x}", fnv1a64(json!([view["name"], view["version"], view[PLACE_SCOPE_FIELD], place, app_instance, filters]).to_string().as_bytes()));
     let current = || rows(engine, &format!("on {CACHE_COLLECTION} | where key == {}", json!(key))).map(|rows| rows.into_iter().next());
     let fresh = |entry: &Option<JsonValue>| entry.as_ref().filter(|entry| entry["changed"] == changed).map(|entry| entry["collection"].as_str().unwrap_or_default().to_owned());
-    if let Some(cache) = fresh(&current()?) {
-        return Ok(Some(cache));
-    }
+    if let Some(cache) = fresh(&current()?) { return Ok(Some(cache)); }
     // Prepared before taking the lock: the views it reads refresh their own caches.
     let body = prepare(engine, scope, &query_of(view)?, &serde_json::Map::new())?;
     let _refreshing = crate::helpers::lock_unpoisoned(&REFRESHING);
     let entry = current()?;
-    if let Some(cache) = fresh(&entry) {
-        return Ok(Some(cache));
-    }
+    if let Some(cache) = fresh(&entry) { return Ok(Some(cache)); }
     let slot = entry.as_ref().map_or(0, |entry| 1 - entry["slot"].as_i64().unwrap_or(1));
     let cache = format!("{CACHE_PREFIX}v{key}s{slot}");
     rows(engine, &format!("on {cache} | delete"))?;
@@ -316,9 +284,7 @@ fn materialized(engine: &Engine, scope: Option<&DocumentScope>, view: &JsonValue
 /// Removes a cache entry and the rows of both its collections.
 fn drop_entry(engine: &Engine, entry: &JsonValue) -> Result<(), String> {
     let Some(key) = entry["key"].as_str() else { return Ok(()) };
-    for slot in 0..2 {
-        rows(engine, &format!("on {CACHE_PREFIX}v{key}s{slot} | delete"))?;
-    }
+    for slot in 0..2 { rows(engine, &format!("on {CACHE_PREFIX}v{key}s{slot} | delete"))?; }
     rows(engine, &format!("on {CACHE_COLLECTION} | where key == {} | delete", json!(key))).map(drop)
 }
 
@@ -329,26 +295,18 @@ static REFRESHER: std::sync::OnceLock<std::sync::mpsc::Sender<(Option<String>, S
 /// the materialized views kept in a cache that read the view (or are it).
 pub fn start_refresher(engine: std::sync::Arc<Engine>) {
     let (sender, receiver) = std::sync::mpsc::channel::<(Option<String>, String)>();
-    if REFRESHER.set(sender).is_err() {
-        return;
-    }
+    if REFRESHER.set(sender).is_err() { return; }
     let spawned = std::thread::Builder::new().name("og-view-refresh".to_owned()).spawn(move || {
         while let Ok((place, name)) = receiver.recv() {
             // Several redefinitions in a row: one pass for each view named.
             let mut named = vec![(place, name)];
-            while let Ok(next) = receiver.try_recv() {
-                if !named.contains(&next) { named.push(next); }
-            }
+            while let Ok(next) = receiver.try_recv() { if !named.contains(&next) { named.push(next); } }
             for (place, name) in named {
-                if let Err(message) = refresh(&engine, place.as_deref(), &name) {
-                    eprintln!("[ogd] view refresh after {name}: {message}");
-                }
+                if let Err(message) = refresh(&engine, place.as_deref(), &name) { eprintln!("[ogd] view refresh after {name}: {message}"); }
             }
         }
     });
-    if let Err(error) = spawned {
-        eprintln!("[ogd] the view refresh thread did not start: {error}");
-    }
+    if let Err(error) = spawned { eprintln!("[ogd] the view refresh thread did not start: {error}"); }
 }
 
 /// Computes again, in each scope a cache holds them for, the materialized
@@ -360,9 +318,7 @@ pub fn refresh(engine: &Engine, place: Option<&str>, name: &str) -> Result<usize
     for entry in &entries {
         let scope = (entry["place"].as_str().map(str::to_owned), entry["appInstance"].as_str().map(str::to_owned), entry["view"].as_str().unwrap_or_default().to_owned());
         // A Place view is read by that Place only; a standard one, by every Place without its own.
-        if (place.is_none() || scope.0.as_deref() == place) && !scope.2.is_empty() && !scopes.contains(&scope) {
-            scopes.push(scope);
-        }
+        if (place.is_none() || scope.0.as_deref() == place) && !scope.2.is_empty() && !scopes.contains(&scope) { scopes.push(scope); }
     }
     let mut computed = 0;
     for (reader, app_instance, view) in scopes {
@@ -373,9 +329,7 @@ pub fn refresh(engine: &Engine, place: Option<&str>, name: &str) -> Result<usize
             }
             continue;
         };
-        if definition["materialized"] != true {
-            continue;
-        }
+        if definition["materialized"] != true { continue; }
         let reads_it = view == name || dependencies(engine, reader.as_deref(), &definition).is_ok_and(|(views, _)| views.iter().any(|id| id[0] == name));
         if reads_it {
             let scope = reader.as_deref().map(|reader| scope_of(reader, app_instance.as_deref()));
@@ -392,17 +346,11 @@ fn parse_statement(query: &str, define: bool) -> Result<Statement, String> {
     // The closing `end` as the statement writes it.
     let end = if crate::query::separated_by_lines(query) { "`end`" } else { "`| end`" };
     let name = head(stage(0)).map(|(_, rest)| rest.trim()).unwrap_or_default();
-    if !is_name(name) {
-        return Err(format!("invalid view name {name:?}: expected names joined by dots, such as finance.cube"));
-    }
+    if !is_name(name) { return Err(format!("invalid view name {name:?}: expected names joined by dots, such as finance.cube")); }
     let name = name.to_owned();
-    if !define {
-        return if ranges.len() == 1 { Ok(Statement::Undefine { name }) } else { Err("undefine view takes no clause".to_owned()) };
-    }
+    if !define { return if ranges.len() == 1 { Ok(Statement::Undefine { name }) } else { Err("undefine view takes no clause".to_owned()) }; }
     let last = ranges.len() - 1;
-    if last == 0 || stage(last) != "end" {
-        return Err(format!("define view {name} must end with {end}"));
-    }
+    if last == 0 || stage(last) != "end" { return Err(format!("define view {name} must end with {end}")); }
     let (mut description, mut version, mut body, mut materialized) = (None, None, None, false);
     let mut index = 1;
     while index < last {
@@ -425,9 +373,7 @@ fn parse_statement(query: &str, define: bool) -> Result<Statement, String> {
         }
         index += 1;
     }
-    if body.is_some() && version.is_some() {
-        return Err(format!("define view {name}: give either exec (a new body) or version (a body to restore)"));
-    }
+    if body.is_some() && version.is_some() { return Err(format!("define view {name}: give either exec (a new body) or version (a body to restore)")); }
     Ok(Statement::Define { name, description, version, body, materialized })
 }
 
@@ -451,9 +397,7 @@ fn check(engine: &Engine, place: Option<&str>, name: &str, body: &str) -> Result
     };
     let (prepared, parameters) = prepare_view(body, &serde_json::Map::new(), Some(Sources { view: &view, rows: &rows }), vec![name.to_owned()], true)?;
     let planned = engine.plan(&pipeline(&literals(engine, &prepared)?)?).map_err(|error| error.to_string())?;
-    if planned.physical().is_write() {
-        return Err("a view only reads: its query cannot insert, set, delete or load".to_owned());
-    }
+    if planned.physical().is_write() { return Err("a view only reads: its query cannot insert, set, delete or load".to_owned()); }
     let mut reads = vec![planned.physical().source.collection.to_string()];
     collect_reads(planned.physical().operators(), &mut reads);
     reads.extend(cached.take());
@@ -477,9 +421,7 @@ fn pipeline(text: &str) -> Result<PlannerPipeline, String> {
     PlannerPipeline::from_ast(text, &ast).map_err(|error| error.to_string())
 }
 
-fn rows(engine: &Engine, text: &str) -> Result<Vec<JsonValue>, String> {
-    execute(engine, None, text, false)
-}
+fn rows(engine: &Engine, text: &str) -> Result<Vec<JsonValue>, String> { execute(engine, None, text, false) }
 
 /// The scope of `place` (all its App instances), or of one of its App instances.
 pub(crate) fn scope_of(place: &str, app_instance: Option<&str>) -> DocumentScope {
@@ -498,9 +440,7 @@ pub(crate) fn documents(engine: &Engine, scope: Option<&DocumentScope>, text: &s
 
 fn run(engine: &Engine, scope: Option<&DocumentScope>, text: &str, read_only: bool) -> Result<crate::query::ExecutionOutput, String> {
     let planned = engine.plan(&pipeline(&literals(engine, text)?)?).map_err(|error| error.to_string())?;
-    if read_only && planned.physical().is_write() {
-        return Err("a query in `let` only reads".to_owned());
-    }
+    if read_only && planned.physical().is_write() { return Err("a query in `let` only reads".to_owned()); }
     match scope {
         Some(scope) => engine.execute_physical_scoped(planned.physical(), scope),
         None => engine.execute_physical(planned.physical()),

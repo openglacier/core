@@ -100,9 +100,7 @@ impl Column {
     const SOURCES: usize = 128;
     const SHARED_BYTES: u32 = 1 << 24;
 
-    fn sized() -> Self {
-        Self { tag: vec![Tag::Missing; BATCH_ROWS], bits: vec![0; BATCH_ROWS], ..Self::default() }
-    }
+    fn sized() -> Self { Self { tag: vec![Tag::Missing; BATCH_ROWS], bits: vec![0; BATCH_ROWS], ..Self::default() } }
 
     /// Every row holds `value` (`None`: missing).
     fn broadcast(value: Option<&Value>) -> Self {
@@ -128,22 +126,15 @@ impl Column {
 
     /// The index of `text` among the shared texts, added when new (`None`: too many).
     fn source(&mut self, text: &Arc<String>) -> Option<u64> {
-        if let Some(at) = self.shared.iter().rposition(|known| Arc::ptr_eq(known, text)) {
-            return Some(at as u64);
-        }
-        (self.shared.len() < Self::SOURCES).then(|| {
-            self.shared.push(Arc::clone(text));
-            (self.shared.len() - 1) as u64
-        })
+        if let Some(at) = self.shared.iter().rposition(|known| Arc::ptr_eq(known, text)) { return Some(at as u64); }
+        (self.shared.len() < Self::SOURCES).then(|| { self.shared.push(Arc::clone(text)); (self.shared.len() - 1) as u64 })
     }
 
     /// `row` holds the string at `span` of shared text `source`, when not too long.
     #[inline]
     fn set_shared(&mut self, row: usize, source: u64, span: crate::storage::TextSpan) -> bool {
         let length = span.end.wrapping_sub(span.start);
-        if span.end < span.start || length >= Self::SHARED_BYTES {
-            return false;
-        }
+        if span.end < span.start || length >= Self::SHARED_BYTES { return false; }
         self.set(row, Tag::Str, Self::SHARED | source << 56 | u64::from(length) << 32 | u64::from(span.start));
         true
     }
@@ -163,29 +154,18 @@ impl Column {
     /// Records the codes of rows `from..from + count` of a block, loaded at
     /// `row` (`None`: the block has none for this column).
     fn load_codes(&mut self, row: usize, codes: Option<&BlockCodes<'_>>, from: usize, count: usize) {
-        let Some(codes) = codes else {
-            if !self.codes.is_empty() {
-                self.codes.resize(row + count, NO_CODE);
-            }
-            return;
-        };
+        let Some(codes) = codes else { if !self.codes.is_empty() { self.codes.resize(row + count, NO_CODE); } return; };
         self.codes.resize(row, NO_CODE);
         let slot = match self.dictionaries.iter().position(|dictionary| *dictionary == codes.dictionary) {
             Some(slot) => slot,
-            None => {
-                self.dictionaries.push(codes.dictionary);
-                self.dictionaries.len() - 1
-            }
+            None => { self.dictionaries.push(codes.dictionary); self.dictionaries.len() - 1 }
         } as u64;
         self.codes.extend(codes.codes[from..from + count].iter().map(|code| if *code == BlockCodes::NONE { NO_CODE } else { slot << 32 | u64::from(*code) }));
     }
 
     /// Starts a list cell; add items with [`Self::push_item`].
     #[inline]
-    fn begin_list(&mut self, row: usize) {
-        self.lists.push((self.items.len() as u32, 0));
-        self.set(row, Tag::List, (self.lists.len() - 1) as u64);
-    }
+    fn begin_list(&mut self, row: usize) { self.lists.push((self.items.len() as u32, 0)); self.set(row, Tag::List, (self.lists.len() - 1) as u64); }
 
     #[inline]
     fn push_item(&mut self, item: &str) {
@@ -204,34 +184,21 @@ impl Column {
 
     /// Makes room for `rows` rows.
     #[inline]
-    fn ensure(&mut self, rows: usize) {
-        if self.tag.len() < rows {
-            self.tag.resize(rows, Tag::Missing);
-            self.bits.resize(rows, 0);
-        }
-    }
+    fn ensure(&mut self, rows: usize) { if self.tag.len() < rows { self.tag.resize(rows, Tag::Missing); self.bits.resize(rows, 0); } }
 
     /// A constant column covering `rows` rows.
     fn extend_constant(&mut self, rows: usize) {
-        if self.tag.len() < rows {
-            let (tag, bits) = (self.tag[0], self.bits[0]);
-            self.tag.resize(rows, tag);
-            self.bits.resize(rows, bits);
-        }
+        if self.tag.len() < rows { let (tag, bits) = (self.tag[0], self.bits[0]); self.tag.resize(rows, tag); self.bits.resize(rows, bits); }
     }
 
     #[inline]
     #[must_use]
-    pub fn tag(&self, row: usize) -> Tag {
-        self.tag[row]
-    }
+    pub fn tag(&self, row: usize) -> Tag { self.tag[row] }
 
     /// Raw payload of a cell (see [`Tag`]).
     #[inline]
     #[must_use]
-    pub fn bits(&self, row: usize) -> u64 {
-        self.bits[row]
-    }
+    pub fn bits(&self, row: usize) -> u64 { self.bits[row] }
 
     /// Dictionary and code of a source string cell, when the batch loaded
     /// codes for this column ([`BatchProgram::code_outputs`]).
@@ -243,25 +210,16 @@ impl Column {
     }
 
     #[inline]
-    fn set(&mut self, row: usize, tag: Tag, bits: u64) {
-        self.tag[row] = tag;
-        self.bits[row] = bits;
-    }
+    fn set(&mut self, row: usize, tag: Tag, bits: u64) { self.tag[row] = tag; self.bits[row] = bits; }
 
     #[inline]
-    fn set_missing(&mut self, row: usize) {
-        self.tag[row] = Tag::Missing;
-    }
+    fn set_missing(&mut self, row: usize) { self.tag[row] = Tag::Missing; }
 
     #[inline]
-    fn set_null(&mut self, row: usize) {
-        self.tag[row] = Tag::Null;
-    }
+    fn set_null(&mut self, row: usize) { self.tag[row] = Tag::Null; }
 
     #[inline]
-    fn set_bool(&mut self, row: usize, value: bool) {
-        self.set(row, Tag::Bool, u64::from(value));
-    }
+    fn set_bool(&mut self, row: usize, value: bool) { self.set(row, Tag::Bool, u64::from(value)); }
 
     #[inline]
     fn set_number(&mut self, row: usize, number: Number) {
@@ -275,9 +233,7 @@ impl Column {
     /// A float result: `Abort` when not finite, as `Value::float` fails.
     #[inline]
     fn set_float(&mut self, row: usize, value: f64) -> Step {
-        if !value.is_finite() {
-            return Err(Abort);
-        }
+        if !value.is_finite() { return Err(Abort); }
         self.set(row, Tag::Float, if value == 0.0 { 0 } else { value.to_bits() });
         Ok(())
     }
@@ -306,25 +262,15 @@ impl Column {
             Value::String(text) => self.set_str(row, &text),
             Value::Date(days) => self.set(row, Tag::Date, days as u64),
             Value::Timestamp(millis) => self.set(row, Tag::Timestamp, millis as u64),
-            other => {
-                self.other.push(other);
-                self.set(row, Tag::Other, (self.other.len() - 1) as u64);
-            }
+            other => { self.other.push(other); self.set(row, Tag::Other, (self.other.len() - 1) as u64); }
         }
     }
 
-    fn set_optional(&mut self, row: usize, value: Option<Value>) {
-        match value {
-            Some(value) => self.set_value(row, value),
-            None => self.set_missing(row),
-        }
-    }
+    fn set_optional(&mut self, row: usize, value: Option<Value>) { match value { Some(value) => self.set_value(row, value), None => self.set_missing(row) } }
 
     /// Copies the cell `row` of `source`.
     #[inline]
-    fn copy_cell(&mut self, row: usize, source: &Self) {
-        self.copy_from(row, source, row);
-    }
+    fn copy_cell(&mut self, row: usize, source: &Self) { self.copy_from(row, source, row); }
 
     /// Copies cell `source_row` of `source` into `row`.
     #[inline]
@@ -339,12 +285,7 @@ impl Column {
                 }
             }
             Tag::Str => self.set_str(row, source.str(source_row)),
-            Tag::List => {
-                self.begin_list(row);
-                for item in source.list(source_row) {
-                    self.push_item(item);
-                }
-            }
+            Tag::List => { self.begin_list(row); for item in source.list(source_row) { self.push_item(item); } }
             Tag::Other => self.set_value(row, source.other[source.bits[source_row] as usize].clone()),
             tag => self.set(row, tag, source.bits[source_row]),
         }
@@ -352,9 +293,7 @@ impl Column {
 
     /// Rows of a column built row by row ([`Self::push_cell`]).
     #[must_use]
-    pub(crate) fn len(&self) -> usize {
-        self.tag.len()
-    }
+    pub(crate) fn len(&self) -> usize { self.tag.len() }
 
     /// Appends one more row, `fill` writing its cell: returns the bytes it adds.
     #[inline]
@@ -384,41 +323,24 @@ impl Column {
 
     /// Appends a value read row by row (`None`: missing).
     #[inline]
-    pub(crate) fn push_ref(&mut self, value: Option<&ProjectedValueRef<'_>>) -> usize {
-        self.push_with(|column, at| column.load(at, value))
-    }
+    pub(crate) fn push_ref(&mut self, value: Option<&ProjectedValueRef<'_>>) -> usize { self.push_with(|column, at| column.load(at, value)) }
 
     /// Loads rows `from..from + count` of a storage block at `row`.
     fn load_block(&mut self, row: usize, values: &BlockColumn<'_, '_>, from: usize, count: usize) {
         let (tag, bits) = (&mut self.tag[row..row + count], &mut self.bits[row..row + count]);
         let values_of = values;
         match *values {
-            BlockColumn::Values(values) => {
-                for (offset, value) in values[from..from + count].iter().enumerate() {
-                    self.load(row + offset, value.as_ref());
-                }
-            }
+            BlockColumn::Values(values) => { for (offset, value) in values[from..from + count].iter().enumerate() { self.load(row + offset, value.as_ref()); } }
             BlockColumn::Signed(values) | BlockColumn::Dates(values) | BlockColumn::Timestamps(values) => {
                 tag.fill(match *values_of { BlockColumn::Dates(_) => Tag::Date, BlockColumn::Timestamps(_) => Tag::Timestamp, _ => Tag::Signed });
-                for (slot, value) in bits.iter_mut().zip(&values[from..from + count]) {
-                    *slot = *value as u64;
-                }
+                for (slot, value) in bits.iter_mut().zip(&values[from..from + count]) { *slot = *value as u64; }
             }
-            BlockColumn::Unsigned(values) => {
-                tag.fill(Tag::Unsigned);
-                bits.copy_from_slice(&values[from..from + count]);
-            }
+            BlockColumn::Unsigned(values) => { tag.fill(Tag::Unsigned); bits.copy_from_slice(&values[from..from + count]); }
             BlockColumn::Floats(values) => {
                 tag.fill(Tag::Float);
-                for (slot, value) in bits.iter_mut().zip(&values[from..from + count]) {
-                    *slot = value.to_bits();
-                }
+                for (slot, value) in bits.iter_mut().zip(&values[from..from + count]) { *slot = value.to_bits(); }
             }
-            BlockColumn::Strings(values) => {
-                for (offset, value) in values[from..from + count].iter().enumerate() {
-                    self.set_str(row + offset, value);
-                }
-            }
+            BlockColumn::Strings(values) => { for (offset, value) in values[from..from + count].iter().enumerate() { self.set_str(row + offset, value); } }
         }
     }
 
@@ -431,12 +353,8 @@ impl Column {
         let probe = count.min(PROBE);
         let shared = self.share_strings(row, &values[from..from + probe], &mut copied);
         let rest = &values[from + probe..from + count];
-        if shared >= PROBE / 4 {
-            self.share_strings(row + probe, rest, &mut copied);
-        } else {
-            for (offset, value) in rest.iter().enumerate() {
-                self.set_str(row + probe + offset, value);
-            }
+        if shared >= PROBE / 4 { self.share_strings(row + probe, rest, &mut copied); } else {
+            for (offset, value) in rest.iter().enumerate() { self.set_str(row + probe + offset, value); }
         }
     }
 
@@ -448,14 +366,9 @@ impl Column {
         for (offset, value) in values.iter().enumerate() {
             let (row, code) = (row + offset, self.codes[row + offset]);
             let slot = &mut copied[(code ^ (code >> 32)) as usize & 63];
-            if code != NO_CODE && slot.0 == code {
-                self.set(row, Tag::Str, slot.1);
-                shared += 1;
-            } else {
+            if code != NO_CODE && slot.0 == code { self.set(row, Tag::Str, slot.1); shared += 1; } else {
                 self.set_str(row, value);
-                if code != NO_CODE {
-                    *slot = (code, self.bits[row]);
-                }
+                if code != NO_CODE { *slot = (code, self.bits[row]); }
             }
         }
         shared
@@ -501,9 +414,7 @@ impl Column {
 
     #[inline]
     #[must_use]
-    pub fn bool(&self, row: usize) -> Option<bool> {
-        (self.tag[row] == Tag::Bool).then_some(self.bits[row] != 0)
-    }
+    pub fn bool(&self, row: usize) -> Option<bool> { (self.tag[row] == Tag::Bool).then_some(self.bits[row] != 0) }
 
     /// Order of two numeric cells as `compare` finds it, `None` when it
     /// needs a coercion that may fail (a signed against an unsigned, an
@@ -570,12 +481,7 @@ impl Column {
     }
 
     /// The array held by a cell.
-    fn array(&self, row: usize) -> Option<&[Value]> {
-        match self.tag[row] {
-            Tag::Other => self.other[self.bits[row] as usize].as_array(),
-            _ => None,
-        }
-    }
+    fn array(&self, row: usize) -> Option<&[Value]> { match self.tag[row] { Tag::Other => self.other[self.bits[row] as usize].as_array(), _ => None } }
 }
 
 // ------------------------------------------------------------------ program
@@ -621,14 +527,8 @@ impl Node {
     /// Marks the source columns (of `sources`) this node reads.
     fn reads(&self, sources: &mut [bool]) {
         let mut read = |column: usize| if let Some(source) = sources.get_mut(column) { *source = true };
-        match &self.op {
-            Op::Column => read(self.out),
-            Op::Row(_, scope) => scope.iter().for_each(|(_, column)| read(*column)),
-            _ => {}
-        }
-        if let Some((_, source)) = self.memo {
-            read(source);
-        }
+        match &self.op { Op::Column => read(self.out), Op::Row(_, scope) => scope.iter().for_each(|(_, column)| read(*column)), _ => {} }
+        if let Some((_, source)) = self.memo { read(source); }
         self.args.iter().for_each(|arg| arg.reads(sources));
     }
 }
@@ -701,23 +601,15 @@ struct Compiler {
 /// Scope key of a field path: its segments joined by a separator no field
 /// name holds, so `a.b` (a nested path) never meets a field named "a.b".
 fn path_key(path: &ExpressionFieldPath) -> std::borrow::Cow<'_, str> {
-    if path.len() == 1 {
-        return std::borrow::Cow::Borrowed(path.first());
-    }
+    if path.len() == 1 { return std::borrow::Cow::Borrowed(path.first()); }
     std::borrow::Cow::Owned(path.iter().collect::<Vec<_>>().join("\x1f"))
 }
 
 /// Whether scope key `key` names `path`.
-fn names_path(key: &str, path: &ExpressionFieldPath) -> bool {
-    key.split('\x1f').eq(path.iter())
-}
+fn names_path(key: &str, path: &ExpressionFieldPath) -> bool { key.split('\x1f').eq(path.iter()) }
 
 impl Compiler {
-    fn column(&mut self) -> usize {
-        self.columns += 1;
-        self.lineage.push(Lineage::Other);
-        self.columns - 1
-    }
+    fn column(&mut self) -> usize { self.columns += 1; self.lineage.push(Lineage::Other); self.columns - 1 }
 
     fn constant(&mut self, value: &Value) -> usize {
         let column = self.column();
@@ -726,9 +618,7 @@ impl Compiler {
         column
     }
 
-    fn lookup(&self, name: &str) -> usize {
-        self.scope.iter().rev().find(|(field, _)| field.as_ref() == name).map_or(self.missing, |(_, column)| *column)
-    }
+    fn lookup(&self, name: &str) -> usize { self.scope.iter().rev().find(|(field, _)| field.as_ref() == name).map_or(self.missing, |(_, column)| *column) }
 
     /// Binds top-level field `name`; nested source paths under it no
     /// longer name its new value.
@@ -738,13 +628,9 @@ impl Compiler {
     }
 
     /// Whether a nested source path under top-level field `name` is bound.
-    fn binds_under(&self, name: &str) -> bool {
-        self.scope.iter().any(|(field, _)| field.contains('\x1f') && field.split('\x1f').next() == Some(name))
-    }
+    fn binds_under(&self, name: &str) -> bool { self.scope.iter().any(|(field, _)| field.contains('\x1f') && field.split('\x1f').next() == Some(name)) }
 
-    fn leaf(&self, out: usize) -> Node {
-        Node { op: Op::Column, args: Vec::new(), out, lineage: self.lineage[out], memo: None }
-    }
+    fn leaf(&self, out: usize) -> Node { Node { op: Op::Column, args: Vec::new(), out, lineage: self.lineage[out], memo: None } }
 
     fn row(&mut self, expression: &Expression) -> Node {
         let scope = Arc::from(self.scope.as_slice());
@@ -760,11 +646,7 @@ impl Compiler {
 
     /// Compiles a stage's expression; its largest computed subtrees that
     /// read one source column are memoized by dictionary code.
-    fn root(&mut self, expression: &Expression) -> Node {
-        let mut node = self.node(expression);
-        self.memoize(&mut node);
-        node
-    }
+    fn root(&mut self, expression: &Expression) -> Node { let mut node = self.node(expression); self.memoize(&mut node); node }
 
     /// A filter's top-level conjuncts, one filter stage each: a row one
     /// drops never reaches the next, as `and` skips its right operand.
@@ -774,10 +656,7 @@ impl Compiler {
         fn collect<'a>(expression: &'a Expression, output: &mut Vec<&'a Expression>) {
             match expression.view() {
                 ExpressionView::Group(inner) => collect(inner, output),
-                ExpressionView::Binary { left, operator: BinaryOperator::And, right } => {
-                    collect(left, output);
-                    collect(right, output);
-                }
+                ExpressionView::Binary { left, operator: BinaryOperator::And, right } => { collect(left, output); collect(right, output); }
                 _ => output.push(expression),
             }
         }
@@ -795,9 +674,7 @@ impl Compiler {
                 None => nodes.push(node),
             }
         }
-        for node in &mut nodes {
-            self.memoize(node);
-        }
+        for node in &mut nodes { self.memoize(node); }
         nodes
     }
 
@@ -806,39 +683,22 @@ impl Compiler {
     /// code's result, so it stays on only while codes repeat
     /// ([`Memo::cheap`]).
     fn memoize(&mut self, node: &mut Node) {
-        fn costly(node: &Node) -> bool {
-            matches!(node.op, Op::Eager(_) | Op::Row(..)) || node.args.iter().any(costly)
-        }
+        fn costly(node: &Node) -> bool { matches!(node.op, Op::Eager(_) | Op::Row(..)) || node.args.iter().any(costly) }
         match (&node.op, node.lineage) {
             (Op::Column, _) => {}
-            (_, Lineage::Source(source)) => {
-                node.memo = Some((self.memos.len(), source));
-                self.memos.push(!costly(node));
-            }
+            (_, Lineage::Source(source)) => { node.memo = Some((self.memos.len(), source)); self.memos.push(!costly(node)); }
             _ => node.args.iter_mut().for_each(|arg| self.memoize(arg)),
         }
     }
 
     fn node(&mut self, expression: &Expression) -> Node {
-        if let Some(value) = expression.constant() {
-            let out = self.constant(value);
-            return self.leaf(out);
-        }
+        if let Some(value) = expression.constant() { let out = self.constant(value); return self.leaf(out); }
         match expression.view() {
-            ExpressionView::Field(path) if path.len() == 1 => {
-                let out = self.lookup(path.first());
-                self.leaf(out)
-            }
+            ExpressionView::Field(path) if path.len() == 1 => { let out = self.lookup(path.first()); self.leaf(out) }
             // A nested path read as its own source column.
-            ExpressionView::Field(path) if self.lookup(&path_key(path)) != self.missing => {
-                let out = self.lookup(&path_key(path));
-                self.leaf(out)
-            }
+            ExpressionView::Field(path) if self.lookup(&path_key(path)) != self.missing => { let out = self.lookup(&path_key(path)); self.leaf(out) }
             ExpressionView::Group(inner) => self.node(inner),
-            ExpressionView::Unary { operator, operand } => {
-                let operand = self.node(operand);
-                self.computed(Op::Unary(operator), vec![operand])
-            }
+            ExpressionView::Unary { operator, operand } => { let operand = self.node(operand); self.computed(Op::Unary(operator), vec![operand]) }
             ExpressionView::Binary { left, operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual), right } if let Some((tested, bit)) = type_test(left, right).or_else(|| type_test(right, left)) => {
                 let (tested, optional) = match tested.view() {
                     ExpressionView::Call { arguments: [inner], .. } if tested.function() == Some(Function::Optional) => (inner, true),
@@ -911,9 +771,7 @@ impl BatchProgram {
         let (_, column) = self.constants.iter().find(|(out, _)| *out == y.out).filter(|_| matches!(y.op, Op::Column))?;
         let text = (column.tag.first() == Some(&Tag::Str)).then(|| column.str(0))?;
         // A string against "" is told by its being empty ([`Self::head_test`]), from its code alone.
-        if text.is_empty() && matches!(node.op, Op::Compare(_)) {
-            return None;
-        }
+        if text.is_empty() && matches!(node.op, Op::Compare(_)) { return None; }
         let test = match node.op {
             Op::Eager(Function::Contains) => TextTest::Contains,
             Op::Eager(Function::StartsWith) => TextTest::StartsWith,
@@ -994,10 +852,7 @@ impl BatchProgram {
                     continue;
                 }
             }
-            let Some((source, test, kind)) = self.head_test(node) else {
-                if first { return false }
-                break;
-            };
+            let Some((source, test, kind)) = self.head_test(node) else { if first { return false } break; };
             match (&columns[source], kind, codes.get(source).copied().flatten()) {
                 (BlockColumn::Signed(values), HeadKind::Integer, _) => select_integers(values, first, rows, |value| test.holds_integer(i128::from(value))),
                 (BlockColumn::Unsigned(values), HeadKind::Integer, _) => select_integers(values, first, rows, |value| test.holds_integer(i128::from(value))),
@@ -1021,9 +876,7 @@ impl BatchProgram {
     pub fn text_head_fields(&self) -> Vec<usize> {
         let Some(stages) = self.typed_head() else { return Vec::new() };
         let tests = self.stages[..stages].iter().filter_map(|stage| match stage { Stage::Filter(node) => Some(node), _ => None });
-        if !tests.clone().any(|node| self.text_test(node).is_some()) {
-            return Vec::new();
-        }
+        if !tests.clone().any(|node| self.text_test(node).is_some()) { return Vec::new(); }
         let mut fields = tests.filter_map(|node| self.text_test(node).map(|(source, _, _)| source).or_else(|| self.head_test(node).filter(|(_, _, kind)| *kind == HeadKind::Empty).map(|(source, _, _)| source))).collect::<Vec<_>>();
         fields.sort_unstable();
         fields.dedup();
@@ -1042,31 +895,23 @@ impl BatchProgram {
     }
 
     /// The outputs (positions among the output fields) the batches' consumer reads, the only ones then.
-    pub fn read_outputs(&mut self, outputs: &[usize]) {
-        self.read = Some((0..self.outputs.len()).map(|output| outputs.contains(&output)).collect());
-    }
+    pub fn read_outputs(&mut self, outputs: &[usize]) { self.read = Some((0..self.outputs.len()).map(|output| outputs.contains(&output)).collect()); }
 
     /// Compiles `operators` over rows holding `source_fields` (top-level, in
     /// slot order), producing `output_fields` (the slot order of the matching
     /// [`super::SlotProgram`]). `None` when a stage cannot run on batches.
     #[must_use]
     pub fn compile(operators: &[PhysicalOperator], source_fields: &[ExpressionFieldPath], output_fields: &[ExpressionFieldPath]) -> Option<Self> {
-        if source_fields.iter().any(|field| field.first() == "_id") {
-            return None;
-        }
+        if source_fields.iter().any(|field| field.first() == "_id") { return None; }
         let sources = source_fields.len();
         let mut lineage = (0..sources).map(Lineage::Source).collect::<Vec<_>>();
         lineage.push(Lineage::Constant);
         let mut compiler = Compiler { columns: sources + 1, lineage, memos: Vec::new(), constants: Vec::new(), missing: sources, scope: Vec::new() };
         compiler.constants.push((sources, Column::broadcast(None)));
-        for (column, field) in source_fields.iter().enumerate() {
-            compiler.scope.push((Arc::from(path_key(field).as_ref()), column));
-        }
+        for (column, field) in source_fields.iter().enumerate() { compiler.scope.push((Arc::from(path_key(field).as_ref()), column)); }
         let mut stages = Vec::with_capacity(operators.len());
         for operator in operators {
-            if operator.reads_document_id() {
-                return None;
-            }
+            if operator.reads_document_id() { return None; }
             match operator {
                 PhysicalOperator::Filter { predicate } => stages.extend(compiler.conjuncts(predicate).into_iter().map(Stage::Filter)),
                 // Keeps only the listed fields: a nested one must be a column.
@@ -1075,18 +920,14 @@ impl BatchProgram {
                     for field in fields.iter() {
                         let key = path_key(field);
                         let column = compiler.lookup(&key);
-                        if field.len() > 1 && column == compiler.missing {
-                            return None;
-                        }
+                        if field.len() > 1 && column == compiler.missing { return None; }
                         kept.push((Arc::<str>::from(key.as_ref()), column));
                     }
                     compiler.scope = kept;
                 }
                 PhysicalOperator::Custom { writes: false, compiled: Some(stage), .. } if stage.unwind_operation().is_some() => {
                     let (field, index, keep_empty) = stage.unwind_operation().expect("checked above");
-                    if field.len() != 1 || index.is_some_and(|index| index.len() != 1) {
-                        return None;
-                    }
+                    if field.len() != 1 || index.is_some_and(|index| index.len() != 1) { return None; }
                     let source = compiler.lookup(field.first());
                     let mut carried = Vec::new();
                     for (name, column) in compiler.scope.clone() {
@@ -1098,11 +939,7 @@ impl BatchProgram {
                     }
                     let item = compiler.column();
                     compiler.bind(field.first(), item);
-                    let index = index.map(|index| {
-                        let column = compiler.column();
-                        compiler.bind(index.first(), column);
-                        column
-                    });
+                    let index = index.map(|index| { let column = compiler.column(); compiler.bind(index.first(), column); column });
                     stages.push(Stage::Unwind { field: source, item, index, keep_empty, carried });
                 }
                 PhysicalOperator::Custom { writes: false, compiled: Some(stage), .. } => match stage.slot_operation()? {
@@ -1129,20 +966,13 @@ impl BatchProgram {
                                     }
                                     compiler.lookup(field.first())
                                 }
-                                Err(expression) => {
-                                    let node = compiler.root(expression);
-                                    let column = node.out;
-                                    nodes.push(node);
-                                    column
-                                }
+                                Err(expression) => { let node = compiler.root(expression); let column = node.out; nodes.push(node); column }
                             };
                             compiler.bind(target.first(), column);
                             produced.push((target.first(), column));
                         }
                         compiler.scope.clear();
-                        for (target, column) in produced {
-                            compiler.bind(target, column);
-                        }
+                        for (target, column) in produced { compiler.bind(target, column); }
                         stages.push(Stage::Assign(nodes));
                     }
                     SlotOperation::Rename { source, target } => {
@@ -1157,34 +987,21 @@ impl BatchProgram {
                         compiler.bind(source.first(), missing);
                         compiler.bind(target.first(), column);
                     }
-                    SlotOperation::Drop(paths) => {
-                        let missing = compiler.missing;
-                        for path in paths {
-                            compiler.bind(path.first(), missing);
-                        }
-                    }
+                    SlotOperation::Drop(paths) => { let missing = compiler.missing; for path in paths { compiler.bind(path.first(), missing); } }
                 },
                 _ => return None,
             }
         }
         // A nested output is a source column, or not known here.
-        if output_fields.iter().any(|field| field.len() > 1 && compiler.lookup(&path_key(field)) == compiler.missing) {
-            return None;
-        }
-        let outputs = output_fields
-            .iter()
-            .map(|field| Some(compiler.lookup(&path_key(field))).filter(|column| *column != compiler.missing))
-            .collect();
+        if output_fields.iter().any(|field| field.len() > 1 && compiler.lookup(&path_key(field)) == compiler.missing) { return None; }
+        let outputs = output_fields.iter().map(|field| Some(compiler.lookup(&path_key(field))).filter(|column| *column != compiler.missing)).collect();
         let mut coded = vec![false; sources];
         let mut keyed = vec![false; sources];
         // A costly memo also reads number codes ([`Self::keyed`]).
         let mark = |node: &Node, coded: &mut [bool], keyed: &mut [bool]| {
             fn walk(node: &Node, memos: &[bool], coded: &mut [bool], keyed: &mut [bool]) {
                 match node.memo {
-                    Some((memo, source)) => {
-                        coded[source] = true;
-                        keyed[source] |= !memos[memo];
-                    }
+                    Some((memo, source)) => { coded[source] = true; keyed[source] |= !memos[memo]; }
                     None => node.args.iter().for_each(|arg| walk(arg, memos, coded, keyed)),
                 }
             }
@@ -1203,21 +1020,14 @@ impl BatchProgram {
     /// Source columns that read number codes ([`Self::keyed`]), as bits
     /// for [`crate::storage::ScanOptions::with_number_codes`].
     #[must_use]
-    pub fn number_codes(&self) -> u64 {
-        self.keyed.iter().take(64).enumerate().filter(|(_, keyed)| **keyed).fold(0, |bits, (index, _)| bits | 1 << index)
-    }
+    pub fn number_codes(&self) -> u64 { self.keyed.iter().take(64).enumerate().filter(|(_, keyed)| **keyed).fold(0, |bits, (index, _)| bits | 1 << index) }
 
     /// Loads the dictionary codes of the output fields at `outputs` that are
     /// source columns, for a consumer that keys rows by them
     /// ([`Column::code`]).
     pub fn code_outputs(&mut self, outputs: &[usize]) {
         for output in outputs {
-            if let Some(Some(column)) = self.outputs.get(*output) {
-                if *column < self.sources {
-                    self.coded[*column] = true;
-                    self.keyed[*column] = true;
-                }
-            }
+            if let Some(Some(column)) = self.outputs.get(*output) { if *column < self.sources { self.coded[*column] = true; self.keyed[*column] = true; } }
         }
     }
 }
@@ -1245,28 +1055,20 @@ impl BatchRunner {
     #[must_use]
     pub fn new(program: Arc<BatchProgram>) -> Self {
         let mut columns = (0..program.columns).map(|_| Column::sized()).collect::<Vec<_>>();
-        for (column, constant) in &program.constants {
-            columns[*column] = constant.clone();
-        }
+        for (column, constant) in &program.constants { columns[*column] = constant.clone(); }
         let scratch = Scratch { arguments: Vec::new(), memos: program.memos.iter().map(|cheap| Memo { cheap: *cheap, ..Memo::default() }).collect(), kept: Vec::new() };
         Self { program, columns, ids: Vec::with_capacity(BATCH_ROWS), rows: 0, selection: Vec::with_capacity(BATCH_ROWS), origin: Vec::new(), scratch, skipped: 0, decided: 0 }
     }
 
     /// Rows loaded in the current batch.
     #[must_use]
-    pub const fn len(&self) -> usize {
-        self.rows
-    }
+    pub const fn len(&self) -> usize { self.rows }
 
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.rows == 0
-    }
+    pub const fn is_empty(&self) -> bool { self.rows == 0 }
 
     #[must_use]
-    pub const fn is_full(&self) -> bool {
-        self.rows == BATCH_ROWS
-    }
+    pub const fn is_full(&self) -> bool { self.rows == BATCH_ROWS }
 
     /// Loads one source row; the batch must not be full.
     #[inline]
@@ -1274,9 +1076,7 @@ impl BatchRunner {
         let row = self.rows;
         for ((column, value), coded) in self.columns[..self.program.sources].iter_mut().zip(values).zip(&self.program.coded) {
             column.load(row, value.as_ref());
-            if *coded && !column.codes.is_empty() {
-                column.codes.push(NO_CODE);
-            }
+            if *coded && !column.codes.is_empty() { column.codes.push(NO_CODE); }
         }
         self.ids.push((id, version));
         self.rows += 1;
@@ -1292,9 +1092,7 @@ impl BatchRunner {
             // Strings of a shared text point into it, their column possibly left empty
             // ([`crate::storage::ScanOptions::with_shared_strings`]).
             if let Some(shared) = shared.get(index).copied().flatten().filter(|_| matches!(values, BlockColumn::Strings(_))) {
-                if self.program.coded[index] {
-                    column.load_codes(row, codes.get(index).and_then(Option::as_ref), from, count);
-                }
+                if self.program.coded[index] { column.load_codes(row, codes.get(index).and_then(Option::as_ref), from, count); }
                 column.load_shared(row, shared, from, count);
                 continue;
             }
@@ -1302,19 +1100,14 @@ impl BatchRunner {
             // are then read from the texts of its codes ([`BlockCodes::texts`]).
             if values.len() < from + count {
                 if let Some(block_codes @ BlockCodes { texts: Some(texts), .. }) = codes.get(index).and_then(Option::as_ref) {
-                    if self.program.coded[index] {
-                        column.load_codes(row, Some(block_codes), from, count);
-                    }
+                    if self.program.coded[index] { column.load_codes(row, Some(block_codes), from, count); }
                     for (offset, code) in block_codes.codes[from..from + count].iter().enumerate() {
                         column.set_str(row + offset, texts.get(*code).unwrap_or_default());
                     }
                 }
                 continue;
             }
-            if !self.program.coded[index] {
-                column.load_block(row, values, from, count);
-                continue;
-            }
+            if !self.program.coded[index] { column.load_block(row, values, from, count); continue; }
             let block_codes = codes.get(index).and_then(Option::as_ref);
             column.load_codes(row, block_codes, from, count);
             match (values, block_codes) {
@@ -1322,33 +1115,25 @@ impl BatchRunner {
                 _ => column.load_block(row, values, from, count),
             }
         }
-        if !ids.is_empty() {
-            self.ids.extend_from_slice(&ids[from..from + count]);
-        }
+        if !ids.is_empty() { self.ids.extend_from_slice(&ids[from..from + count]); }
         self.rows += count;
     }
 
     /// Every row loaded from now on passed the first `stages` stages (the columns only they read may be
     /// left unloaded): they no longer run.
-    pub fn decided(&mut self, stages: usize) {
-        self.decided = stages;
-    }
+    pub fn decided(&mut self, stages: usize) { self.decided = stages; }
 
     /// Empties the batch.
     pub fn clear(&mut self) {
         self.rows = 0;
         self.skipped = 0;
         self.ids.clear();
-        for column in &mut self.columns[..self.program.sources] {
-            column.clear_payloads();
-        }
+        for column in &mut self.columns[..self.program.sources] { column.clear_payloads(); }
     }
 
     /// Runs every stage; afterwards [`Self::selection`] holds the rows that
     /// passed every filter, in load order.
-    pub fn run(&mut self) -> Step {
-        self.run_stages(usize::MAX)
-    }
+    pub fn run(&mut self) -> Step { self.run_stages(usize::MAX) }
 
     /// [`Self::run`] for the first `stages` stages only.
     pub fn run_stages(&mut self, stages: usize) -> Step {
@@ -1357,18 +1142,14 @@ impl BatchRunner {
         self.origin.clear();
         let program = Arc::clone(&self.program);
         for stage in program.stages.iter().take(stages).skip(self.decided) {
-            if self.selection.is_empty() {
-                break;
-            }
+            if self.selection.is_empty() { break; }
             match stage {
                 Stage::Filter(node) => self.filter(node)?,
                 Stage::Assign(nodes) => {
                     for node in nodes {
                         eval(node, &mut self.columns, &self.selection, &mut self.scratch)?;
                         let column = &self.columns[node.out];
-                        if self.selection.iter().any(|row| column.tag(*row as usize) == Tag::Missing) {
-                            return Err(Abort);
-                        }
+                        if self.selection.iter().any(|row| column.tag(*row as usize) == Tag::Missing) { return Err(Abort); }
                     }
                 }
                 Stage::Unwind { field, item, index, keep_empty, carried } => self.unwind(*field, *item, *index, *keep_empty, carried),
@@ -1400,10 +1181,7 @@ impl BatchRunner {
         self.selection = selection;
         evaluated?;
         let (column, mut other) = (&self.columns[node.out], false);
-        keep(&mut self.selection, |row| {
-            other |= column.tag(row) != Tag::Bool;
-            column.bits[row] != 0
-        });
+        keep(&mut self.selection, |row| { other |= column.tag(row) != Tag::Bool; column.bits[row] != 0 });
         if other { Err(Abort) } else { Ok(()) }
     }
 
@@ -1417,9 +1195,7 @@ impl BatchRunner {
         let mut items = std::mem::take(&mut self.columns[item]);
         let mut positions = index.map(|index| std::mem::take(&mut self.columns[index]));
         items.clear_payloads();
-        if let Some(positions) = &mut positions {
-            positions.clear_payloads();
-        }
+        if let Some(positions) = &mut positions { positions.clear_payloads(); }
         {
             let source = &self.columns[field];
             for &row in &self.selection {
@@ -1430,10 +1206,7 @@ impl BatchRunner {
                         parents.push(row as u32);
                         items.ensure(target + 1);
                         items.set_str(target, value);
-                        if let Some(positions) = &mut positions {
-                            positions.ensure(target + 1);
-                            positions.set(target, Tag::Unsigned, position as u64);
-                        }
+                        if let Some(positions) = &mut positions { positions.ensure(target + 1); positions.set(target, Tag::Unsigned, position as u64); }
                     }
                     continue;
                 }
@@ -1446,10 +1219,7 @@ impl BatchRunner {
                             parents.push(row as u32);
                             items.ensure(target + 1);
                             items.set_value(target, value.clone());
-                            if let Some(positions) = &mut positions {
-                                positions.ensure(target + 1);
-                                positions.set(target, Tag::Unsigned, position as u64);
-                            }
+                            if let Some(positions) = &mut positions { positions.ensure(target + 1); positions.set(target, Tag::Unsigned, position as u64); }
                         }
                     }
                     Some(_) if !keep_empty => {}
@@ -1459,31 +1229,22 @@ impl BatchRunner {
                         items.ensure(target + 1);
                         let empty = keep_empty && (array.is_some() || source.tag(row) == Tag::Null);
                         if empty { items.set_null(target) } else { items.copy_from(target, source, row) }
-                        if let Some(positions) = &mut positions {
-                            positions.ensure(target + 1);
-                            positions.set_null(target);
-                        }
+                        if let Some(positions) = &mut positions { positions.ensure(target + 1); positions.set_null(target); }
                     }
                 }
             }
         }
         self.columns[item] = items;
-        if let (Some(index), Some(positions)) = (index, positions) {
-            self.columns[index] = positions;
-        }
+        if let (Some(index), Some(positions)) = (index, positions) { self.columns[index] = positions; }
         for &(from, to) in carried {
             let mut copy = std::mem::take(&mut self.columns[to]);
             copy.clear_payloads();
             copy.ensure(parents.len());
-            for (target, &parent) in parents.iter().enumerate() {
-                copy.copy_from(target, &self.columns[from], parent as usize);
-            }
+            for (target, &parent) in parents.iter().enumerate() { copy.copy_from(target, &self.columns[from], parent as usize); }
             self.columns[to] = copy;
         }
         let rows = parents.len();
-        for (column, _) in &self.program.constants {
-            self.columns[*column].extend_constant(rows);
-        }
+        for (column, _) in &self.program.constants { self.columns[*column].extend_constant(rows); }
         self.origin = if self.origin.is_empty() { parents } else { parents.iter().map(|parent| self.origin[*parent as usize]).collect() };
         self.selection.clear();
         self.selection.extend(0..rows as u32);
@@ -1492,34 +1253,24 @@ impl BatchRunner {
     /// Loaded rows none of whose rows passed.
     #[must_use]
     pub fn dropped(&self) -> usize {
-        if self.origin.is_empty() {
-            return self.rows - self.selection.len() + self.skipped;
-        }
+        if self.origin.is_empty() { return self.rows - self.selection.len() + self.skipped; }
         let mut kept = vec![false; self.rows];
-        for &row in &self.selection {
-            kept[self.origin[row as usize] as usize] = true;
-        }
+        for &row in &self.selection { kept[self.origin[row as usize] as usize] = true; }
         kept.iter().filter(|kept| !**kept).count() + self.skipped
     }
 
     /// Counts `rows` the filters dropped without loading them in
     /// [`Self::dropped`], until [`Self::clear`].
-    pub fn skip(&mut self, rows: usize) {
-        self.skipped += rows;
-    }
+    pub fn skip(&mut self, rows: usize) { self.skipped += rows; }
 
     /// Identifier and version of the loaded row a row comes from; the scan
     /// must not have declined locators.
     #[must_use]
-    pub fn id(&self, row: usize) -> (DocumentId, DocumentVersion) {
-        self.ids[if self.origin.is_empty() { row } else { self.origin[row] as usize }]
-    }
+    pub fn id(&self, row: usize) -> (DocumentId, DocumentVersion) { self.ids[if self.origin.is_empty() { row } else { self.origin[row] as usize }] }
 
     /// Column holding output field `index`, `None` when no row holds it.
     #[must_use]
-    pub fn output(&self, index: usize) -> Option<&Column> {
-        self.program.outputs[index].map(|column| &self.columns[column])
-    }
+    pub fn output(&self, index: usize) -> Option<&Column> { self.program.outputs[index].map(|column| &self.columns[column]) }
 
     /// Output fields of `row`, in output order.
     pub fn output_values(&self, row: usize, values: &mut Vec<Option<Value>>) {
@@ -1537,11 +1288,7 @@ impl BatchRunner {
 // ------------------------------------------------------------------ evaluation
 
 /// Fields of one batch row, for expressions evaluated row by row.
-struct RowFields<'a> {
-    columns: &'a [Column],
-    scope: &'a [(Arc<str>, usize)],
-    row: usize,
-}
+struct RowFields<'a> { columns: &'a [Column], scope: &'a [(Arc<str>, usize)], row: usize }
 
 impl ExpressionFieldResolver<Value> for RowFields<'_> {
     fn resolve_field(&self, field: &ExpressionFieldPath) -> SemanticValue<Value> {
@@ -1550,17 +1297,10 @@ impl ExpressionFieldResolver<Value> for RowFields<'_> {
                 return self.columns[*column].value(self.row).map_or(SemanticValue::Missing, SemanticValue::Present);
             }
         }
-        let Some((_, column)) = self.scope.iter().rev().find(|(name, _)| name.as_ref() == field.first()) else {
-            return SemanticValue::Missing;
-        };
-        let Some(mut value) = self.columns[*column].value(self.row) else {
-            return SemanticValue::Missing;
-        };
+        let Some((_, column)) = self.scope.iter().rev().find(|(name, _)| name.as_ref() == field.first()) else { return SemanticValue::Missing; };
+        let Some(mut value) = self.columns[*column].value(self.row) else { return SemanticValue::Missing; };
         for segment in field.iter().skip(1) {
-            match value.as_object().and_then(|object| object.get(segment)) {
-                Some(inner) => value = inner.clone(),
-                None => return SemanticValue::Missing,
-            }
+            match value.as_object().and_then(|object| object.get(segment)) { Some(inner) => value = inner.clone(), None => return SemanticValue::Missing }
         }
         SemanticValue::Present(value)
     }
@@ -1568,16 +1308,11 @@ impl ExpressionFieldResolver<Value> for RowFields<'_> {
 
 /// Writes a result computed by the common evaluator.
 #[inline]
-fn reference(out: &mut Column, row: usize, result: super::ExecutionResult<Value>) -> Step {
-    out.set_value(row, result.map_err(|_| Abort)?);
-    Ok(())
-}
+fn reference(out: &mut Column, row: usize, result: super::ExecutionResult<Value>) -> Step { out.set_value(row, result.map_err(|_| Abort)?); Ok(()) }
 
 /// The value of a cell an operator needs: a missing operand fails.
 #[inline]
-fn present(column: &Column, row: usize) -> Result<Value, Abort> {
-    column.value(row).ok_or(Abort)
-}
+fn present(column: &Column, row: usize) -> Result<Value, Abort> { column.value(row).ok_or(Abort) }
 
 /// Per-runner state of the evaluation: argument buffer and memos.
 #[derive(Debug)]
@@ -1634,10 +1369,7 @@ impl Memo {
         }
         wanted.iter().map(|dictionary| match self.dictionaries.iter().position(|(known, _)| known == dictionary) {
             Some(slot) => slot,
-            None => {
-                self.dictionaries.push((*dictionary, Vec::new()));
-                self.dictionaries.len() - 1
-            }
+            None => { self.dictionaries.push((*dictionary, Vec::new())); self.dictionaries.len() - 1 }
         }).collect()
     }
 
@@ -1646,46 +1378,25 @@ impl Memo {
     /// row needs computing (the caller evaluates the batch, which fills the
     /// memo); `Abort` on a result that is not a boolean, as the filter would.
     fn filter(&self, column: &Column, selection: &[u32], kept: &mut Vec<u32>) -> Result<bool, Abort> {
-        if self.off || column.dictionaries.is_empty() {
-            return Ok(false);
-        }
+        if self.off || column.dictionaries.is_empty() { return Ok(false); }
         let mut tables: [&[u32]; Self::DICTIONARIES] = [&[]; Self::DICTIONARIES];
-        if column.dictionaries.len() > Self::DICTIONARIES {
-            return Ok(false);
-        }
+        if column.dictionaries.len() > Self::DICTIONARIES { return Ok(false); }
         for (table, dictionary) in tables.iter_mut().zip(&column.dictionaries) {
-            match self.dictionaries.iter().find(|(known, _)| known == dictionary) {
-                Some((_, codes)) => *table = codes,
-                None => return Ok(false),
-            }
+            match self.dictionaries.iter().find(|(known, _)| known == dictionary) { Some((_, codes)) => *table = codes, None => return Ok(false) }
         }
         kept.clear();
         for &row in selection {
             let code = column.codes[row as usize];
-            if code == NO_CODE {
-                return Ok(false);
-            }
-            let cell = match tables[(code >> 32) as usize].get(code as u32 as usize) {
-                Some(&cell) if cell < Self::PENDING => cell,
-                _ => return Ok(false),
-            };
-            match self.cells[cell as usize] {
-                (Tag::Bool, bits) => {
-                    if bits != 0 {
-                        kept.push(row);
-                    }
-                }
-                _ => return Err(Abort),
-            }
+            if code == NO_CODE { return Ok(false); }
+            let cell = match tables[(code >> 32) as usize].get(code as u32 as usize) { Some(&cell) if cell < Self::PENDING => cell, _ => return Ok(false) };
+            match self.cells[cell as usize] { (Tag::Bool, bits) => { if bits != 0 { kept.push(row); } } _ => return Err(Abort) }
         }
         Ok(true)
     }
 
     fn entry(&mut self, slot: usize, code: u32) -> &mut u32 {
         let codes = &mut self.dictionaries[slot].1;
-        if codes.len() <= code as usize {
-            codes.resize(code as usize + 1, Self::NONE);
-        }
+        if codes.len() <= code as usize { codes.resize(code as usize + 1, Self::NONE); }
         &mut codes[code as usize]
     }
 }
@@ -1705,19 +1416,10 @@ fn eval_memo(node: &Node, index: usize, source: usize, columns: &mut [Column], s
     let (mut todo, mut first, mut known) = (Vec::with_capacity(selection.len()), Vec::new(), Vec::with_capacity(selection.len()));
     for &row in selection {
         let code = columns[source].codes[row as usize];
-        if code == NO_CODE {
-            todo.push(row);
-            continue;
-        }
+        if code == NO_CODE { todo.push(row); continue; }
         let (slot, code) = (slots[(code >> 32) as usize], code as u32);
         let entry = memo.entry(slot, code);
-        if *entry == Memo::NONE {
-            *entry = Memo::PENDING;
-            todo.push(row);
-            first.push((row, slot, code));
-        } else {
-            known.push((row, slot, code));
-        }
+        if *entry == Memo::NONE { *entry = Memo::PENDING; todo.push(row); first.push((row, slot, code)); } else { known.push((row, slot, code)); }
     }
     let evaluated = if todo.is_empty() { Ok(()) } else { eval_node(node, columns, &todo, scratch) };
     let mut keep = evaluated.is_ok();
@@ -1725,47 +1427,32 @@ fn eval_memo(node: &Node, index: usize, source: usize, columns: &mut [Column], s
     for &(row, slot, code) in &first {
         let row = row as usize;
         let cell = match (keep, out.tag(row)) {
-            (true, Tag::Str) if memo.full || memo.text.len() + out.str(row).len() > Memo::TEXT_BYTES => {
-                memo.full = true;
-                Memo::NONE
-            }
+            (true, Tag::Str) if memo.full || memo.text.len() + out.str(row).len() > Memo::TEXT_BYTES => { memo.full = true; Memo::NONE }
             (true, Tag::Str) => {
                 let start = memo.text.len();
                 memo.text.push_str(out.str(row));
                 memo.cells.push((Tag::Str, ((start as u64) << 32) | (memo.text.len() - start) as u64));
                 (memo.cells.len() - 1) as u32
             }
-            (true, Tag::Other | Tag::List) => {
-                keep = false;
-                Memo::NONE
-            }
-            (true, tag) => {
-                memo.cells.push((tag, out.bits[row]));
-                (memo.cells.len() - 1) as u32
-            }
+            (true, Tag::Other | Tag::List) => { keep = false; Memo::NONE }
+            (true, tag) => { memo.cells.push((tag, out.bits[row])); (memo.cells.len() - 1) as u32 }
             (false, _) => Memo::NONE,
         };
         *memo.entry(slot, code) = cell;
     }
     memo.rows += selection.len();
     memo.new_codes += first.len();
-    if memo.cheap && memo.rows >= Memo::TRIAL_ROWS && memo.new_codes * Memo::REUSE > memo.rows {
-        keep = false;
-    }
+    if memo.cheap && memo.rows >= Memo::TRIAL_ROWS && memo.new_codes * Memo::REUSE > memo.rows { keep = false; }
     if evaluated.is_ok() && !keep {
         // Not kept: forget this batch's codes, then compute every row.
-        for &(_, slot, code) in &first {
-            *memo.entry(slot, code) = Memo::NONE;
-        }
+        for &(_, slot, code) in &first { *memo.entry(slot, code) = Memo::NONE; }
         memo.off = true;
     }
     if keep {
         if todo.is_empty() {
             out.ensure(selection.last().map_or(0, |row| *row as usize + 1));
             out.clear_payloads();
-        } else {
-            out.ensure(selection.last().map_or(0, |row| *row as usize + 1));
-        }
+        } else { out.ensure(selection.last().map_or(0, |row| *row as usize + 1)); }
         // A code first met in this batch that a full memo did not keep: its rows share its first row's cell.
         let unkept: std::collections::HashMap<(usize, u32), usize> = if memo.full { first.iter().map(|&(row, slot, code)| ((slot, code), row as usize)).collect() } else { Default::default() };
         for &(row, slot, code) in &known {
@@ -1778,10 +1465,7 @@ fn eval_memo(node: &Node, index: usize, source: usize, columns: &mut [Column], s
             }
             let (tag, bits) = memo.cells[cell as usize];
             match tag {
-                Tag::Str => {
-                    let start = (bits >> 32) as usize;
-                    out.set_str(row as usize, &memo.text[start..start + (bits & 0xffff_ffff) as usize]);
-                }
+                Tag::Str => { let start = (bits >> 32) as usize; out.set_str(row as usize, &memo.text[start..start + (bits & 0xffff_ffff) as usize]); }
                 tag => out.set(row as usize, tag, bits),
             }
         }
@@ -1796,11 +1480,7 @@ fn eval_node(node: &Node, columns: &mut [Column], selection: &[u32], scratch: &m
     match &node.op {
         Op::Column => return Ok(()),
         Op::And | Op::Or | Op::Case | Op::If | Op::Coalesce | Op::Div => {}
-        _ => {
-            for argument in &node.args {
-                eval(argument, columns, selection, scratch)?;
-            }
-        }
+        _ => { for argument in &node.args { eval(argument, columns, selection, scratch)?; } }
     }
     let mut out = std::mem::take(&mut columns[node.out]);
     out.ensure(selection.last().map_or(0, |row| *row as usize + 1));
@@ -1853,9 +1533,7 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
             let (mut x, mut y) = (Vec::with_capacity(selection.len()), Vec::with_capacity(selection.len()));
             if exact_floats(a, selection, &mut x) && exact_floats(b, selection, &mut y) {
                 // Numbers only, each exact as a float: one tight loop.
-                for ((&row, x), y) in selection.iter().zip(&x).zip(&y) {
-                    out.set_bool(row as usize, compare_floats(*operator, *x, *y));
-                }
+                for ((&row, x), y) in selection.iter().zip(&x).zip(&y) { out.set_bool(row as usize, compare_floats(*operator, *x, *y)); }
                 return Ok(());
             }
             let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
@@ -1885,19 +1563,13 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
                 let left = &columns[arg(0)];
                 for &row in selection {
                     let value = left.bool(row as usize).ok_or(Abort)?;
-                    if value == short_circuit {
-                        out.set_bool(row as usize, short_circuit);
-                    } else {
-                        rest.push(row);
-                    }
+                    if value == short_circuit { out.set_bool(row as usize, short_circuit); } else { rest.push(row); }
                 }
             }
             if !rest.is_empty() {
                 eval(&node.args[1], columns, &rest, scratch)?;
                 let right = &columns[arg(1)];
-                for &row in &rest {
-                    out.set_bool(row as usize, right.bool(row as usize).ok_or(Abort)?);
-                }
+                for &row in &rest { out.set_bool(row as usize, right.bool(row as usize).ok_or(Abort)?); }
             }
         }
         Op::In(negated) => {
@@ -1947,92 +1619,58 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
                 out.set_bool(row, (type_bit(name) == *bit) != *negated);
             }
         }
-        Op::Exists => {
-            let a = &columns[arg(0)];
-            for &row in selection {
-                out.set_bool(row as usize, a.tag(row as usize) != Tag::Missing);
-            }
-        }
+        Op::Exists => { let a = &columns[arg(0)]; for &row in selection { out.set_bool(row as usize, a.tag(row as usize) != Tag::Missing); } }
         Op::Optional => {
             let a = &columns[arg(0)];
-            for &row in selection {
-                let row = row as usize;
-                if a.tag(row) == Tag::Missing { out.set_null(row) } else { out.copy_cell(row, a) }
-            }
+            for &row in selection { let row = row as usize; if a.tag(row) == Tag::Missing { out.set_null(row) } else { out.copy_cell(row, a) } }
         }
         Op::Coalesce => {
             let mut pending = selection.to_vec();
             for argument in &node.args {
-                if pending.is_empty() {
-                    break;
-                }
+                if pending.is_empty() { break; }
                 eval(argument, columns, &pending, scratch)?;
                 let column = &columns[argument.out];
                 pending.retain(|&row| {
                     let row = row as usize;
-                    if matches!(column.tag(row), Tag::Missing | Tag::Null) {
-                        true
-                    } else {
-                        out.copy_cell(row, column);
-                        false
-                    }
+                    if matches!(column.tag(row), Tag::Missing | Tag::Null) { true } else { out.copy_cell(row, column); false }
                 });
             }
-            for row in pending {
-                out.set_null(row as usize);
-            }
+            for row in pending { out.set_null(row as usize); }
         }
         Op::Case => {
             let mut pending = selection.to_vec();
             let mut chosen = Vec::new();
             for pair in node.args.chunks(2) {
-                if pending.is_empty() {
-                    break;
-                }
+                if pending.is_empty() { break; }
                 match pair {
                     [condition, value] => {
                         eval(condition, columns, &pending, scratch)?;
                         chosen.clear();
                         let mut kept = Vec::with_capacity(pending.len());
-                        for &row in &pending {
-                            if columns[condition.out].bool(row as usize).ok_or(Abort)? { chosen.push(row) } else { kept.push(row) }
-                        }
+                        for &row in &pending { if columns[condition.out].bool(row as usize).ok_or(Abort)? { chosen.push(row) } else { kept.push(row) } }
                         pending = kept;
                         if !chosen.is_empty() {
                             eval(value, columns, &chosen, scratch)?;
-                            for &row in &chosen {
-                                out.copy_cell(row as usize, &columns[value.out]);
-                            }
+                            for &row in &chosen { out.copy_cell(row as usize, &columns[value.out]); }
                         }
                     }
                     [default] => {
                         eval(default, columns, &pending, scratch)?;
-                        for &row in &pending {
-                            out.copy_cell(row as usize, &columns[default.out]);
-                        }
+                        for &row in &pending { out.copy_cell(row as usize, &columns[default.out]); }
                         pending.clear();
                     }
                     _ => unreachable!("chunks of two"),
                 }
             }
-            for row in pending {
-                out.set_null(row as usize);
-            }
+            for row in pending { out.set_null(row as usize); }
         }
         Op::If => {
             let condition = &node.args[0];
             eval(condition, columns, selection, scratch)?;
             let (mut yes, mut no) = (Vec::new(), Vec::new());
-            for &row in selection {
-                if columns[condition.out].bool(row as usize).ok_or(Abort)? { yes.push(row) } else { no.push(row) }
-            }
+            for &row in selection { if columns[condition.out].bool(row as usize).ok_or(Abort)? { yes.push(row) } else { no.push(row) } }
             for (branch, rows) in [(&node.args[1], yes), (&node.args[2], no)] {
-                if !rows.is_empty() {
-                    eval(branch, columns, &rows, scratch)?;
-                    for &row in &rows {
-                        out.copy_cell(row as usize, &columns[branch.out]);
-                    }
-                }
+                if !rows.is_empty() { eval(branch, columns, &rows, scratch)?; for &row in &rows { out.copy_cell(row as usize, &columns[branch.out]); } }
             }
         }
         Op::Div => {
@@ -2043,9 +1681,7 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
                 let (a, b) = (&columns[arg(0)], &columns[arg(1)]);
                 for &row in selection {
                     let row = row as usize;
-                    if a.tag(row) == Tag::Missing || b.tag(row) == Tag::Missing {
-                        return Err(Abort);
-                    }
+                    if a.tag(row) == Tag::Missing || b.tag(row) == Tag::Missing { return Err(Abort); }
                     match (a.number(row), b.number(row)) {
                         (_, Some(divisor)) if divisor.to_f64() == 0.0 => zero.push(row as u32),
                         (Some(x), Some(y)) => out.set_number(row, number_arithmetic(BinaryOperator::Divide, x, y).map_err(|_| Abort)?),
@@ -2055,12 +1691,7 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
             }
             if !zero.is_empty() {
                 match node.args.get(2) {
-                    Some(fallback) => {
-                        eval(fallback, columns, &zero, scratch)?;
-                        for &row in &zero {
-                            out.copy_cell(row as usize, &columns[fallback.out]);
-                        }
-                    }
+                    Some(fallback) => { eval(fallback, columns, &zero, scratch)?; for &row in &zero { out.copy_cell(row as usize, &columns[fallback.out]); } }
                     None => zero.iter().for_each(|&row| out.set_null(row as usize)),
                 }
             }
@@ -2073,18 +1704,14 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
             let mut values = [Vec::with_capacity(selection.len()), Vec::with_capacity(selection.len()), Vec::with_capacity(selection.len())];
             if node.args.iter().zip(&mut values).all(|(argument, values)| exact_floats(&columns[argument.out], selection, values)) {
                 let [value, low, high] = &values;
-                for (index, &row) in selection.iter().enumerate() {
-                    out.set_bool(row as usize, low[index] <= value[index] && value[index] <= high[index]);
-                }
+                for (index, &row) in selection.iter().enumerate() { out.set_bool(row as usize, low[index] <= value[index] && value[index] <= high[index]); }
                 return Ok(());
             }
             for &row in selection {
                 let row = row as usize;
                 if !eager_fast(Function::Between, node, columns, out, row)? {
                     scratch.arguments.clear();
-                    for argument in &node.args {
-                        scratch.arguments.push(present(&columns[argument.out], row)?);
-                    }
+                    for argument in &node.args { scratch.arguments.push(present(&columns[argument.out], row)?); }
                     reference(out, row, super::functions::call(Function::Between, &scratch.arguments))?;
                 }
             }
@@ -2107,13 +1734,8 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
                     Tag::Unsigned => Some(bits as f64).filter(|x| *x as u64 == bits),
                     _ => None,
                 };
-                let Some(x) = x else {
-                    eager_row(Function::Bucket, node, columns, out, row, scratch)?;
-                    continue;
-                };
-                if default.is_some_and(|default| default.tag(row) == Tag::Missing) {
-                    return Err(Abort);
-                }
+                let Some(x) = x else { eager_row(Function::Bucket, node, columns, out, row, scratch)?; continue; };
+                if default.is_some_and(|default| default.tag(row) == Tag::Missing) { return Err(Abort); }
                 let above = bounds.partition_point(|(bound, _)| x >= *bound);
                 match default {
                     _ if above > 0 && above < bounds.len() => out.set_number(row, bounds[above - 1].1),
@@ -2122,11 +1744,7 @@ fn compute(node: &Node, out: &mut Column, columns: &mut [Column], selection: &[u
                 }
             }
         }
-        Op::Eager(function) => {
-            for &row in selection {
-                eager_row(*function, node, columns, out, row as usize, scratch)?;
-            }
-        }
+        Op::Eager(function) => { for &row in selection { eager_row(*function, node, columns, out, row as usize, scratch)?; } }
         Op::Row(expression, scope) => {
             for &row in selection {
                 let row = row as usize;
@@ -2157,9 +1775,7 @@ fn type_test<'a>(call: &'a Expression, name: &Expression) -> Option<(&'a Express
 fn eager_row(function: Function, node: &Node, columns: &[Column], out: &mut Column, row: usize, scratch: &mut Scratch) -> Step {
     if !eager_fast(function, node, columns, out, row)? {
         scratch.arguments.clear();
-        for argument in &node.args {
-            scratch.arguments.push(present(&columns[argument.out], row)?);
-        }
+        for argument in &node.args { scratch.arguments.push(present(&columns[argument.out], row)?); }
         reference(out, row, super::functions::call(function, &scratch.arguments))?;
     }
     Ok(())
@@ -2169,9 +1785,7 @@ fn eager_row(function: Function, node: &Node, columns: &[Column], out: &mut Colu
 /// are numbers in strictly increasing order (else `bucket` fails on them).
 fn float_bounds(column: &Column, row: usize) -> Option<Vec<(f64, Number)>> {
     let bounds = column.array(row)?;
-    if bounds.len() < 2 {
-        return None;
-    }
+    if bounds.len() < 2 { return None; }
     let mut floats = Vec::with_capacity(bounds.len());
     for bound in bounds {
         let Value::Number(number) = bound else { return None };
@@ -2180,9 +1794,7 @@ fn float_bounds(column: &Column, row: usize) -> Option<Vec<(f64, Number)>> {
             Number::Signed(value) => Some(value as f64).filter(|x| *x as i64 == value)?,
             Number::Unsigned(value) => Some(value as f64).filter(|x| *x as u64 == value)?,
         };
-        if floats.last().is_some_and(|(last, _)| *last >= x) {
-            return None;
-        }
+        if floats.last().is_some_and(|(last, _)| *last >= x) { return None; }
         floats.push((x, *number));
     }
     Some(floats)
@@ -2207,29 +1819,14 @@ fn ordered(operator: BinaryOperator, ordering: std::cmp::Ordering) -> bool {
 /// otherwise.
 fn exact_floats(column: &Column, selection: &[u32], out: &mut Vec<f64>) -> bool {
     out.clear();
-    if let Some(bits) = all_floats(column, selection) {
-        out.extend(selection.iter().map(|&row| f64::from_bits(bits[row as usize])));
-        return true;
-    }
+    if let Some(bits) = all_floats(column, selection) { out.extend(selection.iter().map(|&row| f64::from_bits(bits[row as usize]))); return true; }
     for &row in selection {
         let row = row as usize;
         let bits = column.bits[row];
         out.push(match column.tag[row] {
             Tag::Float => f64::from_bits(bits),
-            Tag::Signed => {
-                let converted = bits as i64 as f64;
-                if converted as i64 != bits as i64 {
-                    return false;
-                }
-                converted
-            }
-            Tag::Unsigned => {
-                let converted = bits as f64;
-                if converted as u64 != bits {
-                    return false;
-                }
-                converted
-            }
+            Tag::Signed => { let converted = bits as i64 as f64; if converted as i64 != bits as i64 { return false; } converted }
+            Tag::Unsigned => { let converted = bits as f64; if converted as u64 != bits { return false; } converted }
             _ => return false,
         });
     }
@@ -2253,11 +1850,7 @@ fn compare_floats(operator: BinaryOperator, x: f64, y: f64) -> bool {
 #[inline]
 pub(crate) fn keep(selection: &mut Vec<u32>, mut test: impl FnMut(usize) -> bool) {
     let mut kept = 0;
-    for position in 0..selection.len() {
-        let row = selection[position];
-        selection[kept] = row;
-        kept += usize::from(test(row as usize));
-    }
+    for position in 0..selection.len() { let row = selection[position]; selection[kept] = row; kept += usize::from(test(row as usize)); }
     selection.truncate(kept);
 }
 
@@ -2278,13 +1871,7 @@ impl TextMemo {
 
 /// A test of a string against a constant text ([`BatchProgram::text_test`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TextTest {
-    Contains,
-    StartsWith,
-    EndsWith,
-    Equal,
-    NotEqual,
-}
+enum TextTest { Contains, StartsWith, EndsWith, Equal, NotEqual }
 
 impl TextTest {
     #[inline]
@@ -2301,23 +1888,14 @@ impl TextTest {
 
 /// What a [`BatchProgram::typed_select`] test compares: integers, a string with `""`, an instant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HeadKind {
-    Integer,
-    Empty,
-    Instant,
-}
+enum HeadKind { Integer, Empty, Instant }
 
 /// A test of numbers against constants, on their bits: floats against
 /// exact constants, or signed integers against signed integers (compared
 /// as such, as [`Column::number_order`] does); `x operator y`, or
 /// `low <= x <= high`.
 #[derive(Clone, Copy)]
-enum FloatTest {
-    Compare(BinaryOperator, f64),
-    Between(f64, f64),
-    SignedCompare(BinaryOperator, i64),
-    SignedBetween(i64, i64),
-}
+enum FloatTest { Compare(BinaryOperator, f64), Between(f64, f64), SignedCompare(BinaryOperator, i64), SignedBetween(i64, i64) }
 
 impl FloatTest {
     /// A signed test on an integer of any width (`false` for a float test).
@@ -2376,22 +1954,15 @@ fn instant_constant<'c>(node: &Node, columns: &'c [Column], selection: &[u32]) -
     let (first, [x, y]) = (*selection.first()? as usize, &node.args[..]) else { return None };
     let (x, constant) = (&columns[x.out], &columns[y.out]);
     let tag = x.tag[first];
-    if y.lineage != Lineage::Constant || !matches!(tag, Tag::Date | Tag::Timestamp) || !selection.iter().all(|&row| x.tag[row as usize] == tag) {
-        return None;
-    }
-    let y = match constant.tag[first] {
-        Tag::Str => super::dates::parse_iso(constant.str(first)).ok()?,
-        _ => constant.instant(first)?,
-    };
+    if y.lineage != Lineage::Constant || !matches!(tag, Tag::Date | Tag::Timestamp) || !selection.iter().all(|&row| x.tag[row as usize] == tag) { return None; }
+    let y = match constant.tag[first] { Tag::Str => super::dates::parse_iso(constant.str(first)).ok()?, _ => constant.instant(first)? };
     Some((&x.bits, if tag == Tag::Date { i128::from(super::dates::MS_PER_DAY) } else { 1 }, y))
 }
 
 /// The rows of `values` that pass, into `rows` (`first`: every row is tried, else only those in `rows`).
 #[inline]
 fn select_integers<T: Copy>(values: &[T], first: bool, rows: &mut Vec<u32>, passes: impl Fn(T) -> bool) {
-    if first {
-        rows.extend(values.iter().enumerate().filter(|(_, value)| passes(**value)).map(|(row, _)| row as u32));
-    } else {
+    if first { rows.extend(values.iter().enumerate().filter(|(_, value)| passes(**value)).map(|(row, _)| row as u32)); } else {
         rows.retain(|row| passes(values[*row as usize]));
     }
 }
@@ -2411,9 +1982,7 @@ fn float_arith(operator: BinaryOperator, x: &[u64], y: &[u64], out: &mut Column,
             BinaryOperator::Subtract => x - y,
             BinaryOperator::Multiply => x * y,
             _ => {
-                if y == 0.0 {
-                    return Err(Abort);
-                }
+                if y == 0.0 { return Err(Abort); }
                 if operator == BinaryOperator::Divide { x / y } else { x % y }
             }
         };
@@ -2425,25 +1994,16 @@ fn float_arith(operator: BinaryOperator, x: &[u64], y: &[u64], out: &mut Column,
 /// `integral` of the evaluator: an integer when the value fits exactly.
 #[inline]
 fn integral(out: &mut Column, row: usize, value: f64) -> Step {
-    if value.is_finite() && value.abs() < 9.0e15 {
-        out.set(row, Tag::Signed, (value as i64) as u64);
-        Ok(())
-    } else {
-        out.set_float(row, value)
-    }
+    if value.is_finite() && value.abs() < 9.0e15 { out.set(row, Tag::Signed, (value as i64) as u64); Ok(()) } else { out.set_float(row, value) }
 }
 
 /// A non-negative integer argument (`count` of the functions module).
 #[inline]
-fn count_of(column: &Column, row: usize) -> Option<usize> {
-    column.number(row).and_then(Number::to_i64).and_then(|value| usize::try_from(value).ok())
-}
+fn count_of(column: &Column, row: usize) -> Option<usize> { column.number(row).and_then(Number::to_i64).and_then(|value| usize::try_from(value).ok()) }
 
 /// Characters of a string (bytes when ASCII).
 #[inline]
-fn char_len(text: &str) -> usize {
-    if text.is_ascii() { text.len() } else { text.chars().count() }
-}
+fn char_len(text: &str) -> usize { if text.is_ascii() { text.len() } else { text.chars().count() } }
 
 /// Byte offset of character `position` (the end when past it).
 #[inline]
@@ -2456,27 +2016,14 @@ fn char_byte(text: &str, position: usize) -> usize {
 fn write_decimal(out: &mut String, mut value: u64) {
     let mut digits = [0u8; 20];
     let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
+    loop { start -= 1; digits[start] = b'0' + (value % 10) as u8; value /= 10; if value == 0 { break; } }
     out.push_str(std::str::from_utf8(&digits[start..]).expect("ASCII digits"));
 }
 
 fn write_json_scalar(out: &mut String, column: &Column, row: usize) -> bool {
     match column.tag(row) {
         Tag::Bool => out.push_str(if column.bits[row] != 0 { "true" } else { "false" }),
-        Tag::Signed => {
-            let value = column.bits[row] as i64;
-            if value < 0 {
-                out.push('-');
-            }
-            write_decimal(out, value.unsigned_abs());
-        }
+        Tag::Signed => { let value = column.bits[row] as i64; if value < 0 { out.push('-'); } write_decimal(out, value.unsigned_abs()); }
         Tag::Unsigned => write_decimal(out, column.bits[row]),
         Tag::Float => match serde_json::Number::from_f64(f64::from_bits(column.bits[row])) {
             Some(number) => { let _ = write!(out, "{number}"); }
@@ -2495,10 +2042,7 @@ fn timestamp(column: &Column, row: usize) -> Option<Result<i64, Abort>> {
         Tag::Signed | Tag::Unsigned | Tag::Float => match column.number(row).expect("numeric tag") {
             number => match number.to_i64() {
                 Some(millis) => Ok(millis),
-                None => {
-                    let millis = number.to_f64().floor();
-                    if millis.is_finite() && millis.abs() < 9.0e15 { Ok(millis as i64) } else { Err(Abort) }
-                }
+                None => { let millis = number.to_f64().floor(); if millis.is_finite() && millis.abs() < 9.0e15 { Ok(millis as i64) } else { Err(Abort) } }
             },
         },
         Tag::Str => super::dates::parse_iso(column.str(row)).map_err(|_| Abort),
@@ -2510,22 +2054,14 @@ fn timestamp(column: &Column, row: usize) -> Option<Result<i64, Abort>> {
 /// `bucket` of the functions module on borrowed bounds.
 fn bucket<'a>(value: &Value, bounds: &'a [Value]) -> Result<Option<&'a Value>, Abort> {
     use crate::model::compare;
-    if bounds.len() < 2 {
-        return Err(Abort);
-    }
-    for pair in bounds.windows(2) {
-        if compare(&pair[0], &pair[1]).map_err(|_| Abort)? != std::cmp::Ordering::Less {
-            return Err(Abort);
-        }
-    }
+    if bounds.len() < 2 { return Err(Abort); }
+    for pair in bounds.windows(2) { if compare(&pair[0], &pair[1]).map_err(|_| Abort)? != std::cmp::Ordering::Less { return Err(Abort); } }
     let not_below = |bound: &Value| compare(value, bound).map(|comparison| comparison != std::cmp::Ordering::Less);
     let failed = std::cell::Cell::new(false);
     let above = bounds.partition_point(|bound| not_below(bound).unwrap_or_else(|_| { failed.set(true); false }));
     Ok(if failed.get() {
         bounds.windows(2).find(|pair| not_below(&pair[0]).unwrap_or(false) && not_below(&pair[1]).is_ok_and(|not_below| !not_below)).map(|pair| &pair[0])
-    } else {
-        (above > 0 && above < bounds.len()).then(|| &bounds[above - 1])
-    })
+    } else { (above > 0 && above < bounds.len()).then(|| &bounds[above - 1]) })
 }
 
 /// Fast kernels of eager functions for the common operand kinds; `false`
@@ -2539,23 +2075,17 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
             let (low, high) = (column(1).expect("between bounds"), column(2).expect("between bounds"));
             // `low <= value` decides first; `value <= high` only when it holds.
             if let Some(below) = low.number_order(row, a, row) {
-                if below == std::cmp::Ordering::Greater {
-                    out.set_bool(row, false);
-                } else {
+                if below == std::cmp::Ordering::Greater { out.set_bool(row, false); } else {
                     let Some(above) = a.number_order(row, high, row) else { return Ok(false) };
                     out.set_bool(row, above != std::cmp::Ordering::Greater);
                 }
             } else if (a.tag(row), low.tag(row), high.tag(row)) == (Tag::Str, Tag::Str, Tag::Str) {
                 let value = a.str(row);
                 out.set_bool(row, low.str(row) <= value && value <= high.str(row));
-            } else {
-                return Ok(false);
-            }
+            } else { return Ok(false); }
         }
         Function::Round | Function::Trunc | Function::Floor | Function::Ceil => {
-            if column(2).is_some() {
-                return Ok(false);
-            }
+            if column(2).is_some() { return Ok(false); }
             let digits = match column(1) {
                 None => 0,
                 Some(digits) => match digits.number(row).and_then(Number::to_i64) {
@@ -2586,10 +2116,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
         }
         Function::Abs => match a.tag(row) {
             Tag::Float => out.set_float(row, f64::from_bits(a.bits[row]).abs())?,
-            Tag::Signed => match (a.bits[row] as i64).checked_abs() {
-                Some(value) => out.set(row, Tag::Signed, value as u64),
-                None => return Ok(false),
-            },
+            Tag::Signed => match (a.bits[row] as i64).checked_abs() { Some(value) => out.set(row, Tag::Signed, value as u64), None => return Ok(false) },
             _ => return Ok(false),
         },
         Function::ToInt => match a.tag(row) {
@@ -2601,10 +2128,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
                 let text = a.str(row).trim();
                 match text.parse::<i64>() {
                     Ok(value) => out.set(row, Tag::Signed, value as u64),
-                    Err(_) => {
-                        let parsed = text.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or(Abort)?;
-                        integral(out, row, parsed.trunc())?;
-                    }
+                    Err(_) => { let parsed = text.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or(Abort)?; integral(out, row, parsed.trunc())?; }
                 }
             }
             _ => return Ok(false),
@@ -2612,10 +2136,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
         Function::ToFloat => match a.tag(row) {
             Tag::Null => out.set_null(row),
             Tag::Signed | Tag::Unsigned | Tag::Float => out.set_float(row, a.number(row).expect("numeric tag").to_f64())?,
-            Tag::Str => match a.str(row).trim().parse::<f64>() {
-                Ok(parsed) if parsed.is_finite() => out.set_float(row, parsed)?,
-                _ => return Err(Abort),
-            },
+            Tag::Str => match a.str(row).trim().parse::<f64>() { Ok(parsed) if parsed.is_finite() => out.set_float(row, parsed)?, _ => return Err(Abort) },
             _ => return Ok(false),
         },
         Function::ToString => match a.tag(row) {
@@ -2623,10 +2144,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
             Tag::Str => out.set_str(row, a.str(row)),
             _ => {
                 let start = out.text.len();
-                if !write_json_scalar(&mut out.text, a, row) {
-                    out.text.truncate(start);
-                    return Ok(false);
-                }
+                if !write_json_scalar(&mut out.text, a, row) { out.text.truncate(start); return Ok(false); }
                 out.end_str(row, start);
             }
         },
@@ -2637,42 +2155,29 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
             let length = a.list(row).len();
             let position = if index < 0 { length as i64 + index } else { index };
             match usize::try_from(position).ok().filter(|position| *position < length) {
-                Some(position) => {
-                    let item = a.list(row).nth(position).expect("in range");
-                    out.set_str(row, item);
-                }
+                Some(position) => { let item = a.list(row).nth(position).expect("in range"); out.set_str(row, item); }
                 None => out.set_null(row),
             }
         }
         Function::Contains if a.tag(row) == Tag::List => {
             let needle = column(1).expect("contains needle");
-            if needle.tag(row) != Tag::Str {
-                return Ok(false);
-            }
+            if needle.tag(row) != Tag::Str { return Ok(false); }
             let needle = needle.str(row);
             out.set_bool(row, a.list(row).any(|item| item == needle));
         }
         Function::Upper | Function::Lower => {
-            if a.tag(row) != Tag::Str {
-                return Ok(false);
-            }
+            if a.tag(row) != Tag::Str { return Ok(false); }
             let text = a.str(row);
             let start = out.text.len();
             if text.is_ascii() {
                 out.text.push_str(text);
                 let written = &mut out.text[start..];
                 if function == Function::Upper { written.make_ascii_uppercase() } else { written.make_ascii_lowercase() }
-            } else if function == Function::Upper {
-                out.text.push_str(&text.to_uppercase());
-            } else {
-                out.text.push_str(&text.to_lowercase());
-            }
+            } else if function == Function::Upper { out.text.push_str(&text.to_uppercase()); } else { out.text.push_str(&text.to_lowercase()); }
             out.end_str(row, start);
         }
         Function::Trim | Function::Ltrim | Function::Rtrim => {
-            if a.tag(row) != Tag::Str {
-                return Ok(false);
-            }
+            if a.tag(row) != Tag::Str { return Ok(false); }
             let text = a.str(row);
             let trimmed = match function { Function::Trim => text.trim(), Function::Ltrim => text.trim_start(), _ => text.trim_end() };
             out.set_str(row, trimmed);
@@ -2691,10 +2196,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
                 _ => {
                     let first = if first < 0 { (len + first).max(0) } else { first.min(len) };
                     let last = match column(2) {
-                        Some(length) => match count_of(length, row) {
-                            Some(length) => first.saturating_add(length as i64).min(len),
-                            None => return Ok(false),
-                        },
+                        Some(length) => match count_of(length, row) { Some(length) => first.saturating_add(length as i64).min(len), None => return Ok(false) },
                         None => len,
                     };
                     (first, last)
@@ -2707,9 +2209,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
         }
         Function::IndexOf => {
             let needle = column(1).expect("index_of needle");
-            if (a.tag(row), needle.tag(row)) != (Tag::Str, Tag::Str) {
-                return Ok(false);
-            }
+            if (a.tag(row), needle.tag(row)) != (Tag::Str, Tag::Str) { return Ok(false); }
             let (text, needle) = (a.str(row), needle.str(row));
             // One ASCII byte is looked for as a byte; a position counts characters.
             let found = match needle.as_bytes() { [byte] if byte.is_ascii() => text.bytes().position(|candidate| candidate == *byte), _ => text.find(needle) };
@@ -2717,9 +2217,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
         }
         Function::Replace => {
             let (from, to) = (column(1).expect("replace search"), column(2).expect("replace replacement"));
-            if (a.tag(row), from.tag(row), to.tag(row)) != (Tag::Str, Tag::Str, Tag::Str) || from.str(row).is_empty() {
-                return Ok(false);
-            }
+            if (a.tag(row), from.tag(row), to.tag(row)) != (Tag::Str, Tag::Str, Tag::Str) || from.str(row).is_empty() { return Ok(false); }
             let (text, from, to) = (a.str(row), from.str(row), to.str(row));
             let start = out.text.len();
             let mut last = 0;
@@ -2743,35 +2241,22 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
             let fill = match column(2) {
                 None => ' ',
                 Some(fill) => {
-                    if fill.tag(row) != Tag::Str {
-                        return Ok(false);
-                    }
+                    if fill.tag(row) != Tag::Str { return Ok(false); }
                     let mut characters = fill.str(row).chars();
-                    match (characters.next(), characters.next()) {
-                        (Some(character), None) => character,
-                        _ => return Ok(false),
-                    }
+                    match (characters.next(), characters.next()) { (Some(character), None) => character, _ => return Ok(false) }
                 }
             };
             let text = a.str(row);
             let padding = width.saturating_sub(char_len(text));
             let start = out.text.len();
-            if function == Function::PadRight {
-                out.text.push_str(text);
-            }
-            for _ in 0..padding {
-                out.text.push(fill);
-            }
-            if function == Function::PadLeft {
-                out.text.push_str(text);
-            }
+            if function == Function::PadRight { out.text.push_str(text); }
+            for _ in 0..padding { out.text.push(fill); }
+            if function == Function::PadLeft { out.text.push_str(text); }
             out.end_str(row, start);
         }
         Function::Contains | Function::StartsWith | Function::EndsWith => {
             let needle = column(1).expect("text needle");
-            if (a.tag(row), needle.tag(row)) != (Tag::Str, Tag::Str) {
-                return Ok(false);
-            }
+            if (a.tag(row), needle.tag(row)) != (Tag::Str, Tag::Str) { return Ok(false); }
             let (text, needle) = (a.str(row), needle.str(row));
             out.set_bool(row, match function {
                 Function::Contains => text.contains(needle),
@@ -2787,24 +2272,15 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
                     Tag::Str => out.text.push_str(column.str(row)),
                     Tag::Null => {}
                     Tag::Missing => return Err(Abort),
-                    Tag::Other | Tag::List => {
-                        out.text.truncate(start);
-                        return Ok(false);
-                    }
-                    _ => {
-                        write_json_scalar(&mut out.text, column, row);
-                    }
+                    Tag::Other | Tag::List => { out.text.truncate(start); return Ok(false); }
+                    _ => { write_json_scalar(&mut out.text, column, row); }
                 }
             }
             out.end_str(row, start);
         }
         Function::Len if a.tag(row) == Tag::Other => {
             let value = &a.other[a.bits[row] as usize];
-            let length = match value {
-                Value::Array(items) => items.len(),
-                Value::Object(object) => object.len(),
-                _ => return Ok(false),
-            };
+            let length = match value { Value::Array(items) => items.len(), Value::Object(object) => object.len(), _ => return Ok(false) };
             out.set(row, Tag::Unsigned, length as u64);
         }
         Function::At => {
@@ -2817,21 +2293,13 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
         }
         Function::Split => {
             let separator = column(1).expect("split separator");
-            if (a.tag(row), separator.tag(row)) != (Tag::Str, Tag::Str) {
-                return Ok(false);
-            }
+            if (a.tag(row), separator.tag(row)) != (Tag::Str, Tag::Str) { return Ok(false); }
             let (text, separator) = (a.str(row), separator.str(row));
             out.begin_list(row);
             if separator.is_empty() {
                 let mut buffer = [0u8; 4];
-                for character in text.chars() {
-                    out.push_item(character.encode_utf8(&mut buffer));
-                }
-            } else {
-                for item in text.split(separator) {
-                    out.push_item(item);
-                }
-            }
+                for character in text.chars() { out.push_item(character.encode_utf8(&mut buffer)); }
+            } else { for item in text.split(separator) { out.push_item(item); } }
         }
         Function::Has => {
             let key = column(1).expect("has key");
@@ -2841,9 +2309,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
         }
         Function::Bucket => {
             let Some(bounds) = column(1).expect("bucket bounds").array(row) else { return Ok(false) };
-            if !matches!(a.tag(row), Tag::Null | Tag::Bool | Tag::Signed | Tag::Unsigned | Tag::Float) {
-                return Ok(false);
-            }
+            if !matches!(a.tag(row), Tag::Null | Tag::Bool | Tag::Signed | Tag::Unsigned | Tag::Float) { return Ok(false); }
             let value = a.value(row).expect("present");
             match bucket(&value, bounds)? {
                 Some(bound) => out.set_value(row, bound.clone()),
@@ -2854,10 +2320,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
                 },
             }
         }
-        Function::ParseDate => {
-            let Some(millis) = timestamp(a, row) else { return Ok(false) };
-            out.set(row, Tag::Signed, millis? as u64);
-        }
+        Function::ParseDate => { let Some(millis) = timestamp(a, row) else { return Ok(false) }; out.set(row, Tag::Signed, millis? as u64); }
         Function::DateTrunc | Function::DatePart | Function::DateFormat => {
             let Some(millis) = timestamp(a, row) else { return Ok(false) };
             let millis = millis?;
@@ -2871,10 +2334,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
                             out.set(row, Tag::Signed, super::dates::trunc(millis, unit).map_err(|_| Abort)? as u64);
                         }
                         Function::DatePart => out.set(row, Tag::Signed, super::dates::part(millis, text).map_err(|_| Abort)? as u64),
-                        _ => {
-                            let formatted = super::dates::format(millis, text).map_err(|_| Abort)?;
-                            out.set_str(row, &formatted);
-                        }
+                        _ => { let formatted = super::dates::format(millis, text).map_err(|_| Abort)?; out.set_str(row, &formatted); }
                     }
                 }
                 _ => return Ok(false),
@@ -2889,9 +2349,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
         Function::DateAdd | Function::DateDiff => {
             let (second, unit) = (column(1).expect("date operand"), column(2).expect("date unit"));
             let Some(millis) = timestamp(a, row) else { return Ok(false) };
-            if unit.tag(row) != Tag::Str {
-                return Ok(false);
-            }
+            if unit.tag(row) != Tag::Str { return Ok(false); }
             let millis = millis?;
             if function == Function::DateAdd {
                 let Some(amount) = second.number(row).and_then(Number::to_i64) else { return Ok(false) };
@@ -2921,9 +2379,7 @@ fn eager_fast(function: Function, node: &Node, columns: &[Column], out: &mut Col
     }
     // Operands that must be present were: a missing one never reaches a
     // fast kernel with a result.
-    if node.args.iter().any(|argument| columns[argument.out].tag(row) == Tag::Missing) {
-        return Err(Abort);
-    }
+    if node.args.iter().any(|argument| columns[argument.out].tag(row) == Tag::Missing) { return Err(Abort); }
     Ok(true)
 }
 
@@ -3044,9 +2500,7 @@ mod tests {
             z ^ (z >> 31)
         }
 
-        fn pick<T: Clone>(&mut self, items: &[T]) -> T {
-            items[(self.next() % items.len() as u64) as usize].clone()
-        }
+        fn pick<T: Clone>(&mut self, items: &[T]) -> T { items[(self.next() % items.len() as u64) as usize].clone() }
     }
 
     const FIELDS: [&str; 7] = ["a", "b", "s", "t", "f", "arr", "o"];
@@ -3101,14 +2555,11 @@ mod tests {
     }
 
     fn operators(stages: &[&str]) -> Vec<PhysicalOperator> {
-        stages
-            .iter()
-            .map(|stage| match stage.split_once(' ') {
+        stages.iter().map(|stage| match stage.split_once(' ') {
                 Some(("where", predicate)) => PhysicalOperator::Filter { predicate: parse_expression(predicate).unwrap() },
                 Some((name, arguments)) => PhysicalOperator::custom(StageName::parse(name).unwrap(), arguments).unwrap(),
                 None => panic!("{stage}"),
-            })
-            .collect()
+            }).collect()
     }
 
     /// Runs `stages` on batches and row by row over the same rows.
@@ -3133,9 +2584,7 @@ mod tests {
         let mut dictionaries = std::collections::HashMap::<(u64, String), u32>::new();
         let mut runner = BatchRunner::new(Arc::clone(&program));
         for (number, chunk) in rows.chunks(BATCH_ROWS).enumerate() {
-            if !coded {
-                runner = BatchRunner::new(Arc::clone(&program));
-            }
+            if !coded { runner = BatchRunner::new(Arc::clone(&program)); }
             runner.clear();
             if coded {
                 for (block, block_rows) in chunk.chunks(100).enumerate() {
@@ -3174,21 +2623,15 @@ mod tests {
                 }
             }
             // Every output row of each loaded row, in order.
-            let expected = chunk
-                .iter()
-                .map(|values| {
+            let expected = chunk.iter().map(|values| {
                     let mut slot_values = values.clone();
                     slot_values.resize(slots.width(), None);
                     let mut rows = Vec::new();
                     slots.run_each(&mut slot_values, |expression, resolver| crate::query::evaluate_predicate(expression, resolver), &mut |row: &[Option<Value>]| { rows.push(row.to_vec()); Ok(()) }).map(|_| rows)
-                })
-                .collect::<Vec<_>>();
+                }).collect::<Vec<_>>();
             let failed = expected.iter().position(Result::is_err);
             match runner.run() {
-                Err(Abort) => {
-                    assert!(failed.is_some(), "{stages:?}: the batch aborted, no row fails");
-                    aborted += 1;
-                }
+                Err(Abort) => { assert!(failed.is_some(), "{stages:?}: the batch aborted, no row fails"); aborted += 1; }
                 Ok(()) => {
                     assert_eq!(failed, None, "{stages:?}: row {failed:?} fails, the batch ran: {:?}", failed.map(|row| (&chunk[row], &expected[row])));
                     let expected = expected.into_iter().enumerate().flat_map(|(row, rows)| rows.unwrap().into_iter().map(move |values| (row, values))).collect::<Vec<_>>();

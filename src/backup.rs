@@ -33,13 +33,7 @@ use crate::storage::{
 use crate::{helpers::json_object_to_document, query::vcollections};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::{
-    collections::{BTreeSet, HashMap},
-    fs::File,
-    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{ collections::{BTreeSet, HashMap}, fs::File, io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, sync::Arc };
 
 const MAGIC: &[u8; 4] = b"OGB2";
 const MAGIC_V1: &[u8; 4] = b"OGB1";
@@ -77,20 +71,11 @@ pub struct BackupSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackupSource {
-    pub instance_id: String,
-    pub hostname: String,
-    pub platform: String,
-    pub arch: String,
-    pub core_version: String,
-}
+pub struct BackupSource { pub instance_id: String, pub hostname: String, pub platform: String, pub arch: String, pub core_version: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackupMetadata {
-    pub created_at: u64,
-    pub source: BackupSource,
-}
+pub struct BackupMetadata { pub created_at: u64, pub source: BackupSource }
 
 /// Where a backup sits in a chain: its generation, the store's lineage, and for a diff its parent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,10 +93,7 @@ pub struct BackupChain {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackupLink {
-    pub id: String,
-    pub generation: u64,
-}
+pub struct BackupLink { pub id: String, pub generation: u64 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,86 +113,40 @@ pub struct BackupInfo {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Record {
-    Header {
-        version: u16,
-        created_at: u64,
-        source: BackupSource,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        chain: Option<BackupChain>,
-    },
+    Header { version: u16, created_at: u64, source: BackupSource, #[serde(default, skip_serializing_if = "Option::is_none")] chain: Option<BackupChain> },
     /// A collection; in a diff, `documents` changed since the parent.
-    Collection {
-        name: String,
-        documents: u64,
-    },
+    Collection { name: String, documents: u64 },
     /// Version 1: one document.
-    Document {
-        id: String,
-        data: JsonValue,
-    },
+    Document { id: String, data: JsonValue },
     /// Version 2: `rows` documents, followed by `bytes` bytes of zstd holding `raw` bytes of block.
-    Block {
-        rows: u64,
-        raw: u64,
-        bytes: u64,
-    },
+    Block { rows: u64, raw: u64, bytes: u64 },
     /// A diff: `rows` documents removed, a block of identifiers laid out like [`Record::Block`].
-    Removed {
-        rows: u64,
-        raw: u64,
-        bytes: u64,
-    },
+    Removed { rows: u64, raw: u64, bytes: u64 },
     /// A diff: the collections at its generation; the others are dropped.
-    Live {
-        names: Vec<String>,
-    },
+    Live { names: Vec<String> },
     /// History: the events of a collection follow, in [`Record::Events`] blocks in generation order.
-    History {
-        name: String,
-    },
+    History { name: String },
     /// History: `rows` events, a block of their documents laid out like [`Record::Block`] then their operations,
     /// generations and versions.
-    Events {
-        rows: u64,
-        raw: u64,
-        bytes: u64,
-    },
+    Events { rows: u64, raw: u64, bytes: u64 },
     /// History: the time and author of `rows` commits.
-    Timeline {
-        rows: u64,
-        raw: u64,
-        bytes: u64,
-    },
-    End {
-        collections: u64,
-        documents: u64,
-        #[serde(default)]
-        removed: u64,
-        #[serde(default)]
-        events: u64,
-    },
+    Timeline { rows: u64, raw: u64, bytes: u64 },
+    End { collections: u64, documents: u64, #[serde(default)] removed: u64, #[serde(default)] events: u64 },
 }
 
 pub use crate::error::BackupError;
 
 /// A full backup of the current state.
-pub fn create( storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata, ) -> Result<BackupSummary, BackupError> {
-    full(storage, path, metadata, false)
-}
+pub fn create(storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata) -> Result<BackupSummary, BackupError> { full(storage, path, metadata, false) }
 
 /// A full backup of the current state and of the history the store keeps (`OGD_HISTORY=on`).
-pub fn create_with_history( storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata, ) -> Result<BackupSummary, BackupError> {
+pub fn create_with_history(storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata) -> Result<BackupSummary, BackupError> {
     full(storage, path, metadata, true)
 }
 
-fn full( storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata, with_history: bool, ) -> Result<BackupSummary, BackupError> {
-    if storage.history().is_ok() && lineage(&*storage.read()?)?.is_none() {
-        renew_lineage(storage)?;
-    }
-    let (snapshot, source) = match storage.history() {
-        Ok((snapshot, source)) => (snapshot, Some(source)),
-        Err(_) => (storage.read()?, None),
-    };
+fn full(storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata, with_history: bool) -> Result<BackupSummary, BackupError> {
+    if storage.history().is_ok() && lineage(&*storage.read()?)?.is_none() { renew_lineage(storage)?; }
+    let (snapshot, source) = match storage.history() { Ok((snapshot, source)) => (snapshot, Some(source)), Err(_) => (storage.read()?, None) };
     if with_history && !source.as_ref().is_some_and(|source| source.keeps_baseline()) {
         return Err(BackupError::Invalid("a backup with history needs a store keeping history (OGD_HISTORY=on)".into()));
     }
@@ -230,35 +166,26 @@ fn full( storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata, wit
         summary.collections += 1;
         let mut visitor = |stored: crate::storage::StoredDocument| {
             rows.push((*stored.id(), stored.shared_document()));
-            if rows.len() == BLOCK_ROWS {
-                write_block(&mut out, &rows, false).map_err(|error| StorageError::backend(error.to_string()))?;
-                rows.clear();
-            }
+            if rows.len() == BLOCK_ROWS { write_block(&mut out, &rows, false).map_err(|error| StorageError::backend(error.to_string()))?; rows.clear(); }
             Ok(true)
         };
         snapshot.scan_each(&collection, ScanOptions::default(), &mut visitor)?;
-        if !rows.is_empty() {
-            write_block(&mut out, &rows, false)?;
-        }
+        if !rows.is_empty() { write_block(&mut out, &rows, false)?; }
         summary.documents += count;
         rows.clear();
     }
-    if let Some(source) = source.as_deref().filter(|_| with_history) {
-        summary.events = write_history(&mut out, source)?;
-    }
+    if let Some(source) = source.as_deref().filter(|_| with_history) { summary.events = write_history(&mut out, source)?; }
     write_record(&mut out, &Record::End { collections: summary.collections, documents: summary.documents, removed: 0, events: summary.events })?;
     out.flush()?;
     out.into_inner().map_err(|error| error.into_error())?.sync_all()?;
     drop((snapshot, source));
-    if let Some(chain) = chain {
-        storage.release_history(chain.generation)?;
-    }
+    if let Some(chain) = chain { storage.release_history(chain.generation)?; }
     Ok(summary)
 }
 
 /// A diff from the backup at `parent`: what changed since its generation. Needs a store keeping history or a
 /// backup journal, the parent's lineage, and the commits after the parent's generation.
-pub fn create_diff( storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata, parent: &Path, ) -> Result<BackupSummary, BackupError> {
+pub fn create_diff(storage: &dyn StorageEngine, path: &Path, metadata: BackupMetadata, parent: &Path) -> Result<BackupSummary, BackupError> {
     let parent = header(parent)?.3.ok_or_else(|| BackupError::Invalid("the parent backup names no generation: it was made without history nor backup journal".into()))?;
     let (snapshot, source) = storage.history().map_err(|_| BackupError::Invalid("a diff needs history or a backup journal (OGD_HISTORY=on or OGD_HISTORY=journal)".into()))?;
     let lineage = lineage(&*snapshot)?.filter(|lineage| *lineage == parent.lineage)
@@ -284,9 +211,7 @@ pub fn create_diff( storage: &dyn StorageEngine, path: &Path, metadata: BackupMe
             touched.insert(event.id);
             Ok(true)
         })?;
-        if touched.is_empty() {
-            continue;
-        }
+        if touched.is_empty() { continue; }
         write_record(&mut out, &Record::Collection { name: collection.to_string(), documents: touched.len() as u64 })?;
         summary.collections += 1;
         let ids = touched.into_iter().collect::<Vec<_>>();
@@ -296,11 +221,7 @@ pub fn create_diff( storage: &dyn StorageEngine, path: &Path, metadata: BackupMe
                 match stored { Some(stored) => rows.push((ids[at], stored.shared_document())), None => removed.push((ids[at], Arc::clone(&empty))) }
                 Ok(true)
             })?;
-            for (rows, removal) in [(&rows, false), (&removed, true)] {
-                if !rows.is_empty() {
-                    write_block(&mut out, rows, removal)?;
-                }
-            }
+            for (rows, removal) in [(&rows, false), (&removed, true)] { if !rows.is_empty() { write_block(&mut out, rows, removal)?; } }
             summary.documents += rows.len() as u64;
             summary.removed += removed.len() as u64;
         }
@@ -322,18 +243,9 @@ pub fn inspect(path: &Path) -> Result<BackupInfo, BackupError> {
             Record::Header { .. } => return Err(BackupError::Invalid("duplicate header".into())),
             Record::Collection { .. } => summary.collections += 1,
             Record::Document { .. } => summary.documents += 1,
-            Record::Block { rows, bytes, .. } => {
-                summary.documents += rows;
-                std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?;
-            }
-            Record::Removed { rows, bytes, .. } => {
-                summary.removed += rows;
-                std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?;
-            }
-            Record::Events { rows, bytes, .. } => {
-                summary.events += rows;
-                std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?;
-            }
+            Record::Block { rows, bytes, .. } => { summary.documents += rows; std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?; }
+            Record::Removed { rows, bytes, .. } => { summary.removed += rows; std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?; }
+            Record::Events { rows, bytes, .. } => { summary.events += rows; std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?; }
             Record::Timeline { bytes, .. } => { std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?; }
             Record::Live { .. } | Record::History { .. } => {}
             Record::End { collections, documents, removed, events } => {
@@ -349,11 +261,9 @@ pub fn inspect(path: &Path) -> Result<BackupInfo, BackupError> {
 /// Restores the backup at `path`: a full backup, or a diff with its chain (the full backup it starts from and the
 /// diffs between, found next to it), checked before the store is touched. The store then gets a new lineage: the
 /// next backup is a full one.
-pub fn restore( storage: &dyn StorageEngine, path: &Path, replace: bool, ) -> Result<BackupSummary, BackupError> {
+pub fn restore(storage: &dyn StorageEngine, path: &Path, replace: bool) -> Result<BackupSummary, BackupError> {
     let chain = chain(path)?;
-    if replace {
-        clear_persistent(storage)?;
-    } else {
+    if replace { clear_persistent(storage)?; } else {
         let read = storage.read()?;
         for collection in read.collections()? {
             if !is_virtual(collection.as_str()) && read.count(&collection)? != 0 {
@@ -366,9 +276,7 @@ pub fn restore( storage: &dyn StorageEngine, path: &Path, replace: bool, ) -> Re
         let applied = replay(storage, path, index > 0)?;
         summary = BackupSummary { collections: summary.collections.max(applied.collections), documents: summary.documents + applied.documents, removed: summary.removed + applied.removed, events: 0 };
     }
-    if storage.history().is_ok() || lineage(&*storage.read()?)?.is_some() {
-        renew_lineage(storage)?;
-    }
+    if storage.history().is_ok() || lineage(&*storage.read()?)?.is_some() { renew_lineage(storage)?; }
     Ok(summary)
 }
 
@@ -381,8 +289,7 @@ fn chain(path: &Path) -> Result<Vec<PathBuf>, BackupError> {
         let found = match &mut found {
             Some(found) => found,
             None => found.insert(std::fs::read_dir(path.parent().unwrap_or(Path::new(".")))?.flatten().map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|extension| extension == "ogb"))
-                .filter_map(|path| Some((path.clone(), header(&path).ok()?.3?)))
+                .filter(|path| path.extension().is_some_and(|extension| extension == "ogb")).filter_map(|path| Some((path.clone(), header(&path).ok()?.3?)))
                 .map(|(path, chain)| (chain.id.clone(), (path, chain))).collect()),
         };
         let (parent, parent_chain) = found.get(&link.id).cloned().ok_or_else(|| BackupError::Invalid(format!("the chain is broken: parent backup {} not found", link.id)))?;
@@ -392,9 +299,7 @@ fn chain(path: &Path) -> Result<Vec<PathBuf>, BackupError> {
         chain.push((parent, Some(parent_chain)));
     }
     chain.reverse();
-    for (path, _) in &chain {
-        inspect(path)?;
-    }
+    for (path, _) in &chain { inspect(path)?; }
     Ok(chain.into_iter().map(|(path, _)| path).collect())
 }
 
@@ -416,45 +321,31 @@ fn replay(storage: &dyn StorageEngine, path: &Path, diff: bool) -> Result<Backup
             }
             Record::Document { id, data } => {
                 let collection = current.as_ref().ok_or_else(|| BackupError::Invalid("document before collection".into()))?;
-                let JsonValue::Object(data) = data else {
-                    return Err(BackupError::Invalid("document payload is not an object".into()));
-                };
+                let JsonValue::Object(data) = data else { return Err(BackupError::Invalid("document payload is not an object".into())); };
                 let document = json_object_to_document(&data).map_err(BackupError::Invalid)?;
                 batch.push(StorageMutation::insert(DocumentId::parse(id)?, Arc::new(document)));
                 summary.documents += 1;
-                if batch.len() >= RESTORE_BATCH {
-                    flush_batch(storage, Some(collection), &mut batch)?;
-                }
+                if batch.len() >= RESTORE_BATCH { flush_batch(storage, Some(collection), &mut batch)?; }
             }
             record @ (Record::Block { .. } | Record::Removed { .. }) => {
                 let (Record::Block { rows, raw, bytes } | Record::Removed { rows, raw, bytes }) = record else { unreachable!() };
                 let removal = matches!(record, Record::Removed { .. });
-                if raw > MAX_BLOCK_BYTES || bytes > MAX_BLOCK_BYTES {
-                    return Err(BackupError::Invalid("block too large".into()));
-                }
+                if raw > MAX_BLOCK_BYTES || bytes > MAX_BLOCK_BYTES { return Err(BackupError::Invalid("block too large".into())); }
                 let mut packed = vec![0u8; bytes as usize];
                 reader.read_exact(&mut packed)?;
                 let block = decode_block(&zstd::bulk::decompress(&packed, raw as usize)?)?;
-                if block.len() as u64 != rows {
-                    return Err(BackupError::Invalid("block row count does not match".into()));
-                }
+                if block.len() as u64 != rows { return Err(BackupError::Invalid("block row count does not match".into())); }
                 let collection = current.as_ref().ok_or_else(|| BackupError::Invalid("block before collection".into()))?;
                 if removal {
                     summary.removed += rows;
                     let mut tx = storage.begin()?;
-                    for (id, _) in block {
-                        if tx.get(collection, &id)?.is_some() {
-                            tx.delete(collection, &id, VersionPrecondition::Any)?;
-                        }
-                    }
+                    for (id, _) in block { if tx.get(collection, &id)?.is_some() { tx.delete(collection, &id, VersionPrecondition::Any)?; } }
                     tx.commit()?;
                 } else if diff {
                     summary.documents += rows;
                     let mut tx = storage.begin()?;
                     for (id, document) in block {
-                        if tx.get(collection, &id)?.is_some() {
-                            tx.replace(collection, &id, document, VersionPrecondition::Any)?;
-                        } else {
+                        if tx.get(collection, &id)?.is_some() { tx.replace(collection, &id, document, VersionPrecondition::Any)?; } else {
                             tx.insert(collection, id, document)?;
                         }
                     }
@@ -462,25 +353,18 @@ fn replay(storage: &dyn StorageEngine, path: &Path, diff: bool) -> Result<Backup
                 } else {
                     summary.documents += rows;
                     batch.extend(block.into_iter().map(|(id, document)| StorageMutation::insert(id, document)));
-                    if batch.len() >= RESTORE_ROWS {
-                        flush_batch(storage, current.as_ref(), &mut batch)?;
-                    }
+                    if batch.len() >= RESTORE_ROWS { flush_batch(storage, current.as_ref(), &mut batch)?; }
                 }
             }
             Record::Live { names } => {
                 flush_batch(storage, current.as_ref(), &mut batch)?;
                 let live = names.into_iter().collect::<BTreeSet<_>>();
                 let dropped = storage.read()?.collections()?.into_iter().filter(|collection| !is_virtual(collection.as_str()) && !live.contains(collection.as_str()));
-                for collection in dropped.collect::<Vec<_>>() {
-                    clear_collection(storage, &collection)?;
-                }
+                for collection in dropped.collect::<Vec<_>>() { clear_collection(storage, &collection)?; }
             }
             // The state restored, history is for restore_history.
             Record::History { .. } => flush_batch(storage, current.take().as_ref(), &mut batch)?,
-            Record::Events { rows, bytes, .. } => {
-                summary.events += rows;
-                std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?;
-            }
+            Record::Events { rows, bytes, .. } => { summary.events += rows; std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?; }
             Record::Timeline { bytes, .. } => { std::io::copy(&mut reader.by_ref().take(bytes), &mut std::io::sink())?; }
             Record::End { collections, documents, removed, events } => {
                 flush_batch(storage, current.as_ref(), &mut batch)?;
@@ -531,23 +415,15 @@ pub fn restore_history(storage: &dyn StorageEngine, path: &Path) -> Result<Backu
             let event = cursor.events.pop_front().expect("peeked");
             let document = event.document.ok_or_else(|| BackupError::Invalid("baseline event without document".into()))?;
             rows.push(StoredDocument::new(event.id, event.version, document)?);
-            if rows.len() == BLOCK_ROWS {
-                summary.events += rows.len() as u64;
-                writer.baseline(&cursor.collection, std::mem::take(&mut rows))?;
-            }
+            if rows.len() == BLOCK_ROWS { summary.events += rows.len() as u64; writer.baseline(&cursor.collection, std::mem::take(&mut rows))?; }
         }
-        if !rows.is_empty() {
-            summary.events += rows.len() as u64;
-            writer.baseline(&cursor.collection, rows)?;
-        }
+        if !rows.is_empty() { summary.events += rows.len() as u64; writer.baseline(&cursor.collection, rows)?; }
     }
     writer.start(record(floor))?;
     loop {
         let mut next = None::<u64>;
         for cursor in &mut cursors {
-            if let Some(event) = cursor.peek(&mut file)? {
-                next = Some(next.map_or(event.generation, |next| next.min(event.generation)));
-            }
+            if let Some(event) = cursor.peek(&mut file)? { next = Some(next.map_or(event.generation, |next| next.min(event.generation))); }
         }
         let Some(generation) = next else { break };
         let mut events = Vec::new();
@@ -568,22 +444,14 @@ pub fn restore_history(storage: &dyn StorageEngine, path: &Path) -> Result<Backu
             }
         }
     }
-    for path in &chain[1..] {
-        let applied = replay(storage, path, true)?;
-        summary.documents += applied.documents;
-        summary.removed += applied.removed;
-    }
+    for path in &chain[1..] { let applied = replay(storage, path, true)?; summary.documents += applied.documents; summary.removed += applied.removed; }
     summary.collections = storage.read()?.collections()?.len() as u64;
     renew_lineage(storage)?;
     Ok(summary)
 }
 
 /// The events of one collection, read block by block from the backup.
-struct Cursor {
-    collection: CollectionId,
-    blocks: std::collections::VecDeque<(u64, u64, u64)>,
-    events: std::collections::VecDeque<HistoryEvent>,
-}
+struct Cursor { collection: CollectionId, blocks: std::collections::VecDeque<(u64, u64, u64)>, events: std::collections::VecDeque<HistoryEvent> }
 
 impl Cursor {
     fn peek(&mut self, file: &mut BufReader<File>) -> Result<Option<&HistoryEvent>, BackupError> {
@@ -597,9 +465,7 @@ impl Cursor {
 
 /// The decompressed payload at (`offset`, `raw`, `bytes`).
 fn read_block(file: &mut BufReader<File>, (offset, raw, bytes): (u64, u64, u64)) -> Result<Vec<u8>, BackupError> {
-    if raw > MAX_BLOCK_BYTES || bytes > MAX_BLOCK_BYTES {
-        return Err(BackupError::Invalid("block too large".into()));
-    }
+    if raw > MAX_BLOCK_BYTES || bytes > MAX_BLOCK_BYTES { return Err(BackupError::Invalid("block too large".into())); }
     file.seek(SeekFrom::Start(offset))?;
     let mut packed = vec![0u8; bytes as usize];
     file.read_exact(&mut packed)?;
@@ -621,11 +487,7 @@ fn write_history(out: &mut impl Write, source: &dyn HistorySource) -> Result<u64
             }
             Ok(true)
         })?;
-        if !events.is_empty() {
-            write_events(out, &events)?;
-            written += events.len() as u64;
-            events.clear();
-        }
+        if !events.is_empty() { write_events(out, &events)?; written += events.len() as u64; events.clear(); }
     }
     let records = source.timeline()?.entries.iter().filter(|record| record.generation <= generation)
         .map(|record| (record.generation, record.millis, record.author.as_ref().map(|author| author.identity.to_string()), record.author.as_ref().and_then(|author| author.device.as_deref().map(str::to_owned))))
@@ -693,9 +555,7 @@ fn renew_lineage(storage: &dyn StorageEngine) -> Result<(), BackupError> {
     let mut document = Document::new();
     document.insert("lineage", Value::string(new_id()));
     let mut tx = storage.begin()?;
-    if tx.get(&collection, &id)?.is_some() {
-        tx.replace(&collection, &id, Arc::new(document), VersionPrecondition::Any)?;
-    } else {
+    if tx.get(&collection, &id)?.is_some() { tx.replace(&collection, &id, Arc::new(document), VersionPrecondition::Any)?; } else {
         tx.insert(&collection, id, Arc::new(document))?;
     }
     tx.commit()?;
@@ -821,50 +681,36 @@ fn decode_block(bytes: &[u8]) -> Result<Vec<(DocumentId, Arc<Document>)>, Backup
 
 fn clear_persistent(storage: &dyn StorageEngine) -> Result<(), BackupError> {
     let collections = storage.read()?.collections()?.into_iter().filter(|c| !is_virtual(c.as_str())).collect::<Vec<_>>();
-    for collection in collections {
-        clear_collection(storage, &collection)?;
-    }
+    for collection in collections { clear_collection(storage, &collection)?; }
     Ok(())
 }
 /// Removes every document of `collection`.
 fn clear_collection(storage: &dyn StorageEngine, collection: &CollectionId) -> Result<(), BackupError> {
     loop {
         let docs = storage.read()?.scan(collection, ScanOptions::default().with_limit(RESTORE_ROWS))?;
-        if docs.is_empty() {
-            return Ok(());
-        }
+        if docs.is_empty() { return Ok(()); }
         let mut tx = storage.begin()?;
-        for d in docs {
-            tx.delete(collection, d.id(), VersionPrecondition::Any)?;
-        }
+        for d in docs { tx.delete(collection, d.id(), VersionPrecondition::Any)?; }
         tx.commit()?;
     }
 }
-fn flush_batch( storage: &dyn StorageEngine, collection: Option<&CollectionId>, batch: &mut Vec<StorageMutation>, ) -> Result<(), BackupError> {
-    if batch.is_empty() {
-        return Ok(());
-    }
+fn flush_batch(storage: &dyn StorageEngine, collection: Option<&CollectionId>, batch: &mut Vec<StorageMutation>) -> Result<(), BackupError> {
+    if batch.is_empty() { return Ok(()); }
     let c = collection.ok_or_else(|| BackupError::Invalid("missing collection".into()))?;
     storage.apply_batch_atomic_summary(c, std::mem::take(batch))?;
     Ok(())
 }
-fn is_virtual(name: &str) -> bool {
-    vcollections::contains(name)
-}
+fn is_virtual(name: &str) -> bool { vcollections::contains(name) }
 fn open_reader(path: &Path) -> Result<BufReader<File>, BackupError> {
     let mut r = BufReader::new(File::open(path)?);
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic)?;
-    if &magic != MAGIC && &magic != MAGIC_V1 {
-        return Err(BackupError::Invalid("bad magic".into()));
-    }
+    if &magic != MAGIC && &magic != MAGIC_V1 { return Err(BackupError::Invalid("bad magic".into())); }
     Ok(r)
 }
 fn write_record(w: &mut impl Write, record: &Record) -> Result<(), BackupError> {
     let bytes = rmp_serde::to_vec_named(record).map_err(BackupError::Encode)?;
-    if bytes.len() > MAX_RECORD_BYTES {
-        return Err(BackupError::Invalid("record too large".into()));
-    }
+    if bytes.len() > MAX_RECORD_BYTES { return Err(BackupError::Invalid("record too large".into())); }
     w.write_all(&(bytes.len() as u32).to_be_bytes())?;
     w.write_all(&bytes)?;
     Ok(())
@@ -873,9 +719,7 @@ fn read_record(r: &mut impl Read) -> Result<Record, BackupError> {
     let mut h = [0u8; 4];
     r.read_exact(&mut h)?;
     let len = u32::from_be_bytes(h) as usize;
-    if len == 0 || len > MAX_RECORD_BYTES {
-        return Err(BackupError::Invalid(format!("invalid record length {len}")));
-    }
+    if len == 0 || len > MAX_RECORD_BYTES { return Err(BackupError::Invalid(format!("invalid record length {len}"))); }
     let mut b = vec![0u8; len];
     r.read_exact(&mut b)?;
     rmp_serde::from_slice(&b).map_err(BackupError::Decode)
@@ -885,7 +729,7 @@ fn read_record(r: &mut impl Read) -> Result<Record, BackupError> {
 mod tests {
     use super::*;
     use crate::storage::MemoryStorage;
-    #[test] fn round_trip() { let storage = MemoryStorage::new(); let c = CollectionId::parse("users").unwrap(); let mut tx = storage.begin().unwrap(); let mut d = Document::new(); d.insert("name", Value::string("Alice")); tx.insert(&c, DocumentId::from_test_label("a"), Arc::new(d)) .unwrap(); tx.commit().unwrap(); let p = std::env::temp_dir().join(format!("og-backup-{}.ogb", std::process::id())); let s = create( &storage, &p, BackupMetadata { created_at: 42, source: BackupSource { instance_id: "instance-test".into(), hostname: "test-host".into(), platform: "test-os".into(), arch: "test-arch".into(), core_version: "0.1.0".into(), }, }, ) .unwrap(); assert_eq!(s.documents, 1); let info = inspect(&p).unwrap(); assert_eq!(info.created_at, 42); assert_eq!(info.size_bytes, std::fs::metadata(&p).unwrap().len()); assert_eq!(info.source.instance_id, "instance-test"); let restored = MemoryStorage::new(); restore(&restored, &p, false).unwrap(); assert_eq!(restored.read().unwrap().count(&c).unwrap(), 1); let _ = std::fs::remove_file(p); }
+    #[test] fn round_trip() { let storage = MemoryStorage::new(); let c = CollectionId::parse("users").unwrap(); let mut tx = storage.begin().unwrap(); let mut d = Document::new(); d.insert("name", Value::string("Alice")); tx.insert(&c, DocumentId::from_test_label("a"), Arc::new(d)).unwrap(); tx.commit().unwrap(); let p = std::env::temp_dir().join(format!("og-backup-{}.ogb", std::process::id())); let s = create(&storage, &p, BackupMetadata { created_at: 42, source: BackupSource { instance_id: "instance-test".into(), hostname: "test-host".into(), platform: "test-os".into(), arch: "test-arch".into(), core_version: "0.1.0".into() } }).unwrap(); assert_eq!(s.documents, 1); let info = inspect(&p).unwrap(); assert_eq!(info.created_at, 42); assert_eq!(info.size_bytes, std::fs::metadata(&p).unwrap().len()); assert_eq!(info.source.instance_id, "instance-test"); let restored = MemoryStorage::new(); restore(&restored, &p, false).unwrap(); assert_eq!(restored.read().unwrap().count(&c).unwrap(), 1); let _ = std::fs::remove_file(p); }
     #[test] fn blocks_keep_types_missing_fields_and_unordered_ids() { let rows = (0..300u64).map(|row| { let mut d = Document::new(); d.insert("n", if row % 7 == 0 { Value::unsigned(u64::MAX - row) } else { Value::signed(-(row as i64) * 1000) }); if row % 3 != 0 { d.insert("s", Value::string(["a", "bé", ""][row as usize % 3])); } d.insert("f", if row % 5 == 0 { Value::Null } else { Value::float(row as f64 / 3.0).unwrap() }); d.insert("b", Value::bool(row % 2 == 0)); if row == 9 { let mut inner = Document::new(); inner.insert("k", Value::array([Value::signed(1), Value::string("x")])); d.insert("o", Value::object(inner)); } (DocumentId::from_bytes(((row * 7919) % 300 + 1).to_be_bytes().iter().chain(&[0u8; 8]).copied().collect::<Vec<_>>().try_into().unwrap()), Arc::new(d)) }).collect::<Vec<_>>(); for rows in [&rows[..], &rows[..1]] { assert_eq!(decode_block(&encode_block(rows)).unwrap(), rows.to_vec()); } }
     fn metadata() -> BackupMetadata { BackupMetadata { created_at: 1, source: BackupSource { instance_id: "i".into(), hostname: "h".into(), platform: "p".into(), arch: "a".into(), core_version: "0".into() } } }
     fn dump(storage: &dyn StorageEngine) -> Vec<(String, Vec<(DocumentId, Arc<Document>)>)> { let read = storage.read().unwrap(); read.collections().unwrap().into_iter().filter(|c| c.as_str() != LINEAGE).map(|c| (c.to_string(), read.scan(&c, ScanOptions::default()).unwrap().into_iter().map(|d| (*d.id(), d.shared_document())).collect::<Vec<_>>())).filter(|(_, rows)| !rows.is_empty()).collect() }

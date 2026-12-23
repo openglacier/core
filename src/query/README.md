@@ -1975,7 +1975,8 @@ A line starting with `.` sends a raw protocol operation (`.OPERATION [JSON paylo
 |---|---|
 | `.collections.list` | Lists collections, with `system`/`virtual` flags |
 | `.collections.list {"stats": true}` | Adds document counts |
-| `.storage.stats` | Storage backend, collection count, document count |
+| `.storage.stats` | Storage backend, documents, and on Glacier the bytes on disk: `segment_bytes` (live), `wal_bytes` (log in use), `history_bytes` (what the history or the backup journal adds), of which `history_moved_bytes` in `OGD_HISTORY_PATH` |
+| `.usage.get` | Stored bytes per Place: `database`, `files`, their `total` (what the storage limits count), `history` (null: none kept, or not sized yet) and `stored`, the total with it; `{"all": true}` for every Place, Owner, policy and pool |
 | `.backup.create {"name": "nightly"}` | Writes a consistent backup |
 | `.backup.inspect {"name": "nightly"}` | Reads backup metadata (format, version, counts, source host) |
 | `.backup.restore {"name": "nightly", "replace": true}` | Restores; `replace` drops existing data first |

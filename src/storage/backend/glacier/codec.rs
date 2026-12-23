@@ -7,9 +7,7 @@ use std::sync::Arc;
 
 use crate::{model::{Document, FieldPathSegment, Number, Value}, storage::{ProjectedValueRef, StorageError, StorageResult}};
 
-pub(super) fn corrupt(what: &str) -> StorageError {
-    StorageError::backend(format!("Glacier corrupt data: {what}"))
-}
+pub(super) fn corrupt(what: &str) -> StorageError { StorageError::backend(format!("Glacier corrupt data: {what}")) }
 
 /// Checksum over 8-byte words (multiply-rotate mix, final avalanche).
 #[must_use]
@@ -17,10 +15,7 @@ pub(super) fn checksum(bytes: &[u8]) -> u64 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut h = 0x2545_F491_4F6C_DD1D ^ (bytes.len() as u64).wrapping_mul(K);
     let mut words = bytes.chunks_exact(8);
-    for word in &mut words {
-        let w = u64::from_le_bytes(word.try_into().unwrap_or([0; 8]));
-        h = (h ^ w).wrapping_mul(K).rotate_left(29);
-    }
+    for word in &mut words { let w = u64::from_le_bytes(word.try_into().unwrap_or([0; 8])); h = (h ^ w).wrapping_mul(K).rotate_left(29); }
     let mut tail = [0u8; 8];
     let rest = words.remainder();
     tail[..rest.len()].copy_from_slice(rest);
@@ -35,25 +30,13 @@ pub(super) fn put_u32(out: &mut Vec<u8>, v: u32) { out.extend_from_slice(&v.to_l
 pub(super) fn put_u64(out: &mut Vec<u8>, v: u64) { out.extend_from_slice(&v.to_le_bytes()); }
 pub(super) fn put_u128(out: &mut Vec<u8>, v: u128) { out.extend_from_slice(&v.to_le_bytes()); }
 
-pub(super) fn put_var(out: &mut Vec<u8>, mut v: u64) {
-    while v >= 0x80 {
-        out.push((v as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
+pub(super) fn put_var(out: &mut Vec<u8>, mut v: u64) { while v >= 0x80 { out.push((v as u8) | 0x80); v >>= 7; } out.push(v as u8); }
 
-pub(super) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    put_var(out, bytes.len() as u64);
-    out.extend_from_slice(bytes);
-}
+pub(super) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) { put_var(out, bytes.len() as u64); out.extend_from_slice(bytes); }
 
 /// Bounds-checked little-endian reader over borrowed bytes.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
+pub(super) struct Reader<'a> { bytes: &'a [u8], pos: usize }
 
 impl<'a> Reader<'a> {
     pub(super) const fn new(bytes: &'a [u8]) -> Self { Self { bytes, pos: 0 } }
@@ -74,28 +57,15 @@ impl<'a> Reader<'a> {
 
     pub(super) fn var(&mut self) -> StorageResult<u64> {
         let mut value = 0u64;
-        for shift in (0..64).step_by(7) {
-            let byte = self.u8()?;
-            value |= u64::from(byte & 0x7F) << shift;
-            if byte < 0x80 {
-                return Ok(value);
-            }
-        }
+        for shift in (0..64).step_by(7) { let byte = self.u8()?; value |= u64::from(byte & 0x7F) << shift; if byte < 0x80 { return Ok(value); } }
         Err(corrupt("varint overflow"))
     }
 
-    pub(super) fn len(&mut self) -> StorageResult<usize> {
-        usize::try_from(self.var()?).map_err(|_| corrupt("length"))
-    }
+    pub(super) fn len(&mut self) -> StorageResult<usize> { usize::try_from(self.var()?).map_err(|_| corrupt("length")) }
 
-    pub(super) fn bytes(&mut self) -> StorageResult<&'a [u8]> {
-        let len = self.len()?;
-        self.take(len)
-    }
+    pub(super) fn bytes(&mut self) -> StorageResult<&'a [u8]> { let len = self.len()?; self.take(len) }
 
-    pub(super) fn str(&mut self) -> StorageResult<&'a str> {
-        std::str::from_utf8(self.bytes()?).map_err(|_| corrupt("utf-8"))
-    }
+    pub(super) fn str(&mut self) -> StorageResult<&'a str> { std::str::from_utf8(self.bytes()?).map_err(|_| corrupt("utf-8")) }
 }
 
 const V_NULL: u8 = 0;
@@ -122,13 +92,7 @@ pub(super) fn encode_value(out: &mut Vec<u8>, value: &Value) {
         Value::Number(Number::Unsigned(v)) => { out.push(V_UNSIGNED); put_var(out, *v); }
         Value::Number(Number::Float(v)) => { out.push(V_FLOAT); put_u64(out, v.to_bits()); }
         Value::String(v) => { out.push(V_STRING); put_bytes(out, v.as_bytes()); }
-        Value::Array(items) => {
-            out.push(V_ARRAY);
-            put_var(out, items.len() as u64);
-            for item in items.iter() {
-                encode_value(out, item);
-            }
-        }
+        Value::Array(items) => { out.push(V_ARRAY); put_var(out, items.len() as u64); for item in items.iter() { encode_value(out, item); } }
         Value::Object(document) => { out.push(V_OBJECT); encode_document(out, document); }
         Value::Date(days) => { out.push(V_DATE); put_var(out, zigzag(*days)); }
         Value::Timestamp(millis) => { out.push(V_TIMESTAMP); put_var(out, zigzag(*millis)); }
@@ -137,10 +101,7 @@ pub(super) fn encode_value(out: &mut Vec<u8>, value: &Value) {
 
 pub(super) fn encode_document(out: &mut Vec<u8>, document: &Document) {
     put_var(out, document.len() as u64);
-    for (name, value) in document.iter() {
-        put_bytes(out, name.as_str().as_bytes());
-        encode_value(out, value);
-    }
+    for (name, value) in document.iter() { put_bytes(out, name.as_str().as_bytes()); encode_value(out, value); }
 }
 
 const MAX_NESTING: usize = 256;
@@ -148,9 +109,7 @@ const MAX_NESTING: usize = 256;
 pub(super) fn decode_value(reader: &mut Reader<'_>) -> StorageResult<Value> { decode_value_at(reader, 0) }
 
 fn decode_value_at(reader: &mut Reader<'_>, depth: usize) -> StorageResult<Value> {
-    if depth > MAX_NESTING {
-        return Err(corrupt("nesting too deep"));
-    }
+    if depth > MAX_NESTING { return Err(corrupt("nesting too deep")); }
     Ok(match reader.u8()? {
         V_NULL => Value::Null,
         V_FALSE => Value::Bool(false),
@@ -162,9 +121,7 @@ fn decode_value_at(reader: &mut Reader<'_>, depth: usize) -> StorageResult<Value
         V_ARRAY => {
             let len = reader.len()?;
             let mut items = Vec::with_capacity(len.min(reader.remaining()));
-            for _ in 0..len {
-                items.push(decode_value_at(reader, depth + 1)?);
-            }
+            for _ in 0..len { items.push(decode_value_at(reader, depth + 1)?); }
             Value::Array(Arc::from(items))
         }
         V_OBJECT => Value::Object(Arc::new(decode_document_at(reader, depth + 1)?)),
@@ -177,13 +134,7 @@ fn decode_value_at(reader: &mut Reader<'_>, depth: usize) -> StorageResult<Value
 pub(super) fn decode_document(reader: &mut Reader<'_>) -> StorageResult<Document> { decode_document_at(reader, 0) }
 
 /// Moves `reader` past one encoded document, decoding none of it.
-pub(super) fn skip_document(reader: &mut Reader<'_>) -> StorageResult<()> {
-    for _ in 0..reader.len()? {
-        reader.bytes()?;
-        skip_value(reader, 1)?;
-    }
-    Ok(())
-}
+pub(super) fn skip_document(reader: &mut Reader<'_>) -> StorageResult<()> { for _ in 0..reader.len()? { reader.bytes()?; skip_value(reader, 1)?; } Ok(()) }
 
 /// Whether the encoded document at `reader` holds each top-level field of `fields` as that text, read without
 /// decoding it (`reader` is a copy: the caller's stays where it was).
@@ -202,25 +153,14 @@ pub(super) fn document_holds(mut reader: Reader<'_>, fields: &[(String, String)]
 
 /// Moves `reader` past one encoded value.
 fn skip_value(reader: &mut Reader<'_>, depth: usize) -> StorageResult<()> {
-    if depth > MAX_NESTING {
-        return Err(corrupt("nesting too deep"));
-    }
+    if depth > MAX_NESTING { return Err(corrupt("nesting too deep")); }
     match reader.u8()? {
         V_NULL | V_FALSE | V_TRUE => {}
         V_SIGNED | V_UNSIGNED | V_DATE | V_TIMESTAMP => { reader.var()?; }
         V_FLOAT => { reader.take(8)?; }
         V_STRING => { reader.bytes()?; }
-        V_ARRAY => {
-            for _ in 0..reader.len()? {
-                skip_value(reader, depth + 1)?;
-            }
-        }
-        V_OBJECT => {
-            for _ in 0..reader.len()? {
-                reader.bytes()?;
-                skip_value(reader, depth + 1)?;
-            }
-        }
+        V_ARRAY => { for _ in 0..reader.len()? { skip_value(reader, depth + 1)?; } }
+        V_OBJECT => { for _ in 0..reader.len()? { reader.bytes()?; skip_value(reader, depth + 1)?; } }
         _ => return Err(corrupt("value tag")),
     }
     Ok(())
@@ -233,15 +173,11 @@ fn skip_value(reader: &mut Reader<'_>, depth: usize) -> StorageResult<()> {
 pub(super) fn value_at_path<'a>(bytes: &'a [u8], path: &[FieldPathSegment]) -> StorageResult<Option<ProjectedValueRef<'a>>> {
     let mut reader = Reader::new(bytes);
     'segments: for segment in path {
-        if reader.u8()? != V_OBJECT {
-            return Ok(None);
-        }
+        if reader.u8()? != V_OBJECT { return Ok(None); }
         for _ in 0..reader.len()? {
             // Names compare as bytes: a valid UTF-8 name equals the segment
             // only if its bytes do.
-            if reader.bytes()? == segment.as_str().as_bytes() {
-                continue 'segments;
-            }
+            if reader.bytes()? == segment.as_str().as_bytes() { continue 'segments; }
             skip_value(&mut reader, 1)?;
         }
         return Ok(None);
@@ -264,12 +200,7 @@ pub(super) fn decode_document_fields(reader: &mut Reader<'_>, fields: &[String])
     let mut document = Document::new();
     for _ in 0..reader.len()? {
         let name = reader.str()?;
-        if fields.iter().any(|field| field == name) {
-            let value = decode_value_at(reader, 0)?;
-            document.insert(name, value);
-        } else {
-            skip_value(reader, 1)?;
-        }
+        if fields.iter().any(|field| field == name) { let value = decode_value_at(reader, 0)?; document.insert(name, value); } else { skip_value(reader, 1)?; }
     }
     Ok(document)
 }
@@ -277,11 +208,7 @@ pub(super) fn decode_document_fields(reader: &mut Reader<'_>, fields: &[String])
 fn decode_document_at(reader: &mut Reader<'_>, depth: usize) -> StorageResult<Document> {
     let len = reader.len()?;
     let mut document = Document::new();
-    for _ in 0..len {
-        let name = reader.str()?;
-        let value = decode_value_at(reader, depth)?;
-        document.insert(name, value);
-    }
+    for _ in 0..len { let name = reader.str()?; let value = decode_value_at(reader, depth)?; document.insert(name, value); }
     Ok(document)
 }
 

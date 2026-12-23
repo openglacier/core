@@ -258,9 +258,7 @@ fn code(text: &str) -> String {
 }
 
 /// The shape of a text: a digit is `9`, a letter `A`, anything else itself, at most 32 characters.
-fn shape(text: &str) -> String {
-    text.chars().take(32).map(|c| if c.is_ascii_digit() { '9' } else if c.is_alphabetic() { 'A' } else { c }).collect()
-}
+fn shape(text: &str) -> String { text.chars().take(32).map(|c| if c.is_ascii_digit() { '9' } else if c.is_alphabetic() { 'A' } else { c }).collect() }
 
 const CODE_WORDS: &[&str] = &["code", "id", "ref", "réf", "reference", "référence", "numero", "numéro", "num", "no", "siret", "siren", "cp", "postal", "zip", "tel", "téléphone", "phone", "iban", "compte", "account"];
 const OBJECT_WORDS: &[&str] = &["client", "customer", "fournisseur", "supplier", "vendor", "article", "produit", "product", "item", "sku", "societe", "société", "company", "entite", "entité", "entity", "site", "magasin", "store", "agence", "branch", "salarie", "salarié", "employee", "matricule", "projet", "project", "commande", "order", "facture", "invoice"];

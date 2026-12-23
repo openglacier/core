@@ -78,15 +78,8 @@ fn wrap(line: &str, width: usize) -> Vec<String> {
     let (mut row, mut used) = (String::new(), 0);
     for word in line.split_inclusive(' ') {
         let (whole, bare) = (text_width(word), text_width(word.trim_end_matches(' ')));
-        if used + bare > width && used > 0 && bare <= width {
-            rows.push(std::mem::take(&mut row));
-            used = 0;
-        }
-        if used + bare <= width {
-            row.push_str(word);
-            used += whole;
-            continue;
-        }
+        if used + bare > width && used > 0 && bare <= width { rows.push(std::mem::take(&mut row)); used = 0; }
+        if used + bare <= width { row.push_str(word); used += whole; continue; }
         for character in word.chars() {
             let columns = char_width(character);
             if used + columns > width && used > 0 {
@@ -107,9 +100,7 @@ fn wrap(line: &str, width: usize) -> Vec<String> {
 pub(super) struct Buffer { width: u16, height: u16, cells: Vec<Cell>, cursor: Option<(u16, u16)> }
 
 impl Buffer {
-    pub fn new(width: u16, height: u16) -> Self {
-        Self { width, height, cells: vec![Cell::BLANK; usize::from(width) * usize::from(height)], cursor: None }
-    }
+    pub fn new(width: u16, height: u16) -> Self { Self { width, height, cells: vec![Cell::BLANK; usize::from(width) * usize::from(height)], cursor: None } }
 
     pub fn area(&self) -> Rect { Rect { x: 0, y: 0, width: self.width, height: self.height } }
 
@@ -139,23 +130,15 @@ impl Buffer {
     pub fn line(&mut self, area: Rect, pieces: &[(&str, Style)]) {
         if area.height == 0 { return; }
         let mut x = 0;
-        for (text, style) in pieces {
-            x += self.text(area.x + x, area.y, area.width - x, text, 0, *style);
-        }
+        for (text, style) in pieces { x += self.text(area.x + x, area.y, area.width - x, text, 0, *style); }
     }
 
     /// A border around `area`, `title` on its top edge.
     pub fn block(&mut self, area: Rect, title: &str, style: Style) {
         if area.width < 2 || area.height < 2 { return; }
         let (right, bottom) = (area.x + area.width - 1, area.y + area.height - 1);
-        for x in area.x + 1..right {
-            self.set(x, area.y, Cell { symbol: '─', style });
-            self.set(x, bottom, Cell { symbol: '─', style });
-        }
-        for y in area.y + 1..bottom {
-            self.set(area.x, y, Cell { symbol: '│', style });
-            self.set(right, y, Cell { symbol: '│', style });
-        }
+        for x in area.x + 1..right { self.set(x, area.y, Cell { symbol: '─', style }); self.set(x, bottom, Cell { symbol: '─', style }); }
+        for y in area.y + 1..bottom { self.set(area.x, y, Cell { symbol: '│', style }); self.set(right, y, Cell { symbol: '│', style }); }
         for (x, y, symbol) in [(area.x, area.y, '┌'), (right, area.y, '┐'), (area.x, bottom, '└'), (right, bottom, '┘')] {
             self.set(x, y, Cell { symbol, style });
         }
@@ -168,9 +151,7 @@ impl Buffer {
         if area.width == 0 || area.height == 0 { return; }
         let rows: Vec<std::borrow::Cow<'a, str>> = if wrapped {
             lines.into_iter().flat_map(|line| wrap(line, usize::from(area.width))).map(std::borrow::Cow::Owned).collect()
-        } else {
-            lines.into_iter().map(std::borrow::Cow::Borrowed).collect()
-        };
+        } else { lines.into_iter().map(std::borrow::Cow::Borrowed).collect() };
         let height = usize::from(area.height);
         let first = top.unwrap_or_else(|| rows.len().saturating_sub(height)).min(rows.len());
         for (index, row) in rows[first..].iter().take(height).enumerate() {
@@ -199,9 +180,7 @@ impl Screen {
                 let index = usize::from(y) * usize::from(frame.width) + usize::from(x);
                 let cell = frame.cells[index];
                 // A wide character and the cell it covers change together: comparing cells is enough.
-                if cell == Cell::TAIL || shown.as_ref().is_some_and(|shown| shown.cells[index] == cell) {
-                    continue;
-                }
+                if cell == Cell::TAIL || shown.as_ref().is_some_and(|shown| shown.cells[index] == cell) { continue; }
                 if at != Some((x, y)) { write!(self.out, "{}", move_to(x, y))?; }
                 if cell.style != style {
                     write!(self.out, "{RESET}{}{}", if cell.style.bold { BOLD } else { "" }, if cell.style.reversed { REVERSE } else { "" })?;

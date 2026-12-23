@@ -1,27 +1,15 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 //! Encrypted portable identity credentials.
 
-use std::{
-    error::Error,
-    fmt::{self, Formatter},
-    fs::{self},
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::{ error::Error, fmt::{self, Formatter}, fs::{self}, io::{self, Write}, path::{Path, PathBuf} };
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    KeyInit, XChaCha20Poly1305, XNonce,
-};
+use chacha20poly1305::{ aead::{Aead, Payload}, KeyInit, XChaCha20Poly1305, XNonce };
 use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use getrandom::fill;
 
-use crate::{
-    helpers::{decode_base64, encode_base64},
-    storage::UuidV7Generator,
-};
+use crate::{ helpers::{decode_base64, encode_base64}, storage::UuidV7Generator };
 
 const FILE_VERSION: u16 = 2;
 const KDF: &str = "argon2id";
@@ -36,42 +24,22 @@ const ARGON_ITERATIONS: u32 = 3;
 const ARGON_LANES: u32 = 1;
 
 #[derive(Clone)]
-pub struct IdentityCredential {
-    pub identity_id: String,
-    pub device_id: String,
-    pub public_key: String,
-    seed: [u8; 32],
-}
+pub struct IdentityCredential { pub identity_id: String, pub device_id: String, pub public_key: String, seed: [u8; 32] }
 
 impl fmt::Debug for IdentityCredential {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IdentityCredential")
-            .field("identity_id", &self.identity_id)
-            .field("device_id", &self.device_id)
-            .field("public_key", &self.public_key)
-            .field("seed", &"[REDACTED]")
-            .finish()
+        f.debug_struct("IdentityCredential").field("identity_id", &self.identity_id).field("device_id", &self.device_id).field("public_key", &self.public_key)
+            .field("seed", &"[REDACTED]").finish()
     }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IdentityPayload {
-    identity_id: String,
-    device_id: String,
-    private_key: String,
-}
+struct IdentityPayload { identity_id: String, device_id: String, private_key: String }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EncryptedIdentityFile {
-    version: u16,
-    kdf: String,
-    aead: String,
-    salt: String,
-    nonce: String,
-    ciphertext: String,
-}
+struct EncryptedIdentityFile { version: u16, kdf: String, aead: String, salt: String, nonce: String, ciphertext: String }
 
 crate::helpers::described! {
 #[derive(Debug)]
@@ -87,25 +55,15 @@ pub enum IdentityFileError {
 }
 
 impl Error for IdentityFileError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            Self::Json(error) => Some(error),
-            _ => None,
-        }
-    }
+    fn source(&self) -> Option<&(dyn Error + 'static)> { match self { Self::Io(error) => Some(error), Self::Json(error) => Some(error), _ => None } }
 }
 
 impl From<io::Error> for IdentityFileError {
-    fn from(value: io::Error) -> Self {
-        Self::Io(value)
-    }
+    fn from(value: io::Error) -> Self { Self::Io(value) }
 }
 
 impl From<serde_json::Error> for IdentityFileError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::Json(value)
-    }
+    fn from(value: serde_json::Error) -> Self { Self::Json(value) }
 }
 
 impl IdentityCredential {
@@ -123,35 +81,23 @@ impl IdentityCredential {
         let mut seed = [0u8; 32];
         random_bytes(&mut seed)?;
         let signing = SigningKey::from_bytes(&seed);
-        let mut spki = vec![
-            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-        ];
+        let mut spki = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
         spki.extend_from_slice(&signing.verifying_key().to_bytes());
-        Ok(Self {
-            identity_id,
-            device_id,
-            public_key: encode_base64(&spki),
-            seed,
-        })
+        Ok(Self { identity_id, device_id, public_key: encode_base64(&spki), seed })
     }
 
     #[must_use]
-    pub fn sign_base64(&self, message: &[u8]) -> String {
-        encode_base64(&SigningKey::from_bytes(&self.seed).sign(message).to_bytes())
-    }
+    pub fn sign_base64(&self, message: &[u8]) -> String { encode_base64(&SigningKey::from_bytes(&self.seed).sign(message).to_bytes()) }
 }
 
-pub fn load(path: &Path, password: &[u8]) -> Result<IdentityCredential, IdentityFileError> {
-    let bytes = fs::read(path)?;
-    decrypt_bytes(&bytes, password)
-}
+pub fn load(path: &Path, password: &[u8]) -> Result<IdentityCredential, IdentityFileError> { let bytes = fs::read(path)?; decrypt_bytes(&bytes, password) }
 
-pub fn save( path: &Path, credential: &IdentityCredential, password: &[u8], ) -> Result<(), IdentityFileError> {
+pub fn save(path: &Path, credential: &IdentityCredential, password: &[u8]) -> Result<(), IdentityFileError> {
     let bytes = encrypt_bytes(credential, password)?;
     write_private(path, &bytes)
 }
 
-pub fn stage( destination: &Path, credential: &IdentityCredential, password: &[u8], ) -> Result<PathBuf, IdentityFileError> {
+pub fn stage(destination: &Path, credential: &IdentityCredential, password: &[u8]) -> Result<PathBuf, IdentityFileError> {
     let mut staged = destination.as_os_str().to_os_string();
     staged.push(".next");
     let staged = PathBuf::from(staged);
@@ -159,15 +105,10 @@ pub fn stage( destination: &Path, credential: &IdentityCredential, password: &[u
     Ok(staged)
 }
 
-pub fn commit(staged: &Path, destination: &Path) -> Result<(), IdentityFileError> {
-    fs::rename(staged, destination)?;
-    Ok(())
-}
+pub fn commit(staged: &Path, destination: &Path) -> Result<(), IdentityFileError> { fs::rename(staged, destination)?; Ok(()) }
 
-pub fn encrypt_bytes( credential: &IdentityCredential, password: &[u8], ) -> Result<Vec<u8>, IdentityFileError> {
-    if password.len() < MIN_PASSWORD_BYTES {
-        return Err(IdentityFileError::WeakPassword);
-    }
+pub fn encrypt_bytes(credential: &IdentityCredential, password: &[u8]) -> Result<Vec<u8>, IdentityFileError> {
+    if password.len() < MIN_PASSWORD_BYTES { return Err(IdentityFileError::WeakPassword); }
     let mut salt = [0u8; SALT_BYTES];
     let mut nonce = [0u8; NONCE_BYTES];
     random_bytes(&mut salt)?;
@@ -177,18 +118,11 @@ pub fn encrypt_bytes( credential: &IdentityCredential, password: &[u8], ) -> Res
         identity_id: credential.identity_id.clone(),
         device_id: credential.device_id.clone(),
         private_key: encode_base64(&credential.seed),
-    })
-    .map_err(|_| IdentityFileError::Crypto)?;
-    let ciphertext = XChaCha20Poly1305::new_from_slice(&key)
-        .map_err(|_| IdentityFileError::Crypto)?
-        .encrypt(
+    }).map_err(|_| IdentityFileError::Crypto)?;
+    let ciphertext = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| IdentityFileError::Crypto)?.encrypt(
             &XNonce::from(nonce),
-            Payload {
-                msg: &plaintext,
-                aad: AAD,
-            },
-        )
-        .map_err(|_| IdentityFileError::Crypto)?;
+            Payload { msg: &plaintext, aad: AAD },
+        ).map_err(|_| IdentityFileError::Crypto)?;
     Ok(serde_json::to_vec_pretty(&EncryptedIdentityFile {
         version: FILE_VERSION,
         kdf: KDF.to_owned(),
@@ -199,100 +133,57 @@ pub fn encrypt_bytes( credential: &IdentityCredential, password: &[u8], ) -> Res
     })?)
 }
 
-pub fn decrypt_bytes( bytes: &[u8], password: &[u8], ) -> Result<IdentityCredential, IdentityFileError> {
+pub fn decrypt_bytes(bytes: &[u8], password: &[u8]) -> Result<IdentityCredential, IdentityFileError> {
     let envelope: EncryptedIdentityFile = serde_json::from_slice(bytes)?;
     validate_envelope(&envelope)?;
     let salt = decode_fixed::<SALT_BYTES>(&envelope.salt, "invalid salt")?;
     let nonce = decode_fixed::<NONCE_BYTES>(&envelope.nonce, "invalid nonce")?;
-    let ciphertext = decode_base64(&envelope.ciphertext)
-        .map_err(|_| IdentityFileError::InvalidFormat("invalid ciphertext"))?;
+    let ciphertext = decode_base64(&envelope.ciphertext).map_err(|_| IdentityFileError::InvalidFormat("invalid ciphertext"))?;
     let key = derive_key(password, &salt)?;
-    let plaintext = XChaCha20Poly1305::new_from_slice(&key)
-        .map_err(|_| IdentityFileError::Crypto)?
-        .decrypt(
+    let plaintext = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| IdentityFileError::Crypto)?.decrypt(
             &XNonce::from(nonce),
-            Payload {
-                msg: &ciphertext,
-                aad: AAD,
-            },
-        )
-        .map_err(|_| IdentityFileError::InvalidPassword)?;
-    let payload: IdentityPayload = rmp_serde::from_slice(&plaintext)
-        .map_err(|_| IdentityFileError::InvalidFormat("invalid encrypted payload"))?;
+            Payload { msg: &ciphertext, aad: AAD },
+        ).map_err(|_| IdentityFileError::InvalidPassword)?;
+    let payload: IdentityPayload = rmp_serde::from_slice(&plaintext).map_err(|_| IdentityFileError::InvalidFormat("invalid encrypted payload"))?;
     let seed = decode_fixed::<32>(&payload.private_key, "invalid private key")?;
     let signing = SigningKey::from_bytes(&seed);
-    let mut spki = vec![
-        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-    ];
+    let mut spki = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
     spki.extend_from_slice(&signing.verifying_key().to_bytes());
-    Ok(IdentityCredential {
-        identity_id: payload.identity_id,
-        device_id: payload.device_id,
-        public_key: encode_base64(&spki),
-        seed,
-    })
+    Ok(IdentityCredential { identity_id: payload.identity_id, device_id: payload.device_id, public_key: encode_base64(&spki), seed })
 }
 
 fn validate_envelope(file: &EncryptedIdentityFile) -> Result<(), IdentityFileError> {
-    if file.version != FILE_VERSION {
-        return Err(IdentityFileError::InvalidFormat("unsupported version"));
-    }
-    if file.kdf != KDF {
-        return Err(IdentityFileError::InvalidFormat("unsupported KDF"));
-    }
-    if file.aead != AEAD {
-        return Err(IdentityFileError::InvalidFormat("unsupported cipher"));
-    }
+    if file.version != FILE_VERSION { return Err(IdentityFileError::InvalidFormat("unsupported version")); }
+    if file.kdf != KDF { return Err(IdentityFileError::InvalidFormat("unsupported KDF")); }
+    if file.aead != AEAD { return Err(IdentityFileError::InvalidFormat("unsupported cipher")); }
     Ok(())
 }
 
 fn derive_key(password: &[u8], salt: &[u8]) -> Result<[u8; KEY_BYTES], IdentityFileError> {
-    let params = Params::new(
-        ARGON_MEMORY_KIB,
-        ARGON_ITERATIONS,
-        ARGON_LANES,
-        Some(KEY_BYTES),
-    )
-    .map_err(|_| IdentityFileError::Crypto)?;
+    let params = Params::new(ARGON_MEMORY_KIB, ARGON_ITERATIONS, ARGON_LANES, Some(KEY_BYTES)).map_err(|_| IdentityFileError::Crypto)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = [0u8; KEY_BYTES];
-    argon
-        .hash_password_into(password, salt, &mut key)
-        .map_err(|_| IdentityFileError::Crypto)?;
+    argon.hash_password_into(password, salt, &mut key).map_err(|_| IdentityFileError::Crypto)?;
     Ok(key)
 }
 
-fn decode_fixed<const N: usize>( value: &str, message: &'static str, ) -> Result<[u8; N], IdentityFileError> {
-    decode_base64(value)
-        .map_err(|_| IdentityFileError::InvalidFormat(message))?
-        .try_into()
-        .map_err(|_| IdentityFileError::InvalidFormat(message))
+fn decode_fixed<const N: usize>(value: &str, message: &'static str) -> Result<[u8; N], IdentityFileError> {
+    decode_base64(value).map_err(|_| IdentityFileError::InvalidFormat(message))?.try_into().map_err(|_| IdentityFileError::InvalidFormat(message))
 }
 
-fn random_bytes(output: &mut [u8]) -> Result<(), IdentityFileError> {
-    fill(output).map_err(|_| IdentityFileError::RandomGenerationFailed)?;
-    Ok(())
-}
+fn random_bytes(output: &mut [u8]) -> Result<(), IdentityFileError> { fill(output).map_err(|_| IdentityFileError::RandomGenerationFailed)?; Ok(()) }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityFileError> {
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) { fs::create_dir_all(parent)?; }
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+    { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
+    { use std::os::unix::fs::PermissionsExt; fs::set_permissions(path, fs::Permissions::from_mode(0o600))?; }
     Ok(())
 }
 
@@ -300,6 +191,6 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), IdentityFileError> {
 mod tests {
     use super::*;
 
-    #[test] fn encrypted_identity_round_trips() { let identity = IdentityCredential::generate().unwrap(); let bytes = encrypt_bytes(&identity, b"correct horse battery staple").unwrap(); let decoded = decrypt_bytes(&bytes, b"correct horse battery staple").unwrap(); assert_eq!(decoded.identity_id, identity.identity_id); assert_eq!(decoded.device_id, identity.device_id); assert_eq!(decoded.public_key, identity.public_key); assert_eq!( decoded.sign_base64(b"challenge"), identity.sign_base64(b"challenge") ); }
-    #[test] fn wrong_password_is_rejected() { let identity = IdentityCredential::generate().unwrap(); let bytes = encrypt_bytes(&identity, b"good password").unwrap(); assert!(matches!( decrypt_bytes(&bytes, b"bad password"), Err(IdentityFileError::InvalidPassword) )); }
+    #[test] fn encrypted_identity_round_trips() { let identity = IdentityCredential::generate().unwrap(); let bytes = encrypt_bytes(&identity, b"correct horse battery staple").unwrap(); let decoded = decrypt_bytes(&bytes, b"correct horse battery staple").unwrap(); assert_eq!(decoded.identity_id, identity.identity_id); assert_eq!(decoded.device_id, identity.device_id); assert_eq!(decoded.public_key, identity.public_key); assert_eq!(decoded.sign_base64(b"challenge"), identity.sign_base64(b"challenge")); }
+    #[test] fn wrong_password_is_rejected() { let identity = IdentityCredential::generate().unwrap(); let bytes = encrypt_bytes(&identity, b"good password").unwrap(); assert!(matches!(decrypt_bytes(&bytes, b"bad password"), Err(IdentityFileError::InvalidPassword))); }
 }

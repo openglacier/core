@@ -115,9 +115,7 @@ impl ValueIndex {
             if score > slot.score { slot.score = score; slot.matched = matched; }
         };
         let mut candidates = BTreeSet::new();
-        for word in &request {
-            if let Some(list) = self.by_any.get(word) { candidates.extend(list.iter().copied()); }
-        }
+        for word in &request { if let Some(list) = self.by_any.get(word) { candidates.extend(list.iter().copied()); } }
         for index in candidates {
             let entry = &self.entries[index];
             // The whole label, then the whole code, as words of the request; without a distinctive word in it (« Famille
@@ -148,10 +146,7 @@ impl ValueIndex {
             if word.len() < 5 || self.by_any.contains_key(word) || STOP.contains(&word.as_str()) || self.common.contains(word) { continue; }
             for (known, list) in &self.by_word {
                 if list.len() > 8 || !near(word, known) { continue; }
-                for &index in list {
-                    let entry = &self.entries[index];
-                    if self.hinted(entry, &request, at, 1) { keep(entry, 0.6, word.clone()); }
-                }
+                for &index in list { let entry = &self.entries[index]; if self.hinted(entry, &request, at, 1) { keep(entry, 0.6, word.clone()); } }
             }
         }
         let mut found: Vec<ValueMatch> = best.into_values().filter(|value| value.score >= floor).collect();

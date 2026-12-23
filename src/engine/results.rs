@@ -30,14 +30,10 @@ pub struct Rows {
 
 impl Rows {
     #[must_use]
-    pub fn new(streamed: bool) -> Self {
-        Self { streamed, ..Self::default() }
-    }
+    pub fn new(streamed: bool) -> Self { Self { streamed, ..Self::default() } }
 
     #[must_use]
-    pub fn with_statistics(self, statistics: Option<serde_json::Value>) -> Self {
-        Self { statistics, ..self }
-    }
+    pub fn with_statistics(self, statistics: Option<serde_json::Value>) -> Self { Self { statistics, ..self } }
 
     /// Adds a streamed row unless the rows would pass `limit` bytes (`false`: too big to keep).
     pub fn push(&mut self, id: Option<DocumentId>, document: Document, limit: usize) -> bool {
@@ -61,9 +57,7 @@ fn json_bytes(value: &serde_json::Value) -> usize {
     }
 }
 
-fn document_bytes(document: &Document) -> usize {
-    document.iter().map(|(name, value)| 48 + name.as_str().len() + value_bytes(value)).sum()
-}
+fn document_bytes(document: &Document) -> usize { document.iter().map(|(name, value)| 48 + name.as_str().len() + value_bytes(value)).sum() }
 
 fn value_bytes(value: &Value) -> usize {
     match value {
@@ -99,11 +93,7 @@ enum Slot { Running(Arc<Flight>), Kept(Kept) }
 struct State { slots: HashMap<String, Slot>, stats: ResultStats }
 
 #[derive(Debug)]
-pub struct Results {
-    max_bytes: usize,
-    governor: MemoryGovernor,
-    state: Mutex<State>,
-}
+pub struct Results { max_bytes: usize, governor: MemoryGovernor, state: Mutex<State> }
 
 /// What a reader does with its read.
 #[derive(Debug)]
@@ -123,29 +113,18 @@ pub struct Lead<'a> { results: &'a Results, key: Option<String>, flight: Arc<Fli
 impl Results {
     /// Rows within `max_bytes` (0: nothing is kept nor shared).
     #[must_use]
-    pub fn new(max_bytes: usize, governor: MemoryGovernor) -> Self {
-        Self { max_bytes, governor, state: Mutex::default() }
-    }
+    pub fn new(max_bytes: usize, governor: MemoryGovernor) -> Self { Self { max_bytes, governor, state: Mutex::default() } }
 
     /// The largest rows one read keeps.
     #[must_use]
-    pub fn entry_limit(&self) -> usize {
-        self.max_bytes / 4
-    }
+    pub fn entry_limit(&self) -> usize { self.max_bytes / 4 }
 
     pub fn begin(&self, key: String) -> Lookup<'_> {
-        if self.max_bytes == 0 {
-            return Lookup::Run;
-        }
+        if self.max_bytes == 0 { return Lookup::Run; }
         let flight = {
             let mut state = lock_unpoisoned(&self.state);
             match state.slots.get_mut(&key) {
-                Some(Slot::Kept(kept)) => {
-                    kept.used = Instant::now();
-                    let rows = Arc::clone(&kept.rows);
-                    state.stats.hits += 1;
-                    return Lookup::Hit(rows);
-                }
+                Some(Slot::Kept(kept)) => { kept.used = Instant::now(); let rows = Arc::clone(&kept.rows); state.stats.hits += 1; return Lookup::Hit(rows); }
                 Some(Slot::Running(flight)) => Arc::clone(flight),
                 None => {
                     state.stats.misses += 1;
@@ -156,13 +135,8 @@ impl Results {
             }
         };
         let mut rows = lock_unpoisoned(&flight.rows);
-        while rows.is_none() {
-            rows = flight.done.wait(rows).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        match rows.clone().flatten() {
-            Some(rows) => { lock_unpoisoned(&self.state).stats.shared += 1; Lookup::Hit(rows) }
-            None => Lookup::Run,
-        }
+        while rows.is_none() { rows = flight.done.wait(rows).unwrap_or_else(std::sync::PoisonError::into_inner); }
+        match rows.clone().flatten() { Some(rows) => { lock_unpoisoned(&self.state).stats.shared += 1; Lookup::Hit(rows) } None => Lookup::Run }
     }
 
     /// Keeps `rows` under `key`, making room: idle rows first, then the least recently used.
@@ -189,9 +163,7 @@ impl Results {
 impl Lead<'_> {
     /// Hands the read's rows to the readers waiting for them, and keeps them
     /// when the read cost enough (`None`: the read failed or was too big).
-    pub fn finish(mut self, rows: Option<Rows>) {
-        self.publish(rows.map(Arc::new));
-    }
+    pub fn finish(mut self, rows: Option<Rows>) { self.publish(rows.map(Arc::new)); }
 
     fn publish(&mut self, rows: Option<Arc<Rows>>) {
         let Some(key) = self.key.take() else { return };
@@ -207,9 +179,7 @@ impl Lead<'_> {
 }
 
 impl Drop for Lead<'_> {
-    fn drop(&mut self) {
-        self.publish(None);
-    }
+    fn drop(&mut self) { self.publish(None); }
 }
 
 #[cfg(test)]

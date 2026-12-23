@@ -5,16 +5,7 @@ use crate::model::Document;
 use crate::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    Null,
-    Bool(bool),
-    Number(Number),
-    String(Arc<str>),
-    Array(Arc<[Self]>),
-    Object(Arc<Document>),
-    Date(i64),
-    Timestamp(i64),
-}
+pub enum Value { Null, Bool(bool), Number(Number), String(Arc<str>), Array(Arc<[Self]>), Object(Arc<Document>), Date(i64), Timestamp(i64) }
 
 impl Value {
     #[must_use] pub const fn null() -> Self { Self::Null }
@@ -67,11 +58,7 @@ impl Value {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
-pub enum Number {
-    Signed(i64),
-    Unsigned(u64),
-    Float(f64),
-}
+pub enum Number { Signed(i64), Unsigned(u64), Float(f64) }
 
 impl Number {
     #[must_use] pub const fn signed(value: i64) -> Self { Self::Signed(value) }
@@ -151,7 +138,7 @@ mod tests {
     #[test] fn string_constructor_preserves_text() { let value = Value::string("OG"); assert_eq!(value.as_str(), Some("OG")); assert_eq!(value.physical_kind(), PhysicalKind::String); }
     #[test] fn owned_string_converts_to_value() { let source = String::from("OG"); let value = Value::from(source); assert_eq!(value.as_str(), Some("OG")); }
     #[test] fn arc_string_is_reused() { let source: Arc<str> = Arc::from("shared"); let value = Value::from(source.clone()); let Value::String(stored) = value else { panic!("expected a string value") }; assert!(Arc::ptr_eq(&source, &stored)); }
-    #[test] fn array_constructor_preserves_values() { let value = Value::array([Value::from(1_i64), Value::from("two"), Value::Null]); assert_eq!(value.as_array(), Some([Value::from(1_i64), Value::from("two"), Value::Null,].as_slice())); }
+    #[test] fn array_constructor_preserves_values() { let value = Value::array([Value::from(1_i64), Value::from("two"), Value::Null]); assert_eq!(value.as_array(), Some([Value::from(1_i64), Value::from("two"), Value::Null].as_slice())); }
     #[test] fn vector_converts_to_array() { let value = Value::from(vec![Value::from(true), Value::from(false)]); assert_eq!(value.as_array(), Some([Value::Bool(true), Value::Bool(false)].as_slice())); }
     #[test] fn cloned_string_values_share_their_allocation() { let original = Value::string("shared"); let cloned = original.clone(); let (Value::String(original), Value::String(cloned)) = (original, cloned) else { panic!("expected string values") }; assert!(Arc::ptr_eq(&original, &cloned)); }
     #[test] fn cloned_array_values_share_their_allocation() { let original = Value::array([Value::from(1_i64), Value::from(2_i64)]); let cloned = original.clone(); let (Value::Array(original), Value::Array(cloned)) = (original, cloned) else { panic!("expected array values") }; assert!(Arc::ptr_eq(&original, &cloned)); }

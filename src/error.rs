@@ -135,24 +135,24 @@ impl error::Error for QueryAdmissionError {}
 /// Error returned when the hard memory budget cannot satisfy a reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryReservationError { pub class: crate::memory::MemoryClass, pub requested_bytes: usize, pub current_bytes: usize, pub limit_bytes: Option<usize> }
-impl fmt::Display for MemoryReservationError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.limit_bytes { Some(limit) => write!(f, "memory reservation rejected for {}: requested {} bytes with {} bytes already reserved; limit is {} bytes", self.class, self.requested_bytes, self.current_bytes, limit), None => write!(f, "memory reservation rejected for {}: byte accounting overflow", self.class), } } }
+impl fmt::Display for MemoryReservationError { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.limit_bytes { Some(limit) => write!(f, "memory reservation rejected for {}: requested {} bytes with {} bytes already reserved; limit is {} bytes", self.class, self.requested_bytes, self.current_bytes, limit), None => write!(f, "memory reservation rejected for {}: byte accounting overflow", self.class) } } }
 impl error::Error for MemoryReservationError {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test] fn result_alias_accepts_success() { let result: Result<u32> = Ok(42); assert_eq!(result, Ok(42)); }
-    #[test] fn non_finite_number_preserves_value() { let error = Error::NonFiniteNumber { value: f64::INFINITY, }; assert_eq!( error, Error::NonFiniteNumber { value: f64::INFINITY, } ); }
-    #[test] fn non_finite_number_has_expected_code() { let error = Error::NonFiniteNumber { value: f64::INFINITY, }; assert_eq!(error.code(), "validation.non_finite_number"); }
-    #[test] fn non_finite_number_has_a_readable_message() { let error = Error::NonFiniteNumber { value: f64::NEG_INFINITY, }; assert_eq!( error.to_string(), "numeric values must be finite; received -inf" ); }
+    #[test] fn non_finite_number_preserves_value() { let error = Error::NonFiniteNumber { value: f64::INFINITY }; assert_eq!(error, Error::NonFiniteNumber { value: f64::INFINITY }); }
+    #[test] fn non_finite_number_has_expected_code() { let error = Error::NonFiniteNumber { value: f64::INFINITY }; assert_eq!(error.code(), "validation.non_finite_number"); }
+    #[test] fn non_finite_number_has_a_readable_message() { let error = Error::NonFiniteNumber { value: f64::NEG_INFINITY }; assert_eq!(error.to_string(), "numeric values must be finite; received -inf"); }
     #[test] fn empty_field_path_has_expected_code() { assert_eq!(Error::EmptyFieldPath.code(), "validation.empty_field_path"); }
     #[test] fn empty_field_path_has_a_readable_message() { let error = Error::EmptyFieldPath; assert_eq!(error.to_string(), "field path must not be empty"); }
     #[test] fn empty_field_path_segment_has_expected_code() { let error = Error::EmptyFieldPathSegment { index: 2 }; assert_eq!(error.code(), "validation.empty_field_path_segment"); }
-    #[test] fn empty_field_path_segment_has_a_readable_message() { let error = Error::EmptyFieldPathSegment { index: 2 }; assert_eq!( error.to_string(), "field path segment at index 2 must not be empty" ); }
-    #[test] fn operation_not_found_has_expected_code() { let error = Error::OperationNotFound { operation: "test".into(), }; assert_eq!(error.code(), "operation.not_found"); }
-    #[test] fn operation_not_found_has_a_readable_message() { let error = Error::OperationNotFound { operation: "test".into(), }; assert_eq!(error.to_string(), r#"operation "test" is not registered"#); }
-    #[test] fn invalid_operation_payload_has_expected_code() { let error = Error::InvalidOperationPayload { operation: "test".into(), reason: "missing field".into(), }; assert_eq!(error.code(), "operation.invalid_payload"); }
-    #[test] fn invalid_operation_payload_has_a_readable_message() { let error = Error::InvalidOperationPayload { operation: "test".into(), reason: "missing field".into(), }; assert_eq!( error.to_string(), r#"invalid payload for operation "test": missing field"# ); }
+    #[test] fn empty_field_path_segment_has_a_readable_message() { let error = Error::EmptyFieldPathSegment { index: 2 }; assert_eq!(error.to_string(), "field path segment at index 2 must not be empty"); }
+    #[test] fn operation_not_found_has_expected_code() { let error = Error::OperationNotFound { operation: "test".into() }; assert_eq!(error.code(), "operation.not_found"); }
+    #[test] fn operation_not_found_has_a_readable_message() { let error = Error::OperationNotFound { operation: "test".into() }; assert_eq!(error.to_string(), r#"operation "test" is not registered"#); }
+    #[test] fn invalid_operation_payload_has_expected_code() { let error = Error::InvalidOperationPayload { operation: "test".into(), reason: "missing field".into() }; assert_eq!(error.code(), "operation.invalid_payload"); }
+    #[test] fn invalid_operation_payload_has_a_readable_message() { let error = Error::InvalidOperationPayload { operation: "test".into(), reason: "missing field".into() }; assert_eq!(error.to_string(), r#"invalid payload for operation "test": missing field"#); }
     #[test] fn capability_unavailable_has_expected_code() { let error = Error::CapabilityUnavailable { operation: "file.list".into(), required: "files".into() }; assert_eq!(error.code(), "capability.unavailable"); }
     #[test] fn capability_unavailable_has_a_readable_message() { let error = Error::CapabilityUnavailable { operation: "file.list".into(), required: "files".into() }; assert_eq!(error.to_string(), r#"operation "file.list" requires unavailable capability files"#); }
     #[test] fn error_implements_standard_error() { fn assert_standard_error<T: std::error::Error>() {} assert_standard_error::<Error>(); }

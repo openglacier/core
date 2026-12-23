@@ -53,25 +53,14 @@ crate::helpers::named! {
 /// Logical kind exposed consistently by all providers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FileKind {
-    File => "file",
-    Directory => "directory",
-}
+pub enum FileKind { File => "file", Directory => "directory" }
 }
 
 /// Operations supported by a file store.
 /// Capabilities are explicit because remote providers do not necessarily offer filesystem-equivalent semantics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileCapabilities {
-    pub read: bool,
-    pub write: bool,
-    pub mkdir: bool,
-    pub move_entry: bool,
-    pub copy: bool,
-    pub delete: bool,
-    pub range_read: bool,
-}
+pub struct FileCapabilities { pub read: bool, pub write: bool, pub mkdir: bool, pub move_entry: bool, pub copy: bool, pub delete: bool, pub range_read: bool }
 
 /// Provider-neutral metadata cached in Glacier.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

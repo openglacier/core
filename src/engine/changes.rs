@@ -30,9 +30,7 @@ struct Collection {
 }
 
 impl Changes {
-    pub(crate) fn new() -> Self {
-        Self { boot: crate::helpers::now_millis(), collections: Mutex::default() }
-    }
+    pub(crate) fn new() -> Self { Self { boot: crate::helpers::now_millis(), collections: Mutex::default() } }
 
     /// The storage generation of `collection`'s last change (`None`: the storage cannot tell).
     pub(crate) fn changed(storage: &dyn StorageEngine, collection: &str) -> Option<u64> {
@@ -44,19 +42,12 @@ impl Changes {
     /// `collection` from generation `before`.
     pub(crate) fn record(&self, storage: &dyn StorageEngine, collection: &str, place: Option<&str>, before: Option<u64>) {
         let (Some(before), Some(after)) = (before, Self::changed(storage, collection)) else { return };
-        if after == before {
-            return;
-        }
+        if after == before { return; }
         let mut collections = crate::helpers::lock_unpoisoned(&self.collections);
         let entry = collections.entry(collection.to_owned()).or_default();
         // A change between the last one accounted for and this write is nobody's.
-        if entry.known != before {
-            entry.shared = before;
-        }
-        match place {
-            Some(place) => { entry.places.insert(place.to_owned(), after); }
-            None => entry.shared = after,
-        }
+        if entry.known != before { entry.shared = before; }
+        match place { Some(place) => { entry.places.insert(place.to_owned(), after); } None => entry.shared = after }
         entry.known = after;
     }
 
@@ -67,10 +58,7 @@ impl Changes {
         let Some(place) = place else { return Some(json!([self.boot, now])) };
         let mut collections = crate::helpers::lock_unpoisoned(&self.collections);
         let entry = collections.entry(collection.to_owned()).or_default();
-        if entry.known != now {
-            entry.shared = now;
-            entry.known = now;
-        }
+        if entry.known != now { entry.shared = now; entry.known = now; }
         Some(json!([self.boot, entry.shared, entry.places.get(place).copied().unwrap_or(0)]))
     }
 }

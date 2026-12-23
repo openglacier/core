@@ -28,8 +28,7 @@ pub mod daemon;
 pub mod view;
 #[cfg(any(feature = "native-import", feature = "search-documents"))]
 mod zip_dates;
-pub(crate) mod describe;
-pub(crate) mod links;
+pub(crate) mod profiler;
 #[cfg(feature = "cli")]
 pub mod cli;
 pub mod spill;

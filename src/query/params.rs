@@ -39,15 +39,10 @@ pub fn prepare_query(query: &str, parameters: &Map<String, JsonValue>) -> Result
 /// view by name and optional version (`on view`), and the rows of a query
 /// (`let $x = (on …)`).
 #[derive(Clone, Copy)]
-pub struct Sources<'a> {
-    pub view: &'a dyn Fn(&str, Option<i64>) -> Result<String, String>,
-    pub rows: &'a dyn Fn(&str) -> Result<Vec<JsonValue>, String>,
-}
+pub struct Sources<'a> { pub view: &'a dyn Fn(&str, Option<i64>) -> Result<String, String>, pub rows: &'a dyn Fn(&str) -> Result<Vec<JsonValue>, String> }
 
 impl std::fmt::Debug for Sources<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Sources")
-    }
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("Sources") }
 }
 
 /// Deepest chain of views reading views.
@@ -64,22 +59,14 @@ pub fn prepare_view(query: &str, parameters: &Map<String, JsonValue>, views: Opt
     let mut free = Vec::new();
     let prepared = prepare(query, parameters, symbolic.then_some(&mut free), views, &mut trail)?;
     let mut parameters = Vec::new();
-    for name in free {
-        if !parameters.contains(&name) {
-            parameters.push(name);
-        }
-    }
+    for name in free { if !parameters.contains(&name) { parameters.push(name); } }
     Ok((prepared, parameters))
 }
 
 fn prepare(query: &str, parameters: &Map<String, JsonValue>, mut free: Option<&mut Vec<String>>, views: Option<Sources<'_>>, trail: &mut Vec<String>) -> Result<String, String> {
-    if let Some(inner) = split_explain(query) {
-        return prepare(inner, parameters, free, views, trail).map(|prepared| format!("explain {prepared}"));
-    }
+    if let Some(inner) = split_explain(query) { return prepare(inner, parameters, free, views, trail).map(|prepared| format!("explain {prepared}")); }
     // A view statement keeps its body as written: it is bound when read.
-    if crate::view::Statement::is_statement(query) {
-        return Ok(query.to_owned());
-    }
+    if crate::view::Statement::is_statement(query) { return Ok(query.to_owned()); }
     // Stages separated by `;` and lines are read as `|` from here on.
     let query = super::separators::normalize(query)?;
     let mut variables = parameters.clone();
@@ -92,17 +79,13 @@ fn prepare(query: &str, parameters: &Map<String, JsonValue>, mut free: Option<&m
             // variable of the query reading the view).
             let Some((name, value)) = evaluate_declaration(declaration, &variables, free.as_deref_mut(), views, trail)? else { continue };
             // A view's own variables may shadow those of the query reading it.
-            if declared.contains(&name) || (trail.is_empty() && variables.contains_key(&name)) {
-                return Err(format!("variable ${name} is already bound"));
-            }
+            if declared.contains(&name) || (trail.is_empty() && variables.contains_key(&name)) { return Err(format!("variable ${name} is already bound")); }
             declared.push(name.clone());
             variables.insert(name, value);
         }
         rest = remaining.trim_start();
     }
-    if !rest.contains("view") {
-        return bind(rest, &variables, free);
-    }
+    if !rest.contains("view") { return bind(rest, &variables, free); }
     let mut expanded = String::with_capacity(rest.len());
     let mut copied = 0;
     for range in stage_ranges(rest)? {
@@ -123,9 +106,7 @@ fn prepare(query: &str, parameters: &Map<String, JsonValue>, mut free: Option<&m
             let collection = source.strip_prefix("on ").or_else(|| source.strip_prefix("from ")).map(str::trim).filter(|collection| collection.starts_with("values") || !collection.contains(char::is_whitespace))
                 .ok_or_else(|| format!("view {name} cannot be read by lookup: its source must be a bare `on <collection>` or `on values […]`"))?;
             expanded.push_str(&format!(" lookup {collection} {alias} {stages} "));
-        } else if alias.is_empty() || !source.split_whitespace().any(|word| word == "as") {
-            expanded.push_str(&format!(" {source} {alias} {stages} "));
-        } else {
+        } else if alias.is_empty() || !source.split_whitespace().any(|word| word == "as") { expanded.push_str(&format!(" {source} {alias} {stages} ")); } else {
             return Err(format!("view {name} already names its source; read it without `{alias}`"));
         }
         copied = range.end;
@@ -162,12 +143,7 @@ fn view_source(stage: &str) -> Result<Option<(bool, &str, Option<i64>, String)>,
 /// `(…)`), strings and nesting included.
 pub(crate) fn group_length(text: &str) -> Result<usize, String> {
     let mut state = ScanState::default();
-    for (index, character) in text.char_indices() {
-        state.consume(character)?;
-        if state.is_top_level() {
-            return Ok(index + character.len_utf8());
-        }
-    }
+    for (index, character) in text.char_indices() { state.consume(character)?; if state.is_top_level() { return Ok(index + character.len_utf8()); } }
     Err("unclosed bracket".to_owned())
 }
 
@@ -205,9 +181,7 @@ fn split_first_stage(text: &str) -> Result<(&str, &str), String> {
 /// The byte ranges of the top-level stages of `text`, between the `|` that
 /// separate them (`||` is the `or` operator, not a separator), or between its
 /// `;` and line breaks when it holds no `|` ([`super::separators`]).
-pub(crate) fn stage_ranges(text: &str) -> Result<Vec<std::ops::Range<usize>>, String> {
-    super::separators::layout(text).map(|layout| layout.ranges(text))
-}
+pub(crate) fn stage_ranges(text: &str) -> Result<Vec<std::ops::Range<usize>>, String> { super::separators::layout(text).map(|layout| layout.ranges(text)) }
 
 /// Evaluates `$name = <expression>` against the variables bound so far.
 fn evaluate_declaration(declaration: &str, variables: &Map<String, JsonValue>, mut free: Option<&mut Vec<String>>, views: Option<Sources<'_>>, trail: &mut Vec<String>) -> Result<Option<(String, JsonValue)>, String> {
@@ -215,15 +189,10 @@ fn evaluate_declaration(declaration: &str, variables: &Map<String, JsonValue>, m
     let (name, expression) = split_assignment(declaration).map_err(|_| syntax())?;
     let (name, optional) = name.trim().strip_suffix('?').map_or((name.trim(), false), |name| (name.trim_end(), true));
     let name = name.strip_prefix('$').ok_or_else(syntax)?;
-    if optional && variables.contains_key(name) {
-        return Ok(None);
-    }
+    if optional && variables.contains_key(name) { return Ok(None); }
     let mut characters = name.chars();
     if !characters.next().is_some_and(|first| first.is_alphabetic() || first == '_')
-        || !characters.all(|character| character.is_alphanumeric() || character == '_')
-    {
-        return Err(syntax());
-    }
+        || !characters.all(|character| character.is_alphanumeric() || character == '_') { return Err(syntax()); }
     let context = |message: String| format!("let ${name}: {message}");
     // `(on …)`: the rows of a query, read in the Place (what `rows` gives
     // when a view body is checked: no rows, and the collections it reads).
@@ -242,9 +211,7 @@ fn evaluate_declaration(declaration: &str, variables: &Map<String, JsonValue>, m
     let parsed = super::parse_expression(&bound).map_err(|error| context(error.to_string()))?;
     let mut field = None;
     parsed.for_each_field(&mut |path| { field.get_or_insert_with(|| path.to_string()); });
-    if let Some(field) = field {
-        return Err(context(format!("reads the field {field:?}; a `let` value cannot depend on documents")));
-    }
+    if let Some(field) = field { return Err(context(format!("reads the field {field:?}; a `let` value cannot depend on documents"))); }
     match super::evaluate_document(&parsed, &crate::Document::new()) {
         Ok(value) => Ok(Some((name.to_owned(), crate::helpers::value_to_json(&value)))),
         Err(_) if free.is_some_and(|free| Some(free.len()) != unbound) => Ok(Some((name.to_owned(), JsonValue::from(1)))),
@@ -258,9 +225,7 @@ pub fn let_queries(query: &str) -> Result<(Vec<String>, String), String> {
     let (mut queries, mut rest) = (Vec::new(), query.trim_start());
     while let Some(header) = strip_keyword(rest, "let") {
         let (declarations, remaining) = split_first_stage(header)?;
-        for declaration in split_top_level(declarations, ',')? {
-            queries.extend(query_expression(split_assignment(declaration)?.1).map(str::to_owned));
-        }
+        for declaration in split_top_level(declarations, ',')? { queries.extend(query_expression(split_assignment(declaration)?.1).map(str::to_owned)); }
         rest = remaining.trim_start();
     }
     Ok((queries, rest.to_owned()))
@@ -275,29 +240,16 @@ fn bind(query: &str, parameters: &Map<String, JsonValue>, mut free: Option<&mut 
     while let Some((index, character)) = characters.next() {
         if in_string {
             output.push(character);
-            match character {
-                '\\' => {
-                    if let Some((_, escaped)) = characters.next() {
-                        output.push(escaped);
-                    }
-                }
-                '"' => in_string = false,
-                _ => {}
-            }
+            match character { '\\' => { if let Some((_, escaped)) = characters.next() { output.push(escaped); } } '"' => in_string = false, _ => {} }
             continue;
         }
         match character {
-            '"' => {
-                in_string = true;
-                output.push(character);
-            }
+            '"' => { in_string = true; output.push(character); }
             '$' if characters.peek().is_some_and(|(_, next)| next.is_alphabetic() || *next == '_') => {
                 let start = index + 1;
                 let mut end = start;
                 while let Some((position, next)) = characters.peek().copied() {
-                    if !(next.is_alphanumeric() || next == '_') {
-                        break;
-                    }
+                    if !(next.is_alphanumeric() || next == '_') { break; }
                     end = position + next.len_utf8();
                     characters.next();
                 }
@@ -305,10 +257,7 @@ fn bind(query: &str, parameters: &Map<String, JsonValue>, mut free: Option<&mut 
                 let value = match (parameters.get(name), free.as_deref_mut()) {
                     (Some(value), _) => value,
                     // Listed at each use, so a `let` knows it read one.
-                    (None, Some(free)) => {
-                        free.push(name.to_owned());
-                        &JsonValue::Number(1.into())
-                    }
+                    (None, Some(free)) => { free.push(name.to_owned()); &JsonValue::Number(1.into()) }
                     (None, None) => return Err(format!("variable ${name} is not bound; declare it with `let ${name} = …` or pass it in params")),
                 };
                 // `$rows.field`: that field of each row, the rows of a sub-query read as the list of one of its columns.
@@ -334,20 +283,13 @@ fn write_literal(output: &mut String, value: &JsonValue) -> Result<(), String> {
         JsonValue::String(text) => write_string(output, text)?,
         JsonValue::Array(items) => {
             output.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    output.push_str(", ");
-                }
-                write_literal(output, item)?;
-            }
+            for (index, item) in items.iter().enumerate() { if index > 0 { output.push_str(", "); } write_literal(output, item)?; }
             output.push(']');
         }
         JsonValue::Object(fields) => {
             output.push('{');
             for (index, (key, item)) in fields.iter().enumerate() {
-                if index > 0 {
-                    output.push_str(", ");
-                }
+                if index > 0 { output.push_str(", "); }
                 write_string(output, key)?;
                 output.push_str(": ");
                 write_literal(output, item)?;
@@ -393,9 +335,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn bind(query: &str, parameters: JsonValue) -> Result<String, String> {
-        super::bind(query, parameters.as_object().unwrap(), None)
-    }
+    fn bind(query: &str, parameters: JsonValue) -> Result<String, String> { super::bind(query, parameters.as_object().unwrap(), None) }
 
     #[test] fn binds_every_json_kind_as_a_literal() { let bound = bind(r#"on users | where age >= $min and name in $names and active == $on and nick == $nick | limit $n"#, json!({"min": 18, "names": ["Ann", "B\"o"], "on": true, "nick": null, "n": 5})).unwrap(); assert_eq!(bound, r#"on users | where age >= 18 and name in ["Ann", "B\"o"] and active == true and nick == null | limit 5"#); assert_eq!(bind("on t | insert $doc", json!({"doc": {"a": 1.5, "b": {"c": "x"}}})).unwrap(), r#"on t | insert {"a": 1.5, "b": {"c": "x"}}"#); }
     #[test] fn the_queries_of_a_let_are_listed_before_they_run() { assert_eq!(let_queries("let $a = (on _secret | limit 1), $n = 2 | let $b = (on t | select c) | on u | where c in $b.c").unwrap(), (vec!["on _secret | limit 1".to_owned(), "on t | select c".into()], "on u | where c in $b.c".to_owned())); assert_eq!(let_queries("on u | limit 1").unwrap(), (vec![], "on u | limit 1".to_owned())); }
@@ -403,13 +343,11 @@ mod tests {
     #[test] fn string_values_cannot_inject_syntax() { let bound = bind("on users | where name == $name", json!({"name": "x\" | delete | where \"a"})).unwrap(); assert_eq!(bound, r#"on users | where name == "x\" | delete | where \"a""#); let ast = crate::query::parse(&bound).unwrap(); assert_eq!(ast.stage_count(), 1); }
     #[test] fn leaves_string_contents_and_lone_dollars_alone() { assert_eq!(bind(r#"on t | where a == "$x \" $y" | where b == $x"#, json!({"x": 1})).unwrap(), r#"on t | where a == "$x \" $y" | where b == 1"#); assert_eq!(bind("on t | where a == $ 1", json!({})).unwrap(), "on t | where a == $ 1"); }
     #[test] fn rejects_unbound_names_and_unescapable_strings() { assert!(bind("on t | where a == $missing", json!({})).unwrap_err().contains("$missing")); assert_eq!(bind("on t | where a == $x", json!({"x": "a\u{0001}"})).unwrap(), r#"on t | where a == "a\u0001""#); }
-    fn prepare(query: &str, parameters: JsonValue) -> Result<String, String> {
-        prepare_query(query, parameters.as_object().unwrap())
-    }
+    fn prepare(query: &str, parameters: JsonValue) -> Result<String, String> { prepare_query(query, parameters.as_object().unwrap()) }
 
     #[test] fn let_binds_evaluated_variables() { assert_eq!(prepare("let $a = 2 * 3, $b = concat(\"x\", $a) | on t | where n > $a and s == $b", json!({})).unwrap(), r#"on t | where n > 6 and s == "x6""#); assert_eq!(prepare("let $a = 1 | let $b = $a + 1 | on t | limit $b", json!({})).unwrap(), "on t | limit 2"); assert_eq!(prepare("let $d = parse_date(\"1970-01-02\"), $l = [1, 2] | on t | where at >= $d and x in $l", json!({})).unwrap(), "on t | where at >= 86400000 and x in [1, 2]"); }
     #[test] fn let_combines_with_parameters_and_explain() { assert_eq!(prepare("let $max = $min * 2 | on t | where n between $min and $max", json!({"min": 5})).unwrap(), "on t | where n between 5 and 10"); assert_eq!(prepare("explain let $n = 3 | on t | limit $n", json!({})).unwrap(), "explain on t | limit 3"); assert_eq!(prepare("let $s = \"a|b\" | on t | where s == $s || false", json!({})).unwrap(), r#"on t | where s == "a|b" || false"#); }
-    #[test] fn let_rejects_invalid_declarations() { for (query, fragment) in [ ("let $a = 1, $a = 2 | on t", "already bound"), ("let $min = 1 | on t", "already bound"), ("let $a = age | on t", "cannot depend on documents"), ("let $a = 1 / 0 | on t", "division by zero"), ("let a = 1 | on t", "expected `$name"), ("let $a == 1 | on t", "expected `$name"), ("let $a = 1", "followed by `|`"), ("let $a = 1 | on t | where x == $b", "$b is not bound") ] { let error = prepare(query, json!({"min": 0})).unwrap_err(); assert!(error.contains(fragment), "{query}: {error}"); } assert_eq!(prepare("on letters | limit 1", json!({})).unwrap(), "on letters | limit 1"); }
+    #[test] fn let_rejects_invalid_declarations() { for (query, fragment) in [("let $a = 1, $a = 2 | on t", "already bound"), ("let $min = 1 | on t", "already bound"), ("let $a = age | on t", "cannot depend on documents"), ("let $a = 1 / 0 | on t", "division by zero"), ("let a = 1 | on t", "expected `$name"), ("let $a == 1 | on t", "expected `$name"), ("let $a = 1", "followed by `|`"), ("let $a = 1 | on t | where x == $b", "$b is not bound")] { let error = prepare(query, json!({"min": 0})).unwrap_err(); assert!(error.contains(fragment), "{query}: {error}"); } assert_eq!(prepare("on letters | limit 1", json!({})).unwrap(), "on letters | limit 1"); }
     fn prepare_symbolic(query: &str) -> Result<(String, Vec<String>), String> { prepare_view(query, &Map::new(), None, Vec::new(), true) }
     #[test] fn symbolic_preparation_lists_free_variables_and_skips_view_statements() { assert_eq!(prepare_symbolic("let $from = parse_date($day), $n = 2 | on t | where at >= $from and k == $key and x == $day | limit $n").unwrap(), ("on t | where at >= 1 and k == 1 and x == 1 | limit 2".to_owned(), vec!["day".to_owned(), "key".to_owned()])); assert!(prepare_symbolic("let $a = 1 / 0 | on t").unwrap_err().contains("division by zero")); let view = "define view v | exec | on t | where a == $a | end | end"; assert_eq!(prepare(view, json!({})).unwrap(), view); assert_eq!(prepare(&format!("explain {view}"), json!({})).unwrap(), format!("explain {view}")); }
     #[test] fn optional_let_keeps_a_bound_value() { assert_eq!(prepare("let $n ?= 2 | on t | limit $n", json!({})).unwrap(), "on t | limit 2"); assert_eq!(prepare("let $n ?= 2 | on t | limit $n", json!({"n": 5})).unwrap(), "on t | limit 5"); assert_eq!(prepare_symbolic("let $g ?= \"ytd\", $m = $min | on t | where g == $g and m == $m").unwrap(), ("on t | where g == \"ytd\" and m == 1".to_owned(), vec!["min".to_owned()])); assert_eq!(prepare("let $n = 1, $n ?= 2 | on t | limit $n", json!({})).unwrap(), "on t | limit 1"); }

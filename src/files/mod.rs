@@ -9,13 +9,9 @@ mod native;
 mod store;
 mod sync;
 
-pub use model::{
-    FileCapabilities, FileEntry, FileId, FileKind, FileMetadata, StoreId,
-    };
+pub use model::{ FileCapabilities, FileEntry, FileId, FileKind, FileMetadata, StoreId };
 pub use native::NativeFileStore;
-pub use store::{
-    FileRange, FileReader, FileResult, FileStore, FileStoreEntry, FileStoreError, FileWrite,
-};
+pub use store::{ FileRange, FileReader, FileResult, FileStore, FileStoreEntry, FileStoreError, FileWrite };
 pub use sync::{
     file_sync_projection_component, file_sync_projection_suffix, FileSyncConfig,
     FileSyncEntryState, FileSyncIndex, FileSyncIndexEntry, FileSyncSelection,

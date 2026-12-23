@@ -92,28 +92,9 @@ impl TokenKind {
     pub const fn is_keyword(self) -> bool {
         matches!(
             self,
-            Self::True
-                | Self::False
-                | Self::Null
-                | Self::From
-                | Self::On
-                | Self::As
-                | Self::Where
-                | Self::Set
-                | Self::Lookup
-                | Self::Join
-                | Self::Union
-                | Self::Load
-                | Self::Into
-                | Self::With
-                | Self::Chunk
-                | Self::Replace
-                | Self::Update
-                | Self::Merge
-                | Self::EndKeyword
-                | Self::And
-                | Self::Or
-                | Self::Not
+            Self::True | Self::False | Self::Null | Self::From | Self::On | Self::As | Self::Where | Self::Set
+                | Self::Lookup | Self::Join | Self::Union | Self::Load | Self::Into | Self::With | Self::Chunk | Self::Replace
+                | Self::Update | Self::Merge | Self::EndKeyword | Self::And | Self::Or | Self::Not
         )
     }
 
@@ -170,57 +151,38 @@ impl TokenKind {
 }
 
 impl fmt::Display for TokenKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.display_name())
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.display_name()) }
 }
 
 /// Token lexical OG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Token {
-    kind: TokenKind,
-    span: Span,
-}
+pub struct Token { kind: TokenKind, span: Span }
 
 impl Token {
     #[must_use]
     #[inline]
-    pub const fn new(kind: TokenKind, span: Span) -> Self {
-        Self { kind, span }
-    }
+    pub const fn new(kind: TokenKind, span: Span) -> Self { Self { kind, span } }
 
     #[must_use]
-    pub const fn end(offset: usize) -> Self {
-        Self::new(TokenKind::End, Span::at(offset))
-    }
+    pub const fn end(offset: usize) -> Self { Self::new(TokenKind::End, Span::at(offset)) }
 
     #[must_use]
     #[inline]
-    pub const fn kind(self) -> TokenKind {
-        self.kind
-    }
+    pub const fn kind(self) -> TokenKind { self.kind }
 
     #[must_use]
     #[inline]
-    pub const fn span(self) -> Span {
-        self.span
-    }
+    pub const fn span(self) -> Span { self.span }
 
     #[must_use]
-    pub fn is_end(self) -> bool {
-        self.kind == TokenKind::End
-    }
+    pub fn is_end(self) -> bool { self.kind == TokenKind::End }
 
     #[must_use]
-    pub fn lexeme(self, source: &str) -> Option<&str> {
-        self.span.slice(source)
-    }
+    pub fn lexeme(self, source: &str) -> Option<&str> { self.span.slice(source) }
 }
 
 impl fmt::Display for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at {}", self.kind, self.span)
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{} at {}", self.kind, self.span) }
 }
 
 #[cfg(test)]
@@ -228,7 +190,7 @@ mod tests {
     impl super::Token { pub(crate) fn identifier(self, source: &str) -> Option<&str> { if self.kind == TokenKind::Identifier { self.lexeme(source) } else { None } } pub(crate) fn is(self, kind: TokenKind) -> bool { self.kind == kind } }
     use super::*;
 
-    #[test] fn recognizes_keywords() { assert_eq!(TokenKind::from_keyword("from"), Some(TokenKind::From)); assert_eq!(TokenKind::from_keyword("where"), Some(TokenKind::Where)); assert_eq!(TokenKind::from_keyword("as"), Some(TokenKind::As)); assert_eq!(TokenKind::from_keyword("lookup"), Some(TokenKind::Lookup)); assert_eq!(TokenKind::from_keyword("join"), Some(TokenKind::Join)); assert_eq!(TokenKind::from_keyword("union"), Some(TokenKind::Union)); assert_eq!(TokenKind::from_keyword("load"), Some(TokenKind::Load)); assert_eq!(TokenKind::from_keyword("into"), Some(TokenKind::Into)); assert_eq!(TokenKind::from_keyword("with"), Some(TokenKind::With)); assert_eq!(TokenKind::from_keyword("chunk"), Some(TokenKind::Chunk)); assert_eq!(TokenKind::from_keyword("replace"), Some(TokenKind::Replace),); assert_eq!(TokenKind::from_keyword("update"), Some(TokenKind::Update)); assert_eq!(TokenKind::from_keyword("merge"), Some(TokenKind::Merge)); assert_eq!(TokenKind::from_keyword("end"), Some(TokenKind::EndKeyword),); assert_eq!(TokenKind::from_keyword("true"), Some(TokenKind::True)); assert_eq!(TokenKind::from_keyword("false"), Some(TokenKind::False)); assert_eq!(TokenKind::from_keyword("null"), Some(TokenKind::Null)); assert_eq!(TokenKind::from_keyword("and"), Some(TokenKind::And)); }
+    #[test] fn recognizes_keywords() { assert_eq!(TokenKind::from_keyword("from"), Some(TokenKind::From)); assert_eq!(TokenKind::from_keyword("where"), Some(TokenKind::Where)); assert_eq!(TokenKind::from_keyword("as"), Some(TokenKind::As)); assert_eq!(TokenKind::from_keyword("lookup"), Some(TokenKind::Lookup)); assert_eq!(TokenKind::from_keyword("join"), Some(TokenKind::Join)); assert_eq!(TokenKind::from_keyword("union"), Some(TokenKind::Union)); assert_eq!(TokenKind::from_keyword("load"), Some(TokenKind::Load)); assert_eq!(TokenKind::from_keyword("into"), Some(TokenKind::Into)); assert_eq!(TokenKind::from_keyword("with"), Some(TokenKind::With)); assert_eq!(TokenKind::from_keyword("chunk"), Some(TokenKind::Chunk)); assert_eq!(TokenKind::from_keyword("replace"), Some(TokenKind::Replace)); assert_eq!(TokenKind::from_keyword("update"), Some(TokenKind::Update)); assert_eq!(TokenKind::from_keyword("merge"), Some(TokenKind::Merge)); assert_eq!(TokenKind::from_keyword("end"), Some(TokenKind::EndKeyword)); assert_eq!(TokenKind::from_keyword("true"), Some(TokenKind::True)); assert_eq!(TokenKind::from_keyword("false"), Some(TokenKind::False)); assert_eq!(TokenKind::from_keyword("null"), Some(TokenKind::Null)); assert_eq!(TokenKind::from_keyword("and"), Some(TokenKind::And)); }
     #[test] fn keywords_are_case_sensitive() { assert_eq!(TokenKind::from_keyword("From"), None); assert_eq!(TokenKind::from_keyword("WHERE"), None); assert_eq!(TokenKind::from_keyword("True"), None); }
     #[test] fn unknown_word_is_not_keyword() { assert_eq!(TokenKind::from_keyword("users"), None); assert_eq!(TokenKind::from_keyword("country"), None); assert_eq!(TokenKind::from_keyword("enabled"), None); }
     #[test] fn classifies_keywords() { assert!(TokenKind::From.is_keyword()); assert!(TokenKind::Where.is_keyword()); assert!(TokenKind::Lookup.is_keyword()); assert!(TokenKind::Join.is_keyword()); assert!(TokenKind::Union.is_keyword()); assert!(TokenKind::Load.is_keyword()); assert!(TokenKind::EndKeyword.is_keyword()); assert!(TokenKind::True.is_keyword()); assert!(TokenKind::And.is_keyword()); assert!(!TokenKind::Identifier.is_keyword()); assert!(!TokenKind::Number.is_keyword()); assert!(!TokenKind::EqualEqual.is_keyword()); }

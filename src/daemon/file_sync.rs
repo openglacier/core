@@ -4,16 +4,10 @@
 use super::*;
 
 #[derive(Clone, Debug)]
-pub(super) struct FileSyncAppProjection {
-    pub(super) name: String,
-    pub(super) place_root_projection: bool,
-}
+pub(super) struct FileSyncAppProjection { pub(super) name: String, pub(super) place_root_projection: bool }
 
 #[derive(Clone, Debug)]
-pub(super) struct FileSyncInstanceProjection {
-    pub(super) app_id: String,
-    pub(super) name: String,
-}
+pub(super) struct FileSyncInstanceProjection { pub(super) app_id: String, pub(super) name: String }
 
 pub(super) struct FileSyncSource<'a> {
     pub(super) settings: &'a ConnectionSettings,
@@ -27,16 +21,9 @@ impl<'a> FileSyncSource<'a> {
         let gateway = if has_upstream_gateway(settings) {
             let credential = settings.upstream_identity.as_ref()
                 .ok_or_else(|| "Files sync needs the node Identity to read from the upstream Gateway".to_owned())?;
-            let (websocket, _endpoint) = connect_authenticated_gateway_client_any(
-                settings,
-                credential,
-                settings.read_timeout,
-                settings.write_timeout,
-            )?;
+            let (websocket, _endpoint) = connect_authenticated_gateway_client_any(settings, credential, settings.read_timeout, settings.write_timeout)?;
             Some(websocket)
-        } else {
-            None
-        };
+        } else { None };
         Ok(Self { settings, engine, gateway, next_request_id: 10_000 })
     }
 
@@ -65,22 +52,16 @@ impl<'a> FileSyncSource<'a> {
         if self.gateway.is_some() {
             let data = self.gateway_data("place.get", serde_json::json!({"placeId": place_id}))?;
             let place = data.get("place").unwrap_or(&data);
-            return place.str_field("name").filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| format!("Place {place_id} has no visible name"));
+            return place.str_field("name").filter(|value| !value.is_empty()).map(str::to_owned).ok_or_else(|| format!("Place {place_id} has no visible name"));
         }
-        load_place(self.cx(), place_id)
-            .map(|place| place.name)
-            .map_err(query_response_message)
+        load_place(self.cx(), place_id).map(|place| place.name).map_err(query_response_message)
     }
 
     pub(super) fn place_has_sync_assignment(&mut self, place_id: &str, identity_id: &str, device_id: &str) -> Result<bool, String> {
         let assignments = if self.gateway.is_some() {
             self.gateway_data("place.resource.list", serde_json::json!({"placeId": place_id}))?.array_field("assignments").cloned()
                 .ok_or_else(|| format!("place.resource.list returned no assignments for Place {place_id}"))?
-        } else {
-            load_place(self.cx(), place_id).map_err(query_response_message)?.resource_assignments
-        };
+        } else { load_place(self.cx(), place_id).map_err(query_response_message)?.resource_assignments };
         Ok(assignments.iter().any(|entry| syncs_files(entry, identity_id, device_id)))
     }
 
@@ -108,11 +89,8 @@ impl<'a> FileSyncSource<'a> {
 
     pub(super) fn apps(&mut self) -> Result<HashMap<String, FileSyncAppProjection>, String> {
         let documents = if self.gateway.is_some() {
-            self.gateway_data("app.list", serde_json::json!({}))?.array_field("apps").cloned()
-                .ok_or_else(|| "app.list returned no apps array".to_owned())?
-        } else {
-            self.cx().documents("on _apps | where state == \"active\" | sort name").map_err(query_response_message)?
-        };
+            self.gateway_data("app.list", serde_json::json!({}))?.array_field("apps").cloned().ok_or_else(|| "app.list returned no apps array".to_owned())?
+        } else { self.cx().documents("on _apps | where state == \"active\" | sort name").map_err(query_response_message)? };
         let mut apps = HashMap::new();
         for document in documents {
             let Some(app_id) = document.str_field("appId") else { continue; };
@@ -143,19 +121,10 @@ impl<'a> FileSyncSource<'a> {
 
     pub(super) fn file_children(&mut self, place_id: &str, instance_id: &str, parent_id: Option<&str>) -> Result<Vec<FileEntry>, String> {
         let documents = if self.gateway.is_some() {
-            let data = self.gateway_data("file.list", serde_json::json!({
-                "placeId": place_id,
-                "instanceId": instance_id,
-                "parentId": parent_id,
-            }))?;
+            let data = self.gateway_data("file.list", serde_json::json!({ "placeId": place_id, "instanceId": instance_id, "parentId": parent_id }))?;
             data.as_array().cloned().ok_or_else(|| "file.list returned no file array".to_owned())?
-        } else {
-            list_file_entries(self.cx(), place_id, instance_id, parent_id)
-                .map_err(query_response_message)?
-        };
-        documents.into_iter().map(|document| {
-            json_to_file_entry(&document).map_err(|message| message.to_owned())
-        }).collect()
+        } else { list_file_entries(self.cx(), place_id, instance_id, parent_id).map_err(query_response_message)? };
+        documents.into_iter().map(|document| { json_to_file_entry(&document).map_err(|message| message.to_owned()) }).collect()
     }
 
     pub(super) fn file_tree(&mut self, place_id: &str, instance_id: &str) -> Result<Vec<FileEntry>, String> {
@@ -163,11 +132,7 @@ impl<'a> FileSyncSource<'a> {
         let mut parents = vec![None::<String>];
         while let Some(parent_id) = parents.pop() {
             let children = self.file_children(place_id, instance_id, parent_id.as_deref())?;
-            for child in &children {
-                if child.kind == crate::files::FileKind::Directory {
-                    parents.push(Some(child.file_id.as_str().to_owned()));
-                }
-            }
+            for child in &children { if child.kind == crate::files::FileKind::Directory { parents.push(Some(child.file_id.as_str().to_owned())); } }
             entries.extend(children);
         }
         Ok(entries)
@@ -181,8 +146,7 @@ impl<'a> FileSyncSource<'a> {
             return gateway_raw_read_to_path(websocket, &request, destination);
         }
         let id = self.next_request_id();
-        let store = scoped_native_file_store(self.settings, id, &entry.place_id, &entry.app_instance_id)
-            .map_err(query_response_message)?;
+        let store = scoped_native_file_store(self.settings, id, &entry.place_id, &entry.app_instance_id).map_err(query_response_message)?;
         let mut reader = store.read(&entry.remote_id, None).map_err(|error| error.to_string())?;
         atomic_sync_write(destination, &mut reader)
     }
@@ -200,8 +164,7 @@ impl<'a> FileSyncSource<'a> {
 
         let cx = self.cx();
         archive_current_file(cx, self.settings, entry).map_err(query_response_message)?;
-        let store = scoped_native_file_store(self.settings, cx.id, &entry.place_id, &entry.app_instance_id)
-            .map_err(query_response_message)?;
+        let store = scoped_native_file_store(self.settings, cx.id, &entry.place_id, &entry.app_instance_id).map_err(query_response_message)?;
         let mut input = fs::File::open(source_path).map_err(|error| error.to_string())?;
         let stored = store.write(
             FileWrite {
@@ -247,12 +210,9 @@ impl<'a> FileSyncSource<'a> {
         }
 
         let cx = self.cx();
-        let store = scoped_native_file_store(self.settings, cx.id, place_id, instance_id)
-            .map_err(query_response_message)?;
-        let parent_remote = parent_id
-            .map(|parent| load_file_entry(cx, place_id, instance_id, parent))
-            .transpose().map_err(query_response_message)?
-            .map(|entry| entry.remote_id);
+        let store = scoped_native_file_store(self.settings, cx.id, place_id, instance_id).map_err(query_response_message)?;
+        let parent_remote = parent_id.map(|parent| load_file_entry(cx, place_id, instance_id, parent))
+            .transpose().map_err(query_response_message)?.map(|entry| entry.remote_id);
         let mut input = fs::File::open(source_path).map_err(|error| error.to_string())?;
         let stored = store.write(FileWrite {
             remote_id: None,
@@ -279,12 +239,9 @@ impl<'a> FileSyncSource<'a> {
         }
 
         let cx = self.cx();
-        let store = scoped_native_file_store(self.settings, cx.id, place_id, instance_id)
-            .map_err(query_response_message)?;
-        let parent_remote = parent_id
-            .map(|parent| load_file_entry(cx, place_id, instance_id, parent))
-            .transpose().map_err(query_response_message)?
-            .map(|entry| entry.remote_id);
+        let store = scoped_native_file_store(self.settings, cx.id, place_id, instance_id).map_err(query_response_message)?;
+        let parent_remote = parent_id.map(|parent| load_file_entry(cx, place_id, instance_id, parent))
+            .transpose().map_err(query_response_message)?.map(|entry| entry.remote_id);
         let stored = store.mkdir(parent_remote.as_deref(), name).map_err(|error| error.to_string())?;
         let entry = file_entry_from_store(place_id, instance_id, parent_id, stored);
         persist_file_entry(cx, &entry).map_err(query_response_message)?;
@@ -299,12 +256,9 @@ impl<'a> FileSyncSource<'a> {
         }
 
         let cx = self.cx();
-        let store = scoped_native_file_store(self.settings, cx.id, &entry.place_id, &entry.app_instance_id)
-            .map_err(query_response_message)?;
-        let parent_remote = parent_id
-            .map(|parent| load_file_entry(cx, &entry.place_id, &entry.app_instance_id, parent))
-            .transpose().map_err(query_response_message)?
-            .map(|parent| parent.remote_id);
+        let store = scoped_native_file_store(self.settings, cx.id, &entry.place_id, &entry.app_instance_id).map_err(query_response_message)?;
+        let parent_remote = parent_id.map(|parent| load_file_entry(cx, &entry.place_id, &entry.app_instance_id, parent))
+            .transpose().map_err(query_response_message)?.map(|parent| parent.remote_id);
         let stored = store.move_entry(&entry.remote_id, parent_remote.as_deref(), name).map_err(|error| error.to_string())?;
         let updated = FileEntry {
             file_id: entry.file_id.clone(),
@@ -319,21 +273,16 @@ impl<'a> FileSyncSource<'a> {
         };
         replace_file_entry(cx, &updated).map_err(query_response_message)?;
         if updated.kind == crate::files::FileKind::Directory {
-            sync_moved_children(cx, &store, &entry.place_id, &entry.app_instance_id, &updated)
-                .map_err(query_response_message)?;
+            sync_moved_children(cx, &store, &entry.place_id, &entry.app_instance_id, &updated).map_err(query_response_message)?;
         }
         publish_file_event(cx, "file.moved", &updated);
         Ok(updated)
     }
 
     pub(super) fn delete_entry(&mut self, entry: &FileEntry) -> Result<(), String> {
-        if self.gateway.is_some() {
-            self.gateway_data("file.delete", about(entry, serde_json::json!({})))?;
-            return Ok(());
-        }
+        if self.gateway.is_some() { self.gateway_data("file.delete", about(entry, serde_json::json!({})))?; return Ok(()); }
         let cx = self.cx();
-        trash_file_entry(cx, self.settings, &entry.place_id, &entry.app_instance_id, entry.file_id.as_str())
-            .map_err(query_response_message)?;
+        trash_file_entry(cx, self.settings, &entry.place_id, &entry.app_instance_id, entry.file_id.as_str()).map_err(query_response_message)?;
         publish_file_event(cx, "file.deleted", entry);
         Ok(())
     }
@@ -341,28 +290,18 @@ impl<'a> FileSyncSource<'a> {
 }
 
 impl Drop for FileSyncSource<'_> {
-    fn drop(&mut self) {
-        if let Some(mut websocket) = self.gateway.take() {
-            close_node_websocket(&mut websocket);
-        }
-    }
+    fn drop(&mut self) { if let Some(mut websocket) = self.gateway.take() { close_node_websocket(&mut websocket); } }
 }
 
 pub(super) fn file_sync_app_place_root_projection(document: &JsonValue) -> bool {
     fn declared(definition: &JsonValue) -> bool {
-        definition
-            .get("files")
-            .and_then(|files| files.get("projection"))
-            .and_then(JsonValue::as_str)
-            == Some("place-root")
+        definition.get("files").and_then(|files| files.get("projection")).and_then(JsonValue::as_str) == Some("place-root")
     }
 
     if let Some(definition) = document.get("definition") {
         if declared(definition) { return true; }
         if let Some(serialized) = definition.as_str() {
-            if let Ok(definition) = serde_json::from_str::<JsonValue>(serialized) {
-                if declared(&definition) { return true; }
-            }
+            if let Ok(definition) = serde_json::from_str::<JsonValue>(serialized) { if declared(&definition) { return true; } }
         }
     }
 
@@ -372,15 +311,11 @@ pub(super) fn file_sync_app_place_root_projection(document: &JsonValue) -> bool 
 }
 
 pub(super) fn query_response_message(response: QueryResponse) -> String {
-    match serde_json::to_string(&response) {
-        Ok(value) => value,
-        Err(_) => "OpenGlacier operation failed".to_owned(),
-    }
+    match serde_json::to_string(&response) { Ok(value) => value, Err(_) => "OpenGlacier operation failed".to_owned() }
 }
 
 pub(super) fn atomic_sync_write(destination: &Path, source: &mut dyn Read) -> Result<u64, String> {
-    write_file_atomic(destination, &sync_temporary_path(destination), |output| io::copy(source, output))
-        .map_err(|error| error.to_string())
+    write_file_atomic(destination, &sync_temporary_path(destination), |output| io::copy(source, output)).map_err(|error| error.to_string())
 }
 
 pub(super) fn sync_temporary_path(destination: &Path) -> PathBuf {
@@ -389,9 +324,7 @@ pub(super) fn sync_temporary_path(destination: &Path) -> PathBuf {
 }
 
 pub(super) fn replace_sync_file(temporary: &Path, destination: &Path) -> Result<(), String> {
-    if destination.exists() {
-        fs::remove_file(destination).map_err(|error| error.to_string())?;
-    }
+    if destination.exists() { fs::remove_file(destination).map_err(|error| error.to_string())?; }
     fs::rename(temporary, destination).map_err(|error| error.to_string())
 }
 
@@ -403,9 +336,7 @@ pub(super) fn file_sync_local_metadata(path: &Path) -> Result<(Option<u64>, Opti
 }
 
 pub(super) fn file_sync_local_matches(path: &Path, entry: &FileSyncIndexEntry) -> bool {
-    if entry.kind.as_deref() == Some("directory") {
-        return path.is_dir();
-    }
+    if entry.kind.as_deref() == Some("directory") { return path.is_dir(); }
     let Ok((size, modified)) = file_sync_local_metadata(path) else { return false; };
     // Size + millisecond mtime is the hot-path change detector. The watcher is
     // only a trigger and every mutation is reconciled against remote metadata,
@@ -423,8 +354,7 @@ pub(super) const FILE_SYNC_SETTLE_MS: u64 = 3_000;
 /// time in the future counts as settled, or a skewed clock would hold it back forever.
 pub(super) fn file_sync_settling(path: &Path) -> bool {
     let now = unix_time_millis();
-    file_sync_local_metadata(path).ok().and_then(|(_, modified)| modified)
-        .is_some_and(|modified| modified <= now && now - modified < FILE_SYNC_SETTLE_MS)
+    file_sync_local_metadata(path).ok().and_then(|(_, modified)| modified).is_some_and(|modified| modified <= now && now - modified < FILE_SYNC_SETTLE_MS)
 }
 
 /// Tells the members of the entry's Place that it changed (`file.created`, `file.moved`…), with its name.
@@ -453,9 +383,7 @@ fn index_entry(logical: &FileEntry, path: PathBuf, local: (Option<u64>, Option<u
 
 pub(super) fn file_sync_local_fingerprint(path: &Path) -> Result<String, String> {
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if metadata.file_type().is_symlink() {
-        return Err(format!("symbolic links are not supported by Files sync: {}", path.display()));
-    }
+    if metadata.file_type().is_symlink() { return Err(format!("symbolic links are not supported by Files sync: {}", path.display())); }
     let mut hash = FNV1A64_OFFSET;
     if metadata.is_file() {
         // Move correlation must stay cheap for large files. Size + mtime is
@@ -466,9 +394,7 @@ pub(super) fn file_sync_local_fingerprint(path: &Path) -> Result<String, String>
         // Never recursively fingerprint directories: the scanner already walks
         // every entry once, and recursive hashes make nested trees O(n²).
         hash = fnv1a64_continue(hash, b"D");
-    } else {
-        return Err(format!("unsupported filesystem entry in Files sync: {}", path.display()));
-    }
+    } else { return Err(format!("unsupported filesystem entry in Files sync: {}", path.display())); }
     let modified = metadata.modified().ok().and_then(system_time_millis).unwrap_or_default();
     hash = fnv1a64_continue(hash, &modified.to_le_bytes());
     Ok(format!("fnv1a64-meta:{hash:016x}"))
@@ -485,21 +411,16 @@ pub(super) struct FileSyncLocalEntry {
 pub(super) fn file_sync_scan_local_root(root: &Path, scan_root: &Path, output: &mut HashMap<PathBuf, FileSyncLocalEntry>) -> Result<(), String> {
     if !scan_root.exists() { return Ok(()); }
     let metadata = fs::symlink_metadata(scan_root).map_err(|error| error.to_string())?;
-    if metadata.file_type().is_symlink() {
-        return Err(format!("symbolic links are not supported by Files sync: {}", scan_root.display()));
-    }
+    if metadata.file_type().is_symlink() { return Err(format!("symbolic links are not supported by Files sync: {}", scan_root.display())); }
     if !metadata.is_dir() { return Ok(()); }
     let mut pending = vec![scan_root.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        let mut children = fs::read_dir(&directory).map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+        let mut children = fs::read_dir(&directory).map_err(|error| error.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
         children.sort_by_key(|entry| entry.file_name());
         for child in children {
             let path = child.path();
             let file_type = child.file_type().map_err(|error| error.to_string())?;
-            if file_type.is_symlink() {
-                return Err(format!("symbolic links are not supported by Files sync: {}", path.display()));
-            }
+            if file_type.is_symlink() { return Err(format!("symbolic links are not supported by Files sync: {}", path.display())); }
             let relative_path = path.strip_prefix(root).map_err(|_| format!("sync path escaped configured root: {}", path.display()))?.to_path_buf();
             let (size, modified_at) = file_sync_local_metadata(&path)?;
             if file_type.is_dir() {
@@ -509,18 +430,14 @@ pub(super) fn file_sync_scan_local_root(root: &Path, scan_root: &Path, output: &
             } else if file_type.is_file() {
                 let fingerprint = file_sync_local_fingerprint(&path)?;
                 output.insert(relative_path, FileSyncLocalEntry { kind: "file", size, modified_at, fingerprint });
-            } else {
-                return Err(format!("unsupported filesystem entry in Files sync: {}", path.display()));
-            }
+            } else { return Err(format!("unsupported filesystem entry in Files sync: {}", path.display())); }
         }
     }
     Ok(())
 }
 
 pub(super) fn file_sync_mutable_ids(entries: &[FileEntry], selection: &crate::files::FileSyncSelection) -> HashSet<String> {
-    if selection.mode == FileSyncSelectionMode::All {
-        return entries.iter().map(|entry| entry.file_id.as_str().to_owned()).collect();
-    }
+    if selection.mode == FileSyncSelectionMode::All { return entries.iter().map(|entry| entry.file_id.as_str().to_owned()).collect(); }
     let by_id: HashMap<String, &FileEntry> = entries.iter().map(|entry| (entry.file_id.as_str().to_owned(), entry)).collect();
     let selected: HashSet<&str> = selection.folder_ids.iter().map(String::as_str).collect();
     entries.iter().filter_map(|entry| {
@@ -557,13 +474,11 @@ pub(super) fn file_sync_local_name(path: &Path, kind: &str) -> Result<String, St
     let name = path.file_name().and_then(|value| value.to_str()).filter(|value| !value.is_empty())
         .ok_or_else(|| format!("Files sync path has no portable UTF-8 name: {}", path.display()))?;
     let fallback = if kind == "directory" { "Folder" } else { "File" };
-    if file_sync_projection_component(name, fallback) != name {
-        return Err(format!("local name cannot be represented safely by Files sync: {name}"));
-    }
+    if file_sync_projection_component(name, fallback) != name { return Err(format!("local name cannot be represented safely by Files sync: {name}")); }
     Ok(name.to_owned())
 }
 
-pub(super) fn file_sync_reconcile_local_mutations( source: &mut FileSyncSource<'_>, root: &Path, selection: &crate::files::FileSyncSelection, base: &Path, primary_files: bool, tree: &[FileEntry], paths: &HashMap<String, PathBuf>, index: &FileSyncIndex, ) -> Result<FileSyncMutationSummary, String> {
+pub(super) fn file_sync_reconcile_local_mutations(source: &mut FileSyncSource<'_>, root: &Path, selection: &crate::files::FileSyncSelection, base: &Path, primary_files: bool, tree: &[FileEntry], paths: &HashMap<String, PathBuf>, index: &FileSyncIndex) -> Result<FileSyncMutationSummary, String> {
     let mutable_ids = file_sync_mutable_ids(tree, selection);
     let by_id: HashMap<String, FileEntry> = tree.iter().cloned().map(|entry| (entry.file_id.as_str().to_owned(), entry)).collect();
     let previous: HashMap<String, FileSyncIndexEntry> = index.entries.iter()
@@ -573,10 +488,7 @@ pub(super) fn file_sync_reconcile_local_mutations( source: &mut FileSyncSource<'
     let mut local = HashMap::<PathBuf, FileSyncLocalEntry>::new();
     if selection.mode == FileSyncSelectionMode::All {
         file_sync_scan_local_root(root, &root.join(base), &mut local)?;
-        if primary_files {
-            let reserved = base.join(APP_FILES_DIRECTORY);
-            local.retain(|path, _| !path.starts_with(&reserved));
-        }
+        if primary_files { let reserved = base.join(APP_FILES_DIRECTORY); local.retain(|path, _| !path.starts_with(&reserved)); }
     } else {
         for folder_id in &selection.folder_ids {
             if let Some(path) = paths.get(folder_id) {
@@ -598,11 +510,8 @@ pub(super) fn file_sync_reconcile_local_mutations( source: &mut FileSyncSource<'
 
     let tracked_paths: HashSet<PathBuf> = previous.values().map(|entry| entry.materialized_path.clone()).collect();
     let remote_paths: HashSet<PathBuf> = paths.values().cloned().collect();
-    let mut candidates: HashSet<PathBuf> = local.keys()
-        .filter(|path| !tracked_paths.contains(*path) && !remote_paths.contains(*path))
-        .cloned().collect();
-    let mut path_to_id: HashMap<PathBuf, String> = previous.values()
-        .filter(|entry| root.join(&entry.materialized_path).exists())
+    let mut candidates: HashSet<PathBuf> = local.keys().filter(|path| !tracked_paths.contains(*path) && !remote_paths.contains(*path)).cloned().collect();
+    let mut path_to_id: HashMap<PathBuf, String> = previous.values().filter(|entry| root.join(&entry.materialized_path).exists())
         .map(|entry| (entry.materialized_path.clone(), entry.file_id.clone())).collect();
     let mut handled_missing_prefixes = Vec::<PathBuf>::new();
     let mut summary = FileSyncMutationSummary::default();
@@ -681,8 +590,7 @@ pub(super) fn file_sync_reconcile_local_mutations( source: &mut FileSyncSource<'
             }
         }
 
-        if expected_kind == "directory"
-            && !previous_entry.local_fingerprint.as_deref().is_some_and(|value| value.starts_with("fnv1a64-meta:"))
+        if expected_kind == "directory" && !previous_entry.local_fingerprint.as_deref().is_some_and(|value| value.starts_with("fnv1a64-meta:"))
             && candidates.iter().any(|path| local.get(path).is_some_and(|entry| entry.kind == "directory")) {
             let mut conflict = previous_entry.clone();
             conflict.state = FileSyncEntryState::Conflict;
@@ -693,10 +601,7 @@ pub(super) fn file_sync_reconcile_local_mutations( source: &mut FileSyncSource<'
         }
 
         match source.delete_entry(logical) {
-            Ok(()) => {
-                summary.deleted = summary.deleted.saturating_add(1);
-                handled_missing_prefixes.push(previous_entry.materialized_path.clone());
-            }
+            Ok(()) => { summary.deleted = summary.deleted.saturating_add(1); handled_missing_prefixes.push(previous_entry.materialized_path.clone()); }
             Err(error) => summary.errors.push(serde_json::json!({"placeId":selection.place_id,"instanceId":selection.app_instance_id,"fileId":previous_entry.file_id,"error":error})),
         }
     }
@@ -709,10 +614,7 @@ pub(super) fn file_sync_reconcile_local_mutations( source: &mut FileSyncSource<'
         let parent_path = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let parent_id = if parent_path == base { None } else { path_to_id.get(&parent_path).map(String::as_str) };
         if parent_path != base && parent_id.is_none() { continue; }
-        if candidate.kind == "file" && file_sync_settling(&root.join(&path)) {
-            summary.deferred = summary.deferred.saturating_add(1);
-            continue;
-        }
+        if candidate.kind == "file" && file_sync_settling(&root.join(&path)) { summary.deferred = summary.deferred.saturating_add(1); continue; }
         let name = match file_sync_local_name(&path, candidate.kind) {
             Ok(name) => name,
             Err(error) => {
@@ -721,17 +623,13 @@ pub(super) fn file_sync_reconcile_local_mutations( source: &mut FileSyncSource<'
             }
         };
         let before = file_sync_local_metadata(&root.join(&path)).unwrap_or_default();
-        let created = if candidate.kind == "directory" {
-            source.mkdir(&selection.place_id, &selection.app_instance_id, parent_id, &name)
-        } else {
+        let created = if candidate.kind == "directory" { source.mkdir(&selection.place_id, &selection.app_instance_id, parent_id, &name) } else {
             source.create_file_from_path(&selection.place_id, &selection.app_instance_id, parent_id, &name, &root.join(&path))
         };
         match created {
             Ok(entry) => {
                 summary.created = summary.created.saturating_add(1);
-                if candidate.kind == "file" {
-                    summary.uploaded.push(file_sync_uploaded_entry(&entry, path.clone(), before));
-                }
+                if candidate.kind == "file" { summary.uploaded.push(file_sync_uploaded_entry(&entry, path.clone(), before)); }
                 path_to_id.insert(path, entry.file_id.as_str().to_owned());
             }
             Err(error) => summary.errors.push(serde_json::json!({"placeId":selection.place_id,"instanceId":selection.app_instance_id,"path":path,"error":error})),
@@ -766,15 +664,11 @@ pub(super) fn file_sync_entry_depth(entry: &FileEntry, by_id: &HashMap<String, F
 }
 
 pub(super) fn file_sync_selected_ids(entries: &[FileEntry], selection: &crate::files::FileSyncSelection) -> Result<HashSet<String>, String> {
-    if selection.mode == FileSyncSelectionMode::All {
-        return Ok(entries.iter().map(|entry| entry.file_id.as_str().to_owned()).collect());
-    }
+    if selection.mode == FileSyncSelectionMode::All { return Ok(entries.iter().map(|entry| entry.file_id.as_str().to_owned()).collect()); }
     let by_id: HashMap<String, &FileEntry> = entries.iter().map(|entry| (entry.file_id.as_str().to_owned(), entry)).collect();
     for folder_id in &selection.folder_ids {
         let folder = by_id.get(folder_id).ok_or_else(|| format!("selected Files folder {folder_id} no longer exists"))?;
-        if folder.kind != crate::files::FileKind::Directory {
-            return Err(format!("selected Files object {folder_id} is not a directory"));
-        }
+        if folder.kind != crate::files::FileKind::Directory { return Err(format!("selected Files object {folder_id} is not a directory")); }
     }
 
     let selected: HashSet<&str> = selection.folder_ids.iter().map(String::as_str).collect();
@@ -789,9 +683,7 @@ pub(super) fn file_sync_selected_ids(entries: &[FileEntry], selection: &crate::f
             if guard > entries.len() { break; }
             current = by_id.get(file_id).and_then(|value| value.parent_id.as_ref().map(|parent| parent.as_str()));
         }
-        if included {
-            materialized.insert(entry.file_id.as_str().to_owned());
-        }
+        if included { materialized.insert(entry.file_id.as_str().to_owned()); }
     }
     // Ancestor directories are materialized as containers so a selected nested
     // folder keeps its natural path from the instance root.
@@ -823,7 +715,7 @@ pub(super) fn file_sync_reserve_component(base: &Path, desired: String, stable_i
     }
 }
 
-pub(super) fn file_sync_relative_paths( entries: &[FileEntry], included: &HashSet<String>, base: &Path, primary_files: bool, claimed: &mut HashMap<String, String>, ) -> HashMap<String, PathBuf> {
+pub(super) fn file_sync_relative_paths(entries: &[FileEntry], included: &HashSet<String>, base: &Path, primary_files: bool, claimed: &mut HashMap<String, String>) -> HashMap<String, PathBuf> {
     let by_id: HashMap<String, FileEntry> = entries.iter().cloned().map(|entry| (entry.file_id.as_str().to_owned(), entry)).collect();
     let mut ordered: Vec<&FileEntry> = entries.iter().filter(|entry| included.contains(entry.file_id.as_str())).collect();
     ordered.sort_by_key(|entry| file_sync_entry_depth(entry, &by_id));
@@ -832,9 +724,7 @@ pub(super) fn file_sync_relative_paths( entries: &[FileEntry], included: &HashSe
         let parent = entry.parent_id.as_ref().and_then(|parent| paths.get(parent.as_str())).cloned().unwrap_or_else(|| base.to_path_buf());
         let fallback = if entry.kind == crate::files::FileKind::Directory { "Folder" } else { "File" };
         let mut name = file_sync_projection_component(&entry.name, fallback);
-        if primary_files && entry.parent_id.is_none() && name.eq_ignore_ascii_case(APP_FILES_DIRECTORY) {
-            name = PRIMARY_APPS_COLLISION_NAME.to_owned();
-        }
+        if primary_files && entry.parent_id.is_none() && name.eq_ignore_ascii_case(APP_FILES_DIRECTORY) { name = PRIMARY_APPS_COLLISION_NAME.to_owned(); }
         let name = file_sync_reserve_component(&parent, name, entry.file_id.as_str(), claimed);
         paths.insert(entry.file_id.as_str().to_owned(), parent.join(name));
     }
@@ -843,13 +733,11 @@ pub(super) fn file_sync_relative_paths( entries: &[FileEntry], included: &HashSe
 
 pub(super) fn file_sync_rebase_index_paths(index: &mut FileSyncIndex, old_prefix: &Path, new_prefix: &Path) {
     for entry in &mut index.entries {
-        if let Ok(suffix) = entry.materialized_path.strip_prefix(old_prefix) {
-            entry.materialized_path = new_prefix.join(suffix);
-        }
+        if let Ok(suffix) = entry.materialized_path.strip_prefix(old_prefix) { entry.materialized_path = new_prefix.join(suffix); }
     }
 }
 
-pub(super) fn file_sync_materialize_entry( source: &mut FileSyncSource<'_>, root: &Path, logical: &FileEntry, relative_path: PathBuf, index: &mut FileSyncIndex, ) -> Result<(FileSyncIndexEntry, bool, bool), String> {
+pub(super) fn file_sync_materialize_entry(source: &mut FileSyncSource<'_>, root: &Path, logical: &FileEntry, relative_path: PathBuf, index: &mut FileSyncIndex) -> Result<(FileSyncIndexEntry, bool, bool), String> {
     let key_matches = |entry: &&FileSyncIndexEntry| entry.place_id == logical.place_id && entry.app_instance_id == logical.app_instance_id && entry.file_id == logical.file_id.as_str();
     let destination = root.join(&relative_path);
 
@@ -863,14 +751,10 @@ pub(super) fn file_sync_materialize_entry( source: &mut FileSyncSource<'_>, root
     // the current local object still matches that previous base entry. A genuinely
     // untracked occupant therefore continues to conflict.
     let existing = index.entries.iter().find(key_matches).cloned().or_else(|| {
-        if !destination.exists() {
-            return None;
-        }
+        if !destination.exists() { return None; }
         index.entries.iter().find(|entry| {
-            entry.place_id == logical.place_id
-                && entry.app_instance_id == logical.app_instance_id
-                && entry.materialized_path == relative_path
-                && file_sync_local_matches(&destination, entry)
+            entry.place_id == logical.place_id && entry.app_instance_id == logical.app_instance_id
+                && entry.materialized_path == relative_path && file_sync_local_matches(&destination, entry)
         }).cloned()
     });
     if let Some(previous) = existing.as_ref() {
@@ -880,9 +764,7 @@ pub(super) fn file_sync_materialize_entry( source: &mut FileSyncSource<'_>, root
                 if let Some(parent) = destination.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
                 fs::rename(&old_path, &destination).map_err(|error| error.to_string())?;
                 file_sync_prune_empty_ancestors(old_path.parent(), root);
-                if logical.kind == crate::files::FileKind::Directory {
-                    file_sync_rebase_index_paths(index, &previous.materialized_path, &relative_path);
-                }
+                if logical.kind == crate::files::FileKind::Directory { file_sync_rebase_index_paths(index, &previous.materialized_path, &relative_path); }
             }
         }
     }
@@ -899,8 +781,7 @@ pub(super) fn file_sync_materialize_entry( source: &mut FileSyncSource<'_>, root
     if let Some(previous) = existing.as_ref() {
         let tracked_path = root.join(&previous.materialized_path);
         if tracked_path.exists() && !file_sync_local_matches(&tracked_path, previous) {
-            let remote_unchanged = previous.remote_etag == logical.metadata.etag
-                && previous.remote_modified_at == logical.metadata.modified_at;
+            let remote_unchanged = previous.remote_etag == logical.metadata.etag && previous.remote_modified_at == logical.metadata.modified_at;
             if remote_unchanged {
                 if file_sync_settling(&tracked_path) {
                     // Keep the base entry's local size and time, so a later pass still sees the change.
@@ -934,10 +815,7 @@ pub(super) fn file_sync_materialize_entry( source: &mut FileSyncSource<'_>, root
 
 pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engine: &Engine, config: &FileSyncConfig, index: &mut FileSyncIndex, identity_id: &str, device_id: &str, allow_local_mutations: bool) -> Result<JsonValue, String> {
     if !config.root.is_dir() {
-        return Err(format!(
-            "Files sync root {} is unavailable; refusing local deletions until the root is restored or reconfigured",
-            config.root.display()
-        ));
+        return Err(format!("Files sync root {} is unavailable; refusing local deletions until the root is restored or reconfigured", config.root.display()));
     }
     let mut source = FileSyncSource::connect(settings, engine)?;
     let apps = source.apps()?;
@@ -1008,9 +886,7 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
         let apps_namespace = place_base.join(APP_FILES_DIRECTORY);
         claimed.entry(apps_namespace.to_string_lossy().to_lowercase()).or_insert_with(|| format!("apps:{}", selection.place_id));
 
-        if !instance_cache.contains_key(&selection.place_id) {
-            instance_cache.insert(selection.place_id.clone(), source.instances(&selection.place_id)?);
-        }
+        if !instance_cache.contains_key(&selection.place_id) { instance_cache.insert(selection.place_id.clone(), source.instances(&selection.place_id)?); }
         let instances = instance_cache.get(&selection.place_id).expect("inserted above");
         let Some(instance) = instances.get(&selection.app_instance_id) else {
             errors.push(serde_json::json!({"placeId": selection.place_id, "instanceId": selection.app_instance_id, "error": "selected App instance is not active"}));
@@ -1018,9 +894,7 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
         };
         let app = apps.get(&instance.app_id).cloned().unwrap_or(FileSyncAppProjection { name: instance.app_id.clone(), place_root_projection: false });
         let primary_files = app.place_root_projection;
-        let base = if primary_files {
-            place_base.clone()
-        } else {
+        let base = if primary_files { place_base.clone() } else {
             let app_name = file_sync_projection_component(&app.name, "App");
             let app_dir = file_sync_reserve_component(&apps_namespace, app_name, &format!("app:{}", instance.app_id), &mut claimed);
             let app_base = apps_namespace.join(app_dir);
@@ -1055,9 +929,7 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
                     continue;
                 }
             }
-        } else {
-            FileSyncMutationSummary::default()
-        };
+        } else { FileSyncMutationSummary::default() };
         created = created.saturating_add(mutations.created);
         moved = moved.saturating_add(mutations.moved);
         deleted = deleted.saturating_add(mutations.deleted);
@@ -1076,10 +948,7 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
                         let mut current = candidate.parent_id.as_ref().map(|value| value.as_str());
                         let mut guard = 0usize;
                         while let Some(parent_id) = current {
-                            if parent_id == conflict.file_id {
-                                blocked_ids.insert(candidate.file_id.as_str().to_owned());
-                                break;
-                            }
+                            if parent_id == conflict.file_id { blocked_ids.insert(candidate.file_id.as_str().to_owned()); break; }
                             guard = guard.saturating_add(1);
                             if guard > tree.len() { break; }
                             current = old_by_id.get(parent_id).and_then(|entry| entry.parent_id.as_ref().map(|value| value.as_str()));
@@ -1139,9 +1008,7 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
     // An unreadable scope keeps its entries as they were: an unreachable provider
     // is not a deselection, and the local copies below must not be removed.
     for entry in index.entries.iter().filter(|entry| unreadable.contains(&(entry.place_id.clone(), entry.app_instance_id.clone()))) {
-        if seen.insert((entry.place_id.clone(), entry.app_instance_id.clone(), entry.file_id.clone())) {
-            next_entries.push(entry.clone());
-        }
+        if seen.insert((entry.place_id.clone(), entry.app_instance_id.clone(), entry.file_id.clone())) { next_entries.push(entry.clone()); }
     }
 
     // Entries that are no longer selected are removed only when their local
@@ -1158,9 +1025,7 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
             if file_sync_local_matches(&path, &entry) {
                 if let Err(error) = fs::remove_file(&path) {
                     entry.state = FileSyncEntryState::Error; entry.last_error = Some(error.to_string()); next_entries.push(entry);
-                } else {
-                    file_sync_prune_empty_ancestors(path.parent(), &config.root);
-                }
+                } else { file_sync_prune_empty_ancestors(path.parent(), &config.root); }
             } else {
                 entry.state = FileSyncEntryState::Conflict;
                 entry.last_error = Some("local file changed after it left the sync selection".to_owned());
@@ -1192,9 +1057,7 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
         if entry.kind.as_deref() == Some("file") && (size, modified_at) != (entry.local_size, entry.local_modified_at) { continue; }
         entry.local_size = size;
         entry.local_modified_at = modified_at;
-        if let Ok(fingerprint) = file_sync_local_fingerprint(&path) {
-            entry.local_fingerprint = Some(fingerprint);
-        }
+        if let Ok(fingerprint) = file_sync_local_fingerprint(&path) { entry.local_fingerprint = Some(fingerprint); }
     }
     next_entries.sort_by(|left, right| (&left.place_id, &left.app_instance_id, &left.file_id).cmp(&(&right.place_id, &right.app_instance_id, &right.file_id)));
     index.entries = next_entries;
@@ -1214,41 +1077,23 @@ pub(super) fn run_file_sync_materialization(settings: &ConnectionSettings, engin
 
 
 pub(super) fn file_sync_signal(runtime: &FileSyncRuntime, trigger: &str) {
-    if let Some(sender) = runtime.trigger.as_ref() {
-        let _ = sender.send(trigger.to_owned());
-    }
+    if let Some(sender) = runtime.trigger.as_ref() { let _ = sender.send(trigger.to_owned()); }
 }
 
 pub(super) fn file_sync_event_relevant(event_type: &str) -> bool {
-    if event_type == "backup.restored" {
-        return true;
-    }
-    if event_type.starts_with("file.sync.") {
-        return false;
-    }
-    event_type.starts_with("file.")
-        || matches!(event_type, "place.created" | "place.updated" | "place.deleted")
-        || event_type.starts_with("place.resource.")
-        || event_type == "place.resources.updated"
-        || event_type.starts_with("place.access.")
-        || matches!(event_type, "app.created" | "app.updated" | "app.deleted")
+    if event_type == "backup.restored" { return true; }
+    if event_type.starts_with("file.sync.") { return false; }
+    event_type.starts_with("file.") || matches!(event_type, "place.created" | "place.updated" | "place.deleted")
+        || event_type.starts_with("place.resource.") || event_type == "place.resources.updated"
+        || event_type.starts_with("place.access.") || matches!(event_type, "app.created" | "app.updated" | "app.deleted")
         || event_type.starts_with("app.instance.")
 }
 
-pub(super) fn run_file_sync_once( settings: &ConnectionSettings, engine: &Engine, identity_id: &str, device_id: &str, ) -> Result<(u64, JsonValue), String> {
-    let _run = settings
-        .file_sync_run
-        .lock()
-        .map_err(|_| "Files sync execution lock is unavailable".to_owned())?;
+pub(super) fn run_file_sync_once(settings: &ConnectionSettings, engine: &Engine, identity_id: &str, device_id: &str) -> Result<(u64, JsonValue), String> {
+    let _run = settings.file_sync_run.lock().map_err(|_| "Files sync execution lock is unavailable".to_owned())?;
     let (config, index_path) = {
-        let runtime = settings
-            .file_sync
-            .lock()
-            .map_err(|_| "Files sync local state is unavailable".to_owned())?;
-        let config = runtime
-            .config
-            .clone()
-            .ok_or_else(|| "configure a Files sync root before running synchronization".to_owned())?;
+        let runtime = settings.file_sync.lock().map_err(|_| "Files sync local state is unavailable".to_owned())?;
+        let config = runtime.config.clone().ok_or_else(|| "configure a Files sync root before running synchronization".to_owned())?;
         (config, runtime.index_path.clone())
     };
     let mut index = match FileSyncIndex::load(&index_path) {
@@ -1258,26 +1103,14 @@ pub(super) fn run_file_sync_once( settings: &ConnectionSettings, engine: &Engine
     };
     let (run_at, started) = (unix_time_millis(), Instant::now());
     let allow_local_mutations = !config.local_baseline_required;
-    let result = run_file_sync_materialization(settings, engine, &config, &mut index, identity_id, device_id, allow_local_mutations)
-        .and_then(|summary| {
-            index
-                .save(&index_path)
-                .map_err(|error| format!("cannot persist Files sync index: {error}"))?;
+    let result = run_file_sync_materialization(settings, engine, &config, &mut index, identity_id, device_id, allow_local_mutations).and_then(|summary| {
+            index.save(&index_path).map_err(|error| format!("cannot persist Files sync index: {error}"))?;
             if config.local_baseline_required {
                 let mut updated = config.clone();
                 updated.local_baseline_required = false;
-                let config_path = settings
-                    .file_sync
-                    .lock()
-                    .map_err(|_| "Files sync local state is unavailable".to_owned())?
-                    .config_path
-                    .clone();
-                updated
-                    .save(&config_path)
-                    .map_err(|error| format!("cannot persist Files sync configuration after root baseline: {error}"))?;
-                if let Ok(mut runtime) = settings.file_sync.lock() {
-                    runtime.config = Some(updated);
-                }
+                let config_path = settings.file_sync.lock().map_err(|_| "Files sync local state is unavailable".to_owned())?.config_path.clone();
+                updated.save(&config_path).map_err(|error| format!("cannot persist Files sync configuration after root baseline: {error}"))?;
+                if let Ok(mut runtime) = settings.file_sync.lock() { runtime.config = Some(updated); }
             }
             Ok(summary)
         });
@@ -1291,24 +1124,15 @@ pub(super) fn run_file_sync_once( settings: &ConnectionSettings, engine: &Engine
     result.map(|summary| (run_at, summary))
 }
 
-pub(super) fn start_file_sync_worker( settings: Arc<ConnectionSettings>, engine: Arc<Engine>, event_engine: Arc<EventEngine>, ) -> Option<thread::JoinHandle<()>> {
-    if !settings.service_capabilities.contains(ServiceCapability::Files) {
-        return None;
-    }
+pub(super) fn start_file_sync_worker(settings: Arc<ConnectionSettings>, engine: Arc<Engine>, event_engine: Arc<EventEngine>) -> Option<thread::JoinHandle<()>> {
+    if !settings.service_capabilities.contains(ServiceCapability::Files) { return None; }
 
     let (trigger_tx, trigger_rx) = std::sync::mpsc::channel::<String>();
     if let Ok(mut runtime) = settings.file_sync.lock() {
         runtime.trigger = Some(trigger_tx.clone());
         runtime.worker_running = true;
-        runtime.remote_events = if has_upstream_gateway(&settings)
-            && settings.service_capabilities.contains(ServiceCapability::Events)
-        {
-            "connecting".to_owned()
-        } else if has_upstream_gateway(&settings) {
-            "disabled".to_owned()
-        } else {
-            "local".to_owned()
-        };
+        runtime.remote_events = if has_upstream_gateway(&settings) && settings.service_capabilities.contains(ServiceCapability::Events)
+        { "connecting".to_owned() } else if has_upstream_gateway(&settings) { "disabled".to_owned() } else { "local".to_owned() };
     }
 
     // Local Core events cover standalone operation and provider-side mutations.
@@ -1322,16 +1146,11 @@ pub(super) fn start_file_sync_worker( settings: Arc<ConnectionSettings>, engine:
             "app.instance.*".to_owned(),
         ]);
         let sender = trigger_tx.clone();
-        thread::Builder::new()
-            .name("og-file-sync-events-local".to_owned())
-            .spawn(move || {
+        thread::Builder::new().name("og-file-sync-events-local".to_owned()).spawn(move || {
                 while let Ok(event) = subscription.recv() {
-                    if file_sync_event_relevant(&event.event_type) {
-                        let _ = sender.send(format!("core:{}", event.event_type));
-                    }
+                    if file_sync_event_relevant(&event.event_type) { let _ = sender.send(format!("core:{}", event.event_type)); }
                 }
-            })
-            .ok();
+            }).ok();
     }
 
     // Remote authoritative events are relayed into the local EventEngine once per
@@ -1343,17 +1162,12 @@ pub(super) fn start_file_sync_worker( settings: Arc<ConnectionSettings>, engine:
     {
         let watch_settings = Arc::clone(&settings);
         let sender = trigger_tx.clone();
-        thread::Builder::new()
-            .name("og-file-sync-watcher".to_owned())
-            .spawn(move || run_file_sync_watcher(watch_settings, sender))
-            .ok();
+        thread::Builder::new().name("og-file-sync-watcher".to_owned()).spawn(move || run_file_sync_watcher(watch_settings, sender)).ok();
     }
 
     let _ = trigger_tx.send("startup".to_owned());
     let worker_events = Arc::clone(&event_engine);
-    thread::Builder::new()
-        .name("og-file-sync-worker".to_owned())
-        .spawn(move || {
+    thread::Builder::new().name("og-file-sync-worker".to_owned()).spawn(move || {
             // A pass that left files settling wakes again once they may have
             // settled, even when no further filesystem event arrives.
             let mut settle_wait = None::<Duration>;
@@ -1366,27 +1180,17 @@ pub(super) fn start_file_sync_worker( settings: Arc<ConnectionSettings>, engine:
                     None => trigger_rx.recv().map_err(|_| ()),
                 };
                 let Ok(mut trigger) = next else { break; };
-                if let Ok(mut runtime) = settings.file_sync.lock() {
-                    runtime.worker_pending = true;
-                    runtime.last_trigger = Some(trigger.clone());
-                }
+                if let Ok(mut runtime) = settings.file_sync.lock() { runtime.worker_pending = true; runtime.last_trigger = Some(trigger.clone()); }
 
                 // Quiet-period debounce. Large copies or remote batches therefore
                 // collapse to one reconciliation rather than one run per event.
                 while let Ok(next) = trigger_rx.recv_timeout(Duration::from_millis(350)) {
                     trigger = next;
-                    if let Ok(mut runtime) = settings.file_sync.lock() {
-                        runtime.last_trigger = Some(trigger.clone());
-                    }
+                    if let Ok(mut runtime) = settings.file_sync.lock() { runtime.last_trigger = Some(trigger.clone()); }
                 }
 
                 let configured = settings.file_sync.lock().ok().is_some_and(|runtime| runtime.config.is_some());
-                if !configured {
-                    if let Ok(mut runtime) = settings.file_sync.lock() {
-                        runtime.worker_pending = false;
-                    }
-                    continue;
-                }
+                if !configured { if let Ok(mut runtime) = settings.file_sync.lock() { runtime.worker_pending = false; } continue; }
 
                 let Some(credential) = settings.upstream_identity.as_ref() else {
                     // Standalone Core has no daemon-owned Identity. Manual file.sync.run
@@ -1404,31 +1208,17 @@ pub(super) fn start_file_sync_worker( settings: Arc<ConnectionSettings>, engine:
                 let result = run_file_sync_once(&settings, &engine, &credential.identity_id, &credential.device_id);
                 settings.file_sync_applying.store(false, Ordering::Release);
                 let watcher_changed_during_run = settings.file_sync_watcher_dirty.swap(false, Ordering::AcqRel);
-                if let Ok(mut runtime) = settings.file_sync.lock() {
-                    runtime.worker_pending = false;
-                }
-                if watcher_changed_during_run {
-                    if let Ok(runtime) = settings.file_sync.lock() {
-                        file_sync_signal(&runtime, "filesystem.post_sync");
-                    }
-                }
+                if let Ok(mut runtime) = settings.file_sync.lock() { runtime.worker_pending = false; }
+                if watcher_changed_during_run { if let Ok(runtime) = settings.file_sync.lock() { file_sync_signal(&runtime, "filesystem.post_sync"); } }
                 match result {
                     Ok((completed_at, summary)) => {
-                        if summary.u64_field("deferred").is_some_and(|count| count > 0) {
-                            settle_wait = Some(Duration::from_millis(FILE_SYNC_SETTLE_MS));
-                        }
-                        worker_events.publish_global("file.sync.completed", serde_json::json!({
-                            "completedAt": completed_at,
-                            "summary": summary,
-                        }));
+                        if summary.u64_field("deferred").is_some_and(|count| count > 0) { settle_wait = Some(Duration::from_millis(FILE_SYNC_SETTLE_MS)); }
+                        worker_events.publish_global("file.sync.completed", serde_json::json!({ "completedAt": completed_at, "summary": summary }));
                     }
-                    Err(error) => {
-                        worker_events.publish_global("file.sync.failed", serde_json::json!({"error": error}));
-                    }
+                    Err(error) => { worker_events.publish_global("file.sync.failed", serde_json::json!({"error": error})); }
                 }
             }
-        })
-        .ok()
+        }).ok()
 }
 
 #[cfg(feature = "files-watch")]
@@ -1439,9 +1229,7 @@ pub(super) fn run_file_sync_watcher(settings: Arc<ConnectionSettings>, sender: s
     let mut watcher: RecommendedWatcher = match notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result {
             // Access-only noise does not represent a local mutation.
-            if matches!(event.kind, notify::EventKind::Access(_)) {
-                return;
-            }
+            if matches!(event.kind, notify::EventKind::Access(_)) { return; }
             if applying.load(Ordering::Acquire) {
                 // Remote materialization can generate thousands of native events
                 // for one large file. Remember only that one verification pass is
@@ -1451,59 +1239,35 @@ pub(super) fn run_file_sync_watcher(settings: Arc<ConnectionSettings>, sender: s
             }
             if !event.paths.is_empty() && event.paths.iter().all(|path| {
                 path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.contains(".ogsync-") && name.ends_with(".part"))
-            }) {
-                return;
-            }
+            }) { return; }
             let _ = callback_sender.send("filesystem.changed".to_owned());
         }
     }) {
         Ok(watcher) => watcher,
-        Err(error) => {
-            if let Ok(mut runtime) = settings.file_sync.lock() {
-                runtime.local_watcher = format!("error: {error}");
-            }
-            return;
-        }
+        Err(error) => { if let Ok(mut runtime) = settings.file_sync.lock() { runtime.local_watcher = format!("error: {error}"); } return; }
     };
 
     let mut watched_root: Option<PathBuf> = None;
     loop {
-        let root = settings
-            .file_sync
-            .lock()
-            .ok()
-            .and_then(|runtime| runtime.config.as_ref().map(|config| config.root.clone()));
+        let root = settings.file_sync.lock().ok().and_then(|runtime| runtime.config.as_ref().map(|config| config.root.clone()));
         if root != watched_root {
-            if let Some(previous) = watched_root.take() {
-                let _ = watcher.unwatch(&previous);
-            }
+            if let Some(previous) = watched_root.take() { let _ = watcher.unwatch(&previous); }
             match root {
                 Some(root) => {
                     if !root.is_dir() {
                         if let Ok(mut runtime) = settings.file_sync.lock() {
                             runtime.local_watcher = "waiting_root".to_owned();
-                            runtime.last_run_error = Some(format!(
-                                "Files sync root {} is unavailable; restore or reconfigure it",
-                                root.display()
-                            ));
+                            runtime.last_run_error = Some(format!("Files sync root {} is unavailable; restore or reconfigure it", root.display()));
                         }
                     } else if let Err(error) = watcher.watch(&root, RecursiveMode::Recursive).map_err(io::Error::other) {
-                        if let Ok(mut runtime) = settings.file_sync.lock() {
-                            runtime.local_watcher = format!("error: {error}");
-                        }
+                        if let Ok(mut runtime) = settings.file_sync.lock() { runtime.local_watcher = format!("error: {error}"); }
                     } else {
                         watched_root = Some(root);
-                        if let Ok(mut runtime) = settings.file_sync.lock() {
-                            runtime.local_watcher = "active".to_owned();
-                        }
+                        if let Ok(mut runtime) = settings.file_sync.lock() { runtime.local_watcher = "active".to_owned(); }
                         let _ = sender.send("filesystem.root.changed".to_owned());
                     }
                 }
-                None => {
-                    if let Ok(mut runtime) = settings.file_sync.lock() {
-                        runtime.local_watcher = "waiting_config".to_owned();
-                    }
-                }
+                None => { if let Ok(mut runtime) = settings.file_sync.lock() { runtime.local_watcher = "waiting_config".to_owned(); } }
             }
         }
         thread::sleep(Duration::from_secs(1));
@@ -1512,9 +1276,7 @@ pub(super) fn run_file_sync_watcher(settings: Arc<ConnectionSettings>, sender: s
 
 #[cfg(not(feature = "files-watch"))]
 pub(super) fn run_file_sync_watcher(settings: Arc<ConnectionSettings>, _sender: std::sync::mpsc::Sender<String>) {
-    if let Ok(mut runtime) = settings.file_sync.lock() {
-        runtime.local_watcher = "not_compiled".to_owned();
-    }
+    if let Ok(mut runtime) = settings.file_sync.lock() { runtime.local_watcher = "not_compiled".to_owned(); }
 }
 
 
@@ -1559,26 +1321,15 @@ pub(super) fn load_file_sync_runtime(configuration: &Configuration) -> Result<Fi
     let config_path = configuration.files_sync_config_path.clone();
     let index_path = configuration.files_sync_index_path.clone();
     let mut config = FileSyncConfig::load(&config_path).map_err(|error| {
-        DaemonError::Runtime(format!(
-            "cannot load Files sync configuration {}: {error}",
-            config_path.display()
-        ))
+        DaemonError::Runtime(format!("cannot load Files sync configuration {}: {error}", config_path.display()))
     })?;
 
     if config.is_none() {
         if let Some(root) = configuration.files_sync_root.as_ref() {
             let bootstrap = FileSyncConfig::new(root.clone());
-            fs::create_dir_all(&bootstrap.root).map_err(|source| {
-                DaemonError::PrepareStorageDirectory {
-                    path: bootstrap.root.clone(),
-                    source,
-                }
-            })?;
+            fs::create_dir_all(&bootstrap.root).map_err(|source| { DaemonError::PrepareStorageDirectory { path: bootstrap.root.clone(), source } })?;
             bootstrap.save(&config_path).map_err(|error| {
-                DaemonError::Runtime(format!(
-                    "cannot persist Files sync configuration {}: {error}",
-                    config_path.display()
-                ))
+                DaemonError::Runtime(format!("cannot persist Files sync configuration {}: {error}", config_path.display()))
             })?;
             config = Some(bootstrap);
         }
@@ -1586,12 +1337,9 @@ pub(super) fn load_file_sync_runtime(configuration: &Configuration) -> Result<Fi
 
     if let Some(config) = config.as_ref() {
         if config.root.exists() && !config.root.is_dir() {
-            return Err(DaemonError::Runtime(format!(
-                "Files sync root {} exists but is not a directory",
-                config.root.display()
-            )));
+            return Err(DaemonError::Runtime(format!("Files sync root {} exists but is not a directory", config.root.display())));
         }
-        debug::log( DebugTopic::Core, None, if config.root.is_dir() { format!("Files sync configured at {}", config.root.display()) } else { format!("Files sync root unavailable at {}; waiting for restore/reconfiguration", config.root.display()) }, );
+        debug::log(DebugTopic::Core, None, if config.root.is_dir() { format!("Files sync configured at {}", config.root.display()) } else { format!("Files sync root unavailable at {}; waiting for restore/reconfiguration", config.root.display()) });
     }
 
     Ok(FileSyncRuntime {

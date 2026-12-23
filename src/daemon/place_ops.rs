@@ -29,33 +29,27 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
         RoutedOperation::SharingCreate(Routed { input: SharingCreateInput { sharing_id, owner, target, permissions, state, created_at }, .. }) => {
             let created_at = created_at.unwrap_or_else(unix_time_millis);
             let query = insert_query("_sharings", serde_json::json!({"sharingId": &sharing_id, "owner": &owner, "target": &target, "permissions": &permissions, "state": &state, "createdAt": created_at}));
-            write_query_then_publish(writer, cx, query, Audience::identities([owner.clone(), target.clone()]), "sharing.created", serde_json::json!({ "sharing": { "sharingId": sharing_id, "owner": owner, "target": target, "permissions": permissions, "state": state, "createdAt": created_at, } }))
+            write_query_then_publish(writer, cx, query, Audience::identities([owner.clone(), target.clone()]), "sharing.created", serde_json::json!({ "sharing": { "sharingId": sharing_id, "owner": owner, "target": target, "permissions": permissions, "state": state, "createdAt": created_at } }))
         }
         RoutedOperation::SharingUpdate(Routed { input: SharingUpdateInput { sharing_id, permissions, state, updated_at }, .. }) => {
             let sharing = load_sharing(cx, &sharing_id)?;
             let updated_at = updated_at.unwrap_or_else(unix_time_millis);
             let mut assignments = Vec::new();
             if let Some(permissions) = permissions.as_ref() {
-                assignments.push(format!(
-                    "permissions = {}",
-                    serde_json::to_string(permissions)
-                        .expect("sharing permissions serialize")
-                ));
+                assignments.push(format!("permissions = {}", serde_json::to_string(permissions).expect("sharing permissions serialize")));
             }
-            if let Some(state) = state.as_ref() {
-                assignments.push(format!("state = {}", query_string(state)));
-            }
+            if let Some(state) = state.as_ref() { assignments.push(format!("state = {}", query_string(state))); }
             assignments.push(format!("updatedAt = {updated_at}"));
-            let query = format!( "on _sharings | where sharingId == {} | set {}", query_string(&sharing_id), assignments.join(", "), );
-            write_query_then_publish(writer, cx, query, Audience::identities([ sharing.owner.clone(), sharing.target.clone(), ]), "sharing.updated", serde_json::json!({ "sharingId": sharing_id, "owner": sharing.owner, "target": sharing.target, "permissions": permissions, "state": state, "updatedAt": updated_at, }))
+            let query = format!("on _sharings | where sharingId == {} | set {}", query_string(&sharing_id), assignments.join(", "));
+            write_query_then_publish(writer, cx, query, Audience::identities([sharing.owner.clone(), sharing.target.clone()]), "sharing.updated", serde_json::json!({ "sharingId": sharing_id, "owner": sharing.owner, "target": sharing.target, "permissions": permissions, "state": state, "updatedAt": updated_at }))
         }
         RoutedOperation::SharingDelete(Routed { input: SharingDeleteInput { sharing_id, deleted_at }, .. }) => {
             let sharing = load_sharing(cx, &sharing_id)?;
             let deleted_at = deleted_at.unwrap_or_else(unix_time_millis);
             let query = quoted!("on _sharings | where sharingId == {} | delete", &sharing_id);
-            write_query_then_publish(writer, cx, query, Audience::identities([ sharing.owner.clone(), sharing.target.clone(), ]), "sharing.deleted", serde_json::json!({ "sharingId": sharing_id, "owner": sharing.owner, "target": sharing.target, "deletedAt": deleted_at, }))
+            write_query_then_publish(writer, cx, query, Audience::identities([sharing.owner.clone(), sharing.target.clone()]), "sharing.deleted", serde_json::json!({ "sharingId": sharing_id, "owner": sharing.owner, "target": sharing.target, "deletedAt": deleted_at }))
         }
-        RoutedOperation::PlaceCreate(Routed { id, input: PlaceCreateInput { name, mood, public_access, created_at }, }) => {
+        RoutedOperation::PlaceCreate(Routed { id, input: PlaceCreateInput { name, mood, public_access, created_at } }) => {
             let owner_identity_id = require_identity(principal, id, "an authenticated identity is required to create a Place")?;
             if public_access.is_some() && !settings.allow_public { reject!(id, "place.public_disabled", "public Places are disabled on this Core (OGD_ALLOW_PUBLIC)"); }
             #[cfg(feature = "auth")]
@@ -63,12 +57,10 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
             let place_id = UuidV7Generator::new().next_id().to_string();
             let created_at = created_at.unwrap_or_else(unix_time_millis);
             let mut document = serde_json::json!({"placeId": &place_id, "name": &name, "mood": &mood, "ownerIdentityId": owner_identity_id, "state": "active", "createdAt": created_at});
-            if let Some(access) = public_access {
-                document["publicAccess"] = access.as_str().into();
-            }
+            if let Some(access) = public_access { document["publicAccess"] = access.as_str().into(); }
             let query = insert_query("_places", document);
             cx.documents(query)?;
-            Ok(reply(writer, id, serde_json::json!({ "placeId": place_id, "name": name, "mood": mood, "ownerIdentityId": owner_identity_id, "role": PlaceRole::Owner.as_str(), "publicAccess": public_access.map(PublicAccess::as_str), "state": "active", "createdAt": created_at, }))?)
+            Ok(reply(writer, id, serde_json::json!({ "placeId": place_id, "name": name, "mood": mood, "ownerIdentityId": owner_identity_id, "role": PlaceRole::Owner.as_str(), "publicAccess": public_access.map(PublicAccess::as_str), "state": "active", "createdAt": created_at }))?)
         }
         RoutedOperation::PlaceList(Routed { id, .. }) => {
             // Scope + public: the Places of the presented identity (with their role),
@@ -84,7 +76,7 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
             let access = resolve_place_access_for_principal(cx, principal, &place)?;
             Ok(reply(writer, id, place.to_json(access.role()))?)
         }
-        RoutedOperation::PlaceUpdate(Routed { id, input: PlaceUpdateInput { place_id, name, title, subtitle, color_scheme, app_order, app_layout, profiles, tile_size, wide, updated_at }, }) => {
+        RoutedOperation::PlaceUpdate(Routed { id, input: PlaceUpdateInput { place_id, name, title, subtitle, color_scheme, app_order, app_layout, profiles, tile_size, wide, updated_at } }) => {
             owned_place(cx, principal, &place_id, "an authenticated identity is required to update a Place", "only a Place Owner may update its presentation")?;
             let updated_at = updated_at.unwrap_or_else(unix_time_millis);
             let mut assignments = Vec::new();
@@ -135,14 +127,14 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
             }));
             Ok(reply(writer, id, updated.to_json(Some(PlaceRole::Owner)))?)
         }
-        RoutedOperation::PlaceDelete(Routed { id, input: PlaceDeleteInput { place_id, deleted_at }, }) => {
+        RoutedOperation::PlaceDelete(Routed { id, input: PlaceDeleteInput { place_id, deleted_at } }) => {
             owned_place(cx, principal, &place_id, "an authenticated identity is required to delete a Place", "only the Place Owner may delete it")?;
             let deleted_at = deleted_at.unwrap_or_else(unix_time_millis);
             let audience = place_audience(cx, &place_id)?;
             cx.documents(quoted!("on _app_instances | where placeId == {} and state == \"active\" | set state = \"removed\", removedAt = {deleted_at}", &place_id))?;
             cx.documents(quoted!("on _places | where placeId == {} and state == \"active\" | set state = \"deleted\", deletedAt = {deleted_at}", &place_id))?;
             publish_durable_event(engine, audience, "place.deleted", serde_json::json!({ "placeId": place_id, "deletedAt": deleted_at }));
-            Ok(reply(writer, id, serde_json::json!({ "placeId": place_id, "state": "deleted", "deletedAt": deleted_at, }))?)
+            Ok(reply(writer, id, serde_json::json!({ "placeId": place_id, "state": "deleted", "deletedAt": deleted_at }))?)
         }
         RoutedOperation::PlaceAccessList(Routed { id, input: PlaceIdInput { place_id } }) => {
             let identity_id = require_identity(principal, id, "an authenticated identity is required to inspect Place access")?;
@@ -165,12 +157,10 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
             response["entries"] = entries.into();
             Ok(reply(writer, id, response)?)
         }
-        RoutedOperation::PlaceAccessSet(Routed { id, input: PlaceAccessSetInput { place_id, identity_id: target_identity_id, role, filters, profile_id }, }) => {
+        RoutedOperation::PlaceAccessSet(Routed { id, input: PlaceAccessSetInput { place_id, identity_id: target_identity_id, role, filters, profile_id } }) => {
             let (_, place) = owned_place(cx, principal, &place_id, "an authenticated identity is required to manage Place access", "only the Place Owner may change access")?;
             let target_identity_id = resolve_member_identity(settings, cx, &target_identity_id)?;
-            if target_identity_id == place.owner_identity_id {
-                reject!(id, "place.owner_immutable", "the Place Owner cannot be changed through Place access");
-            }
+            if target_identity_id == place.owner_identity_id { reject!(id, "place.owner_immutable", "the Place Owner cannot be changed through Place access"); }
             #[cfg(feature = "auth")]
             super::policy_ops::check_external_sharing(cx, &place.owner_identity_id, &target_identity_id)?;
 
@@ -209,11 +199,9 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
             publish_durable_event(engine, audience, "place.access.updated", serde_json::json!({"placeId": place_id, "identityId": target_identity_id, "role": role.as_str(), "filters": filters, "profileId": profile_id}));
             Ok(reply(writer, id, serde_json::json!({"placeId": place_id, "identityId": target_identity_id, "role": role.as_str(), "filters": filters, "profileId": profile_id, "state": "active"}))?)
         }
-        RoutedOperation::PlaceAccessRemove(Routed { id, input: PlaceAccessRemoveInput { place_id, identity_id: target_identity_id }, }) => {
+        RoutedOperation::PlaceAccessRemove(Routed { id, input: PlaceAccessRemoveInput { place_id, identity_id: target_identity_id } }) => {
             let (_, place) = owned_place(cx, principal, &place_id, "an authenticated identity is required to manage Place access", "only the Place Owner may change access")?;
-            if target_identity_id == place.owner_identity_id {
-                reject!(id, "place.owner_immutable", "the Place Owner cannot be removed");
-            }
+            if target_identity_id == place.owner_identity_id { reject!(id, "place.owner_immutable", "the Place Owner cannot be removed"); }
 
             let sharing_id = place_access_sharing_id(&place_id, &target_identity_id);
             if load_sharing(cx, &sharing_id).is_err() {
@@ -222,8 +210,8 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
 
             let audience = place_audience(cx, &place_id)?;
             cx.documents(quoted!("on _sharings | where sharingId == {} | delete", &sharing_id))?;
-            publish_durable_event(engine, audience, "place.access.removed", serde_json::json!({ "placeId": place_id, "identityId": target_identity_id, }));
-            Ok(reply(writer, id, serde_json::json!({ "placeId": place_id, "identityId": target_identity_id, "state": "removed", }))?)
+            publish_durable_event(engine, audience, "place.access.removed", serde_json::json!({ "placeId": place_id, "identityId": target_identity_id }));
+            Ok(reply(writer, id, serde_json::json!({ "placeId": place_id, "identityId": target_identity_id, "state": "removed" }))?)
         }
         RoutedOperation::PlacePublicSet(Routed { id, input: PlacePublicSetInput { place_id, public_access } }) => {
             let (_, place) = owned_place(cx, principal, &place_id, "an authenticated identity is required to change public Place access", "only the Place Owner may change public access")?;
@@ -293,12 +281,8 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
             // A resource Node is a concrete registered Device of that Identity.
             // Loading the credential validates both ownership and active device state.
             let _node_device = load_device_credential(cx, &node_identity_id, &node_device_id)?;
-            if capability == "auth" {
-                reject!(id, "place.resource.auth_fabric_level", "auth is fabric-level and cannot be assigned to a Place");
-            }
-            if !place_resource_capability_allowed(&capability) {
-                reject!(id, "place.resource.invalid_capability", "invalid resource capability");
-            }
+            if capability == "auth" { reject!(id, "place.resource.auth_fabric_level", "auth is fabric-level and cannot be assigned to a Place"); }
+            if !place_resource_capability_allowed(&capability) { reject!(id, "place.resource.invalid_capability", "invalid resource capability"); }
             let assignments = upsert_resource_assignment(
                 place.resource_assignments.clone(), owner_identity_id, &node_identity_id, &node_device_id, &capability,
                 role.as_deref(), service_role.as_deref(), storage_role.as_deref(),
@@ -307,9 +291,7 @@ pub(super) fn handle_place_operation(writer: &mut Writer, settings: &ConnectionS
         }
         RoutedOperation::PlaceResourceRemove(Routed { input: PlaceResourceRemoveInput { place_id, identity_id: node_identity_id, device_id: node_device_id, capability }, .. }) => {
             let (_, place) = owned_place(cx, principal, &place_id, "an authenticated identity is required to manage Place resources", "only a Place Owner may remove resource assignments")?;
-            let assignments = remove_resource_assignment(
-                place.resource_assignments.clone(), &node_identity_id, &node_device_id, &capability,
-            );
+            let assignments = remove_resource_assignment(place.resource_assignments.clone(), &node_identity_id, &node_device_id, &capability);
             save_place_resources(writer, cx, &place_id, assignments)
         }
         // A state of the Place kept by its name (`as of "name"`), whatever its pool keeps of the history: the purge
@@ -409,13 +391,9 @@ const CHECK_ROWS: usize = 100;
 /// The analysis or import result given by the caller, or computed by the local data worker.
 #[cfg(feature = "database")]
 fn data_worker_result(settings: &ConnectionSettings, cx: Cx<'_>, worker_result: Option<JsonValue>, place_id: &str, files_instance_id: &str, file_id: &str, operation: &str, mapping: Option<&JsonValue>, unavailable: &str) -> Result<JsonValue, super::serve::Stop> {
-    if let Some(result) = worker_result {
-        Ok(result)
-    } else if settings.service_capabilities.contains(ServiceCapability::DataImport) {
+    if let Some(result) = worker_result { Ok(result) } else if settings.service_capabilities.contains(ServiceCapability::DataImport) {
         Ok(run_data_worker_for_file(settings, cx, place_id, files_instance_id, file_id, operation, mapping)?)
-    } else {
-        reject!(cx.id, "capability.unavailable", unavailable);
-    }
+    } else { reject!(cx.id, "capability.unavailable", unavailable); }
 }
 
 #[cfg(feature = "database")]
@@ -433,24 +411,18 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
                 "filters": context.filters.iter().map(|(field, values)| (field.clone(), JsonValue::Array(values.iter().map(crate::helpers::value_to_json).collect()))).collect::<serde_json::Map<_, _>>(),
             }))?;
         }
-        RoutedOperation::AppCreate(Routed { id, input: AppCreateInput { app_id, place_id, name, version, definition, visibility, created_at }, }) => {
+        RoutedOperation::AppCreate(Routed { id, input: AppCreateInput { app_id, place_id, name, version, definition, visibility, created_at } }) => {
             let identity_id = require_identity(principal, id, "an authenticated identity is required to create an App")?;
             if let Some(ref place_id) = place_id {
                 let place = load_place(cx, place_id)?;
                 require_place_owner(cx, identity_id, &place, "only the Place Owner may create an App in this Place")?;
-            } else {
-                ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppCreate, &app_id)?;
-            }
+            } else { ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppCreate, &app_id)?; }
             let visibility = visibility.unwrap_or_else(|| "private".to_owned());
             if place_id.is_some() && visibility == "public" {
                 ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppCreate, &app_id)?;
             }
-            if let Err(message) = validate_app_definition_model(&definition) {
-                reject!(id, "app.invalid_definition", message);
-            }
-            if app_record_exists(cx, &app_id)? {
-                reject!(id, "app.already_exists", "an App with this id already exists");
-            }
+            if let Err(message) = validate_app_definition_model(&definition) { reject!(id, "app.invalid_definition", message); }
+            if app_record_exists(cx, &app_id)? { reject!(id, "app.already_exists", "an App with this id already exists"); }
             let created_at = created_at.unwrap_or_else(unix_time_millis);
             let mut document = serde_json::json!({"appId": &app_id, "name": &name, "version": &version, "definition": &definition, "createdBy": identity_id, "visibility": &visibility, "state": "active", "createdAt": created_at});
             if let Some(owner_place_id) = place_id.as_ref() {
@@ -506,25 +478,19 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
         }
         RoutedOperation::AppGet(Routed { id, input: AppIdInput { app_id } }) => {
             let app = load_app_definition(cx, &app_id)?;
-            if !app_readable(cx, principal, &app, &mut None)? {
-                reject!(id, "app.not_found", "App was not found");
-            }
+            if !app_readable(cx, principal, &app, &mut None)? { reject!(id, "app.not_found", "App was not found"); }
             reply(writer, id, with_app_visibility(app))?;
         }
-        RoutedOperation::AppUpdate(Routed { id, input: AppUpdateInput { app_id, place_id, name, version, definition, maintainers, visibility, updated_at }, }) => {
+        RoutedOperation::AppUpdate(Routed { id, input: AppUpdateInput { app_id, place_id, name, version, definition, maintainers, visibility, updated_at } }) => {
             let identity_id = require_identity(principal, id, "an authenticated identity is required to update an App")?;
             if let Some(ref place_id) = place_id {
                 let place = load_place(cx, place_id)?;
                 let role = place_role(cx, identity_id, &place)?;
                 let app = load_app_definition(cx, &app_id)?;
                 let links = cx.documents(quoted!("on _app_instances | where placeId == {} and appId == {} and state == \"active\" | limit 1", place_id, &app_id))?;
-                if links.is_empty() {
-                    reject!(id, "app.not_in_place", "the App is not attached to this Place");
-                }
+                if links.is_empty() { reject!(id, "app.not_in_place", "the App is not attached to this Place"); }
                 let owner_place_id = app.str_field("ownerPlaceId");
-                if owner_place_id.is_some_and(|owner| owner != place_id) {
-                    reject!(id, "app.update_forbidden", "this Place does not own the App definition");
-                }
+                if owner_place_id.is_some_and(|owner| owner != place_id) { reject!(id, "app.update_forbidden", "this Place does not own the App definition"); }
                 if !role.can_manage() && !app_identity_is_maintainer(&app, identity_id) {
                     reject!(id, "app.update_forbidden", "App management requires a Place Owner or App Maintainer");
                 }
@@ -532,9 +498,7 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
                     let claim = quoted!("on _apps | where appId == {} and state == \"active\" | set ownerPlaceId = {}, maintainersJson = {}", &app_id, place_id, "[]");
                     cx.documents(claim)?;
                 }
-            } else {
-                ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppUpdate, &app_id)?;
-            }
+            } else { ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppUpdate, &app_id)?; }
             if let Some(ref requested_maintainers) = maintainers {
                 let Some(ref managing_place_id) = place_id else {
                     reject!(id, "app.maintainers_requires_place", "maintainers can only be changed with a Place context");
@@ -553,18 +517,13 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
                     cx.documents(maintainers_query)?;
                 }
             }
-            if let Err(message) = validate_app_definition_model(&definition) {
-                reject!(id, "app.invalid_definition", message);
-            }
+            if let Err(message) = validate_app_definition_model(&definition) { reject!(id, "app.invalid_definition", message); }
             let app = load_app_definition(cx, &app_id)?;
             let was_public = app_is_public(&app);
             let visibility = visibility.unwrap_or_else(|| if was_public { "public" } else { "private" }.to_owned());
-            if (visibility == "public") != was_public {
-                ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppUpdate, &app_id)?;
-            }
+            if (visibility == "public") != was_public { ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppUpdate, &app_id)?; }
             let updated_at = updated_at.unwrap_or_else(unix_time_millis);
-            let definition_json =
-                serde_json::to_string(&definition).expect("App definition serializes");
+            let definition_json = serde_json::to_string(&definition).expect("App definition serializes");
             let query = quoted!("on _apps | where appId == {} and state == \"active\" | set name = {}, version = {}, definition = {definition_json}, visibility = {}, updatedBy = {}, updatedAt = {updated_at}", &app_id, &name, &version, &visibility, identity_id);
             cx.documents(query)?;
             // A withdrawn App is announced to everyone, who no longer lists it.
@@ -572,26 +531,22 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
             publish_durable_event(engine, audience, "app.updated", serde_json::json!({"appId": app_id, "name": name, "version": version, "visibility": visibility, "updatedBy": identity_id, "updatedAt": updated_at}));
             reply(writer, id, serde_json::json!({"appId": app_id, "name": name, "version": version, "definition": definition, "visibility": visibility, "updatedBy": identity_id, "state": "active", "updatedAt": updated_at}))?;
         }
-        RoutedOperation::AppDelete(Routed { id, input: AppDeleteInput { app_id, deleted_at }, }) => {
+        RoutedOperation::AppDelete(Routed { id, input: AppDeleteInput { app_id, deleted_at } }) => {
             let identity_id = require_identity(principal, id, "an authenticated identity is required to delete an App")?;
             ensure_operation_resource_authorized(settings, cx, principal, OperationKind::AppDelete, &app_id)?;
             let audience = app_audience(cx, &load_app_definition(cx, &app_id)?)?;
             let instances = cx.documents(quoted!("on _app_instances | where appId == {} and state == \"active\" | limit 1", &app_id))?;
-            if !instances.is_empty() {
-                reject!(id, "app.in_use", "the App still has active instances");
-            }
+            if !instances.is_empty() { reject!(id, "app.in_use", "the App still has active instances"); }
             let deleted_at = deleted_at.unwrap_or_else(unix_time_millis);
             let query = quoted!("on _apps | where appId == {} and state == \"active\" | set state = \"deleted\", deletedBy = {}, deletedAt = {deleted_at}", &app_id, identity_id);
             cx.documents(query)?;
             publish_durable_event(engine, audience, "app.deleted", serde_json::json!({"appId": app_id, "deletedBy": identity_id, "deletedAt": deleted_at}));
             reply(writer, id, serde_json::json!({"appId": app_id, "state": "deleted", "deletedBy": identity_id, "deletedAt": deleted_at}))?;
         }
-        RoutedOperation::AppInstanceCreate(Routed { id, input: AppInstanceCreateInput { place_id, app_id, name, config, created_at }, }) => {
+        RoutedOperation::AppInstanceCreate(Routed { id, input: AppInstanceCreateInput { place_id, app_id, name, config, created_at } }) => {
             let (identity_id, _) = owned_place(cx, principal, &place_id, "an authenticated identity is required to attach an App", "only the Place Owner may attach an App")?;
             let app = load_app_definition(cx, &app_id)?;
-            if !app_installable_by(&app, identity_id) {
-                reject!(id, "app.private", "this App is private to its creator and maintainers");
-            }
+            if !app_installable_by(&app, identity_id) { reject!(id, "app.private", "this App is private to its creator and maintainers"); }
             if super::app_in_compatibility(&app) && !compatibility_app_installable(settings.authorization_mode.is_enforced(), settings.enrollment_mode.is_policy(), cx, principal, &app)? {
                 reject!(id, "app.compatibility", format!("{:?} is kept for compatibility: an administrator installs it on another Place", app.str_field("name").or_else(|| app.str_field("appId")).unwrap_or_default()));
             }
@@ -600,16 +555,14 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
             let instance_id = UuidV7Generator::new().next_id().to_string();
             let created_at = created_at.unwrap_or_else(unix_time_millis);
             let mut document = serde_json::json!({"instanceId": &instance_id, "placeId": &place_id, "appId": &app_id, "config": &config, "state": "active", "createdAt": created_at});
-            if let Some(name) = name.as_deref() {
-                document["name"] = name.into();
-            }
+            if let Some(name) = name.as_deref() { document["name"] = name.into(); }
             let query = insert_query("_app_instances", document);
             cx.documents(query)?;
             let audience = place_audience(cx, &place_id)?;
             publish_durable_event(engine, audience, "app.instance.created", serde_json::json!({
                 "instanceId": instance_id, "placeId": place_id, "appId": app_id
             }));
-            reply(writer, id, serde_json::json!({ "instanceId": instance_id, "placeId": place_id, "appId": app_id, "name": name, "config": config, "state": "active", "createdAt": created_at, }))?;
+            reply(writer, id, serde_json::json!({ "instanceId": instance_id, "placeId": place_id, "appId": app_id, "name": name, "config": config, "state": "active", "createdAt": created_at }))?;
         }
         RoutedOperation::AppInstanceList(Routed { id, input: PlaceIdInput { place_id } }) => {
             let place = load_place(cx, &place_id)?;
@@ -617,9 +570,7 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
             let (apps, _) = member_view(cx, principal, &place, access, None)?;
             let mut documents = Vec::new();
             for document in cx.documents(quoted!("on _app_instances | where placeId == {} and state == \"active\" | sort createdAt", &place_id))? {
-                if app_instance_visible(cx, principal, &access, apps.as_deref(), &document)? {
-                    documents.push(document);
-                }
+                if app_instance_visible(cx, principal, &access, apps.as_deref(), &document)? { documents.push(document); }
             }
             // Instances of an App the Owner's policy no longer includes are read-only.
             #[cfg(feature = "auth")]
@@ -631,16 +582,14 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
             }
             reply(writer, id, serde_json::json!({"placeId": place_id, "role": access.role().map(PlaceRole::as_str), "publicAccess": access.public_access().map(PublicAccess::as_str), "instances": documents}))?;
         }
-        RoutedOperation::PlaceSchema(Routed { id, input: PlaceIdInput { place_id } }) => {
-            reply(writer, id, place_schema_for(cx, principal, &place_id)?)?;
-        }
+        RoutedOperation::PlaceSchema(Routed { id, input: PlaceIdInput { place_id } }) => { reply(writer, id, place_schema_for(cx, principal, &place_id)?)?; }
         RoutedOperation::PlaceSearch(Routed { id, input }) => {
             #[cfg(feature = "search")]
             reply(writer, id, place_search_for(cx, Some(&settings.files_path), principal, delegation, None, &input)?)?;
             #[cfg(not(feature = "search"))]
             { let _ = input; reject!(id, "place.search_unavailable", "ogd was built without the search feature"); }
         }
-        RoutedOperation::AppInstanceRemove(Routed { id, input: AppInstanceRemoveInput { instance_id, removed_at }, }) => {
+        RoutedOperation::AppInstanceRemove(Routed { id, input: AppInstanceRemoveInput { instance_id, removed_at } }) => {
             let identity_id = require_identity(principal, id, "an authenticated identity is required to remove an App")?;
             let instance = load_app_instance(cx, &instance_id)?;
             let place = load_place(cx, &instance.place_id)?;
@@ -656,10 +605,8 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
                 cx.documents(format!("on _places | where placeId == {} and state == \"active\" | set appLayout = {layout_json}, appOrder = {order_json}", query_string(&instance.place_id)))?;
             }
             let audience = place_audience(cx, &instance.place_id)?;
-            publish_durable_event(engine, audience, "app.instance.removed", serde_json::json!({
-                "instanceId": instance_id, "placeId": instance.place_id
-            }));
-            reply(writer, id, serde_json::json!({ "instanceId": instance_id, "placeId": instance.place_id, "state": "removed", "removedAt": removed_at, }))?;
+            publish_durable_event(engine, audience, "app.instance.removed", serde_json::json!({ "instanceId": instance_id, "placeId": instance.place_id }));
+            reply(writer, id, serde_json::json!({ "instanceId": instance_id, "placeId": instance.place_id, "state": "removed", "removedAt": removed_at }))?;
         }
         RoutedOperation::DataAnalyze(Routed { id, input: DataAnalyzeInput { place_id, files_instance_id, file_id, worker_result, .. } }) => {
             writable_place(cx, principal, &place_id, "data analysis requires write access to the Place")?;
@@ -700,13 +647,13 @@ pub(super) fn handle_app_operation(writer: &mut Writer, settings: &ConnectionSet
         }
         RoutedOperation::PlaceLinksSet(Routed { id, input: PlaceLinksSetInput { place_id, from, to, label } }) => {
             writable_place(cx, principal, &place_id, "saving a link requires write access to the Place")?;
-            let mut link = crate::links::save(engine, &place_id, (&from.collection, &from.field), (&to.collection, &to.field), label.as_deref(), &principal_actor(principal)).map_err(failed(id, "place.links_failed"))?;
+            let mut link = crate::profiler::links::save(engine, &place_id, (&from.collection, &from.field), (&to.collection, &to.field), label.as_deref(), &principal_actor(principal)).map_err(failed(id, "place.links_failed"))?;
             link["placeId"] = place_id.into();
             reply(writer, id, link)?;
         }
         RoutedOperation::PlaceLinksRemove(Routed { id, input: PlaceLinksRemoveInput { place_id, link_id } }) => {
             writable_place(cx, principal, &place_id, "removing a link requires write access to the Place")?;
-            if !crate::links::remove(engine, &place_id, &link_id).map_err(failed(id, "place.links_failed"))? { reject!(id, "place.link_not_found", "link was not found in this Place"); }
+            if !crate::profiler::links::remove(engine, &place_id, &link_id).map_err(failed(id, "place.links_failed"))? { reject!(id, "place.link_not_found", "link was not found in this Place"); }
             reply(writer, id, serde_json::json!({"linkId": link_id, "placeId": place_id, "removed": true}))?;
         }
         RoutedOperation::DataMappingDelete(Routed { id, input: DataMappingDeleteInput { place_id, mapping_id } }) => {
@@ -748,10 +695,7 @@ pub(super) fn data_import(cx: Cx<'_>, principal: &Principal, delegation: Option<
     // The rows of the file, given to `stage` batch by batch: the result the Gateway gave whole, else the local data
     // worker's; the outcome carries the worker's warnings.
     let read_file = |stage: &mut dyn FnMut(Vec<JsonValue>) -> Result<(), super::serve::Stop>| match worker_result {
-        Some(mut result) => {
-            if let Some(JsonValue::Array(rows)) = result.get_mut("documents").map(JsonValue::take) { stage(rows)?; }
-            Ok(result)
-        }
+        Some(mut result) => { if let Some(JsonValue::Array(rows)) = result.get_mut("documents").map(JsonValue::take) { stage(rows)?; } Ok(result) }
         None => worker(stage),
     };
     // Past a storage limit, the Place takes no import (its size is known only once the rows are read).
@@ -822,10 +766,7 @@ pub(super) fn data_import(cx: Cx<'_>, principal: &Principal, delegation: Option<
         Some(import_id) if documents.is_none() => {
             let this = format!("on {staged} | where import_id == {}", JsonValue::from(import_id.as_str()));
             if run(&format!("{this} | limit 1"))?.is_empty() { reject!(cx.id, "data.import_not_found", "no import with this importId waits in this App instance"); }
-            if cancel {
-                run(&format!("{this} | delete"))?;
-                return Ok(serde_json::json!({"status": "cancelled", "importId": import_id}));
-            }
+            if cancel { run(&format!("{this} | delete"))?; return Ok(serde_json::json!({"status": "cancelled", "importId": import_id})); }
             (import_id, given_warnings.unwrap_or(JsonValue::Array(vec![])))
         }
         // A new import, or one more batch of a batched one: the rows wait under one importId, a batch at a time.
@@ -857,10 +798,7 @@ pub(super) fn data_import(cx: Cx<'_>, principal: &Principal, delegation: Option<
                     stage(documents)?;
                     return Ok(serde_json::json!({"status": "staged", "importId": import_id, "rows": rows}));
                 }
-                None => {
-                    let outcome = read_file(&mut stage)?;
-                    (import_id, outcome.get("warnings").cloned().unwrap_or(JsonValue::Array(vec![])))
-                }
+                None => { let outcome = read_file(&mut stage)?; (import_id, outcome.get("warnings").cloned().unwrap_or(JsonValue::Array(vec![]))) }
             }
         }
     };
@@ -979,7 +917,7 @@ pub(super) fn place_schema_for(cx: Cx<'_>, principal: &Principal, place_id: &str
     }
     let mut schema = place_schema(&installed);
     schema["placeId"] = place_id.into(); schema["role"] = access.role().map(PlaceRole::as_str).into();
-    schema["links"] = crate::links::saved(cx.engine, place_id).map_err(|error| QueryResponse::request_error(cx.id, "place.links_failed", error))?.into();
+    schema["links"] = crate::profiler::links::saved(cx.engine, place_id).map_err(|error| QueryResponse::request_error(cx.id, "place.links_failed", error))?.into();
     Ok(schema)
 }
 
@@ -995,10 +933,10 @@ pub(super) fn place_links_for(cx: Cx<'_>, context: Option<&ExecutionContext>, in
     let asked = only.clone().or_else(|| from.clone().zip(to.clone()).map(|(from, to)| vec![from, to]));
     let collections = match asked.clone() { Some(mut asked) => { asked.sort(); asked.dedup(); asked } None => own()? };
     let scope = context.map(ExecutionContext::scope);
-    let mut links = crate::links::links(cx.engine, scope.as_ref(), &collections, &crate::links::declared(&schema), only.as_deref(), from.as_deref(), to.as_deref());
+    let mut links = crate::profiler::links::links(cx.engine, scope.as_ref(), &collections, &crate::profiler::links::declared(&schema), only.as_deref(), from.as_deref(), to.as_deref());
     // `from` or `to` alone naming no collection of the Place is told as one asked that holds no row.
     if asked.is_none() { links.empty.extend([from, to].into_iter().flatten().filter(|name| !collections.contains(name)).cloned()) }
-    let mut out = crate::links::to_json(&links);
+    let mut out = crate::profiler::links::to_json(&links);
     if !links.empty.is_empty() {
         let known = match asked { Some(_) => own()?, None => collections.clone() };
         out["declared"] = declared_only(&schema, &known).into();

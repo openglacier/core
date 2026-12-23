@@ -132,54 +132,30 @@ pub(super) fn write_column(cells: &[LoadCell<'_>], out: &mut Vec<u8>) -> ChunkSt
     let rows = cells.len();
     let tags = cells.iter().map(|cell| cell_kind(*cell)).collect::<Vec<_>>();
     let mut counts = [0usize; KINDS];
-    for tag in &tags {
-        counts[*tag as usize] += 1;
-    }
+    for tag in &tags { counts[*tag as usize] += 1; }
     let present = counts.iter().enumerate().filter(|(_, count)| **count > 0).fold(0u16, |mask, (kind, _)| mask | (1 << kind));
     let mut stats = ChunkStats { kinds: present, bounds: FieldBounds::default() };
     let mut long_string = false;
-    for cell in cells {
-        match cell {
-            LoadCell::Str(text) if text.len() > MAX_BOUND_BYTES => long_string = true,
-            cell => stats.bounds.add_cell(*cell),
-        }
-    }
-    if long_string {
-        stats.bounds.string = None;
-    }
+    for cell in cells { match cell { LoadCell::Str(text) if text.len() > MAX_BOUND_BYTES => long_string = true, cell => stats.bounds.add_cell(*cell) } }
+    if long_string { stats.bounds.string = None; }
     let dominant = (0..KINDS).max_by_key(|kind| counts[*kind]).unwrap_or(0) as u8;
     let exceptions = rows - counts[dominant as usize];
 
     put_u32(out, rows as u32);
-    if exceptions == 0 {
-        put_u8(out, TAGS_CONST);
-        put_u8(out, dominant);
-    } else if exceptions * 10 < rows {
+    if exceptions == 0 { put_u8(out, TAGS_CONST); put_u8(out, dominant); } else if exceptions * 10 < rows {
         put_u8(out, TAGS_SPARSE);
         put_u8(out, dominant);
         put_u32(out, exceptions as u32);
-        for (row, tag) in tags.iter().enumerate().filter(|(_, tag)| **tag != dominant) {
-            put_u32(out, row as u32);
-            put_u8(out, *tag);
-        }
-    } else {
-        put_u8(out, TAGS_PACKED);
-        pack(tags.iter().map(|tag| u64::from(*tag)), rows, 4, out);
-    }
+        for (row, tag) in tags.iter().enumerate().filter(|(_, tag)| **tag != dominant) { put_u32(out, row as u32); put_u8(out, *tag); }
+    } else { put_u8(out, TAGS_PACKED); pack(tags.iter().map(|tag| u64::from(*tag)), rows, 4, out); }
     out.extend_from_slice(&present.to_le_bytes());
 
     let streams = STREAM_KINDS.iter().copied().filter(|kind| present & (1 << kind) != 0).collect::<Vec<_>>();
-    for kind in &streams {
-        put_u32(out, counts[*kind as usize] as u32);
-    }
+    for kind in &streams { put_u32(out, counts[*kind as usize] as u32); }
     if exceptions != 0 {
         let mut ranks = [0u32; KINDS];
         for (row, tag) in tags.iter().enumerate() {
-            if row % BLOCK == 0 {
-                for kind in &streams {
-                    put_u32(out, ranks[*kind as usize]);
-                }
-            }
+            if row % BLOCK == 0 { for kind in &streams { put_u32(out, ranks[*kind as usize]); } }
             ranks[*tag as usize] += 1;
         }
     }
@@ -233,15 +209,10 @@ pub(super) enum Cell<'a> {
 /// The text of a string stream: in the mapped segment, or decompressed and
 /// shared ([`TextCache`]).
 #[derive(Clone, Debug)]
-enum Text<'a> {
-    Mapped(&'a str),
-    Shared(Arc<String>),
-}
+enum Text<'a> { Mapped(&'a str), Shared(Arc<String>) }
 
 impl Text<'_> {
-    fn as_str(&self) -> &str {
-        match self { Self::Mapped(text) => text, Self::Shared(text) => text.as_str() }
-    }
+    fn as_str(&self) -> &str { match self { Self::Mapped(text) => text, Self::Shared(text) => text.as_str() } }
 }
 
 /// A chunk's key among a store's texts: (segment, group, field).
@@ -249,10 +220,7 @@ type TextKey = (u64, usize, usize);
 
 /// A stream decompressed: a text, or an integer stream's bytes ([`IntStream`]).
 #[derive(Clone, Debug)]
-enum Shared {
-    Text(Arc<String>),
-    Ints(Arc<Vec<u8>>),
-}
+enum Shared { Text(Arc<String>), Ints(Arc<Vec<u8>>) }
 
 impl Shared {
     fn len(&self) -> usize { match self { Self::Text(text) => text.len(), Self::Ints(bytes) => bytes.len() } }
@@ -265,9 +233,7 @@ impl Shared {
 /// that fits instead of each chunk evicting the next, and repeated reads of a row group (identifier
 /// lookups) still decompress each chunk once.
 #[derive(Debug, Default)]
-pub(super) struct TextCache {
-    state: Mutex<Texts>,
-}
+pub(super) struct TextCache { state: Mutex<Texts> }
 
 #[derive(Debug, Default)]
 struct Texts {
@@ -283,7 +249,7 @@ impl TextCache {
     /// Bytes of the latest texts kept past the budget.
     const RECENT: usize = 64 << 20;
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Texts> { self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Texts> { crate::helpers::lock_unpoisoned(&self.state) }
 
     /// Keeps texts within `governor`'s budget from now on, the texts kept so far dropped.
     pub(super) fn govern(&self, governor: &MemoryGovernor) {
@@ -297,10 +263,10 @@ impl TextCache {
     pub(super) fn forget(&self, segment: u64) {
         let mut texts = self.lock();
         let before = texts.kept.len();
-        texts.recent.retain(|(key, _)| key.0 .0 != segment);
+        texts.recent.retain(|(key, _)| key.0.0 != segment);
         if before == 0 { return; }
         let mut freed = 0;
-        texts.kept.retain(|key, text| key.0 .0 != segment || { freed += text.len(); false });
+        texts.kept.retain(|key, text| key.0.0 != segment || { freed += text.len(); false });
         if let Some(reserved) = &mut texts.reserved { reserved.shrink_by(freed); }
     }
 
@@ -344,20 +310,12 @@ impl TextCache {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Tags<'a> {
-    Const(u8),
-    Sparse { dominant: u8, exceptions: &'a [u8] },
-    Packed(&'a [u8]),
-}
+enum Tags<'a> { Const(u8), Sparse { dominant: u8, exceptions: &'a [u8] }, Packed(&'a [u8]) }
 
 /// Kind counts of a block up to a row, kept between reads of one column
 /// ([`ColumnReader::get_ranked`]).
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RankCursor {
-    block: Option<usize>,
-    row: usize,
-    ranks: [usize; KINDS],
-}
+pub(super) struct RankCursor { block: Option<usize>, row: usize, ranks: [usize; KINDS] }
 
 /// Random-access reader of one column chunk.
 #[derive(Clone, Debug)]
@@ -392,16 +350,11 @@ pub(super) struct ColumnReader<'a> {
 /// An integer stream: read in place, or compressed whole ([`INT_ZSTD`]), its `count` values read once
 /// decompressed ([`ColumnReader::ints`]).
 #[derive(Clone, Copy, Debug)]
-enum IntStream<'a> {
-    Mapped(Ints<'a>),
-    Compressed { bytes: &'a [u8], count: usize },
-}
+enum IntStream<'a> { Mapped(Ints<'a>), Compressed { bytes: &'a [u8], count: usize } }
 
 impl<'a> IntStream<'a> {
     fn read(bytes: &'a [u8], count: usize) -> StorageResult<Self> {
-        if bytes.first() == Some(&INT_ZSTD) {
-            return Ok(Self::Compressed { bytes, count });
-        }
+        if bytes.first() == Some(&INT_ZSTD) { return Ok(Self::Compressed { bytes, count }); }
         Ints::read(&mut Reader::new(bytes), count).map(Self::Mapped)
     }
 }
@@ -423,12 +376,8 @@ impl<'a> ColumnReader<'a> {
         let present = u16::from_le_bytes(reader.take(2)?.try_into().map_err(|_| corrupt("kinds"))?);
         let streams = STREAM_KINDS.iter().copied().filter(|kind| present & (1 << kind) != 0).collect::<Vec<_>>();
         let mut counts = [0usize; KINDS];
-        for kind in &streams {
-            counts[*kind as usize] = reader.u32()? as usize;
-        }
-        if counts.iter().sum::<usize>() > rows {
-            return Err(corrupt("kind counts"));
-        }
+        for kind in &streams { counts[*kind as usize] = reader.u32()? as usize; }
+        if counts.iter().sum::<usize>() > rows { return Err(corrupt("kind counts")); }
         let ranks = if matches!(tags, Tags::Const(_)) { &[][..] } else { reader.take(rows.div_ceil(BLOCK) * streams.len() * 4)? };
         let mut column = Self { rows, tags, present, ranks, stream_count: streams.len(), signed: None, unsigned: None, floats: None, strings: None, text: std::cell::OnceCell::new(), dictionary: std::cell::OnceCell::new(), mapped: std::cell::OnceCell::new(), empty: std::cell::OnceCell::new(), nested: None, dates: None, timestamps: None, unpacked: Default::default(), texts: None };
         for kind in streams {
@@ -475,10 +424,7 @@ impl<'a> ColumnReader<'a> {
 
     /// The reader sharing its decompressed text in `texts` under `key`.
     #[must_use]
-    pub(super) const fn with_texts(mut self, texts: &'a TextCache, key: TextKey) -> Self {
-        self.texts = Some((texts, key));
-        self
-    }
+    pub(super) const fn with_texts(mut self, texts: &'a TextCache, key: TextKey) -> Self { self.texts = Some((texts, key)); self }
 
     #[must_use]
     pub(super) const fn rows(&self) -> usize { self.rows }
@@ -486,9 +432,7 @@ impl<'a> ColumnReader<'a> {
     /// The string at `span` of this column's text.
     #[inline]
     pub(super) fn str(&self, span: Span) -> StorageResult<&str> {
-        if let Some(text) = self.text.get() {
-            return text.as_str().get(span.range()).ok_or_else(|| corrupt("string range"));
-        }
+        if let Some(text) = self.text.get() { return text.as_str().get(span.range()).ok_or_else(|| corrupt("string range")); }
         match self.strings.ok_or_else(|| corrupt("string stream"))?.region().raw() {
             // A lone read of a text in place validates only its own string.
             Some(region) => std::str::from_utf8(region.get(span.range()).ok_or_else(|| corrupt("string range"))?).map_err(|_| corrupt("string utf-8")),
@@ -552,15 +496,9 @@ impl<'a> ColumnReader<'a> {
     pub(super) fn decode_block(&self, block: usize, out: &mut [Cell<'a>], scratch: &mut Scratch) -> StorageResult<()> {
         let start = block * BLOCK;
         let len = out.len();
-        if start + len > self.rows {
-            return Err(corrupt("block range"));
-        }
-        if self.strings.is_some() {
-            self.text()?;
-        }
-        if let Tags::Const(kind) = self.tags {
-            return self.decode_const(kind, start, out, scratch);
-        }
+        if start + len > self.rows { return Err(corrupt("block range")); }
+        if self.strings.is_some() { self.text()?; }
+        if let Tags::Const(kind) = self.tags { return self.decode_const(kind, start, out, scratch); }
         let mut ranks = self.ranks_at(block);
         match self.tags {
             Tags::Sparse { dominant, exceptions } => {
@@ -578,38 +516,24 @@ impl<'a> ColumnReader<'a> {
                 self.decode_const(dominant, ranks[dominant as usize % KINDS], &mut out[..dominants], scratch)?;
                 for row in (0..len).rev() {
                     match spread.last() {
-                        Some((exception, cell)) if *exception == row => {
-                            out[row] = *cell;
-                            spread.pop();
-                        }
-                        _ => {
-                            dominants -= 1;
-                            out[row] = out[dominants];
-                        }
+                        Some((exception, cell)) if *exception == row => { out[row] = *cell; spread.pop(); }
+                        _ => { dominants -= 1; out[row] = out[dominants]; }
                     }
                 }
             }
             _ => {
                 // Mixed kinds: each kind's cells decoded at once, kind after kind, then taken in row order.
                 let kinds = (start..start + len).map(|row| self.tag(row) as usize).collect::<Vec<_>>();
-                if kinds.iter().any(|kind| *kind >= KINDS) {
-                    return Err(corrupt("cell kind"));
-                }
+                if kinds.iter().any(|kind| *kind >= KINDS) { return Err(corrupt("cell kind")); }
                 let mut at = [0usize; KINDS];
                 kinds.iter().for_each(|kind| at[*kind] += 1);
                 let mut decoded = vec![Cell::Missing; len];
                 let mut from = 0;
                 for (kind, slot) in at.iter_mut().enumerate() {
                     let count = std::mem::replace(slot, from);
-                    if count > 0 {
-                        self.decode_const(kind as u8, ranks[kind], &mut decoded[from..from + count], scratch)?;
-                        from += count;
-                    }
+                    if count > 0 { self.decode_const(kind as u8, ranks[kind], &mut decoded[from..from + count], scratch)?; from += count; }
                 }
-                for (slot, kind) in out.iter_mut().zip(&kinds) {
-                    *slot = decoded[at[*kind]];
-                    at[*kind] += 1;
-                }
+                for (slot, kind) in out.iter_mut().zip(&kinds) { *slot = decoded[at[*kind]]; at[*kind] += 1; }
             }
         }
         Ok(())
@@ -630,9 +554,7 @@ impl<'a> ColumnReader<'a> {
                 let stream = self.floats.ok_or_else(|| corrupt("float stream"))?;
                 let (ints, floats) = (&mut scratch.ints[..len], &mut scratch.floats[..len]);
                 stream.decode(start, ints, floats, None);
-                for (slot, value) in out.iter_mut().zip(floats.iter()) {
-                    *slot = Cell::Float(*value);
-                }
+                for (slot, value) in out.iter_mut().zip(floats.iter()) { *slot = Cell::Float(*value); }
             }
             K_STRING if self.strings.is_some_and(|strings| strings.dictionary_len() > 0) => {
                 let dictionary = self.dictionary()?;
@@ -643,11 +565,7 @@ impl<'a> ColumnReader<'a> {
                     *slot = Cell::Str(dictionary.get(*code as usize).copied().ok_or_else(|| corrupt("dictionary code"))?, *code as u32);
                 }
             }
-            K_STRING | K_NESTED => {
-                for (offset, slot) in out.iter_mut().enumerate() {
-                    *slot = self.cell(kind, start + offset)?;
-                }
-            }
+            K_STRING | K_NESTED => { for (offset, slot) in out.iter_mut().enumerate() { *slot = self.cell(kind, start + offset)?; } }
             _ => out.fill(self.cell(kind, 0)?),
         }
         Ok(())
@@ -660,9 +578,7 @@ impl<'a> ColumnReader<'a> {
             Tags::Const(kind) => kind,
             Tags::Sparse { dominant, exceptions } => {
                 let next = lower_exception(exceptions, start);
-                if next * 5 < exceptions.len() && exception_row(exceptions, next) < start + len {
-                    return None;
-                }
+                if next * 5 < exceptions.len() && exception_row(exceptions, next) < start + len { return None; }
                 dominant
             }
             Tags::Packed(_) => return None,
@@ -672,9 +588,7 @@ impl<'a> ColumnReader<'a> {
 
     /// Whether rows `[block * BLOCK, block * BLOCK + len)` share one scalar
     /// kind (none lacks the field).
-    pub(super) fn uniform(&self, block: usize, len: usize) -> bool {
-        self.uniform_kind(block * BLOCK, len).is_some()
-    }
+    pub(super) fn uniform(&self, block: usize, len: usize) -> bool { self.uniform_kind(block * BLOCK, len).is_some() }
 
     /// Decodes rows `[block * BLOCK, block * BLOCK + len)` into `out` when
     /// they share one kind; returns `false` (and leaves `out` unspecified)
@@ -682,9 +596,7 @@ impl<'a> ColumnReader<'a> {
     /// `number_codes`: also the dictionary codes of number cells.
     pub(super) fn decode_typed(&self, block: usize, len: usize, out: &mut TypedBlock, scratch: &mut Scratch, number_codes: bool) -> StorageResult<bool> {
         let start = block * BLOCK;
-        if start + len > self.rows {
-            return Err(corrupt("block range"));
-        }
+        if start + len > self.rows { return Err(corrupt("block range")); }
         let Some(kind) = self.uniform_kind(start, len) else { return Ok(false) };
         // Position in the kind's stream of the block's first row.
         let rank = if matches!(self.tags, Tags::Const(_)) { start } else { self.ranks_at(block)[kind as usize] };
@@ -711,15 +623,11 @@ impl<'a> ColumnReader<'a> {
                     // Entries are checked against the text when read ([`Self::mapped_dictionary`]).
                     let codes = &mut scratch.ints[..len];
                     strings.codes(rank, codes);
-                    if codes.iter().any(|code| *code as usize >= strings.dictionary_len()) {
-                        return Err(corrupt("dictionary code"));
-                    }
+                    if codes.iter().any(|code| *code as usize >= strings.dictionary_len()) { return Err(corrupt("dictionary code")); }
                     out.codes.extend(codes.iter().map(|code| *code as u32));
                 } else {
                     // Spans are checked against the text when read ([`Self::text_at`]).
-                    for position in rank..rank + len {
-                        out.strings.push(span_of(strings.range(position))?);
-                    }
+                    for position in rank..rank + len { out.strings.push(span_of(strings.range(position))?); }
                 }
             }
         }
@@ -729,20 +637,14 @@ impl<'a> ColumnReader<'a> {
     /// Whether some number of the chunk lies within `low..=high`, every one a signed integer listed by its
     /// dictionary (or one value); `None` otherwise ([`crate::storage::GroupValues::any_signed`]).
     pub(super) fn any_signed(&self, low: i64, high: i64) -> Option<bool> {
-        if self.unsigned.is_some() || self.floats.is_some() {
-            return None;
-        }
+        if self.unsigned.is_some() || self.floats.is_some() { return None; }
         self.ints(K_SIGNED).ok()??.any_within(signed_key(low), signed_key(high))
     }
 
     /// Every string of the chunk, when they all come from its dictionary.
     pub(super) fn dictionary_strings(&self) -> StorageResult<Option<Vec<&str>>> {
-        if !self.strings.is_some_and(|strings| strings.dictionary_len() > 0) {
-            return Ok(None);
-        }
-        if let Some(mapped) = self.mapped_dictionary()? {
-            return Ok(Some(mapped.to_vec()));
-        }
+        if !self.strings.is_some_and(|strings| strings.dictionary_len() > 0) { return Ok(None); }
+        if let Some(mapped) = self.mapped_dictionary()? { return Ok(Some(mapped.to_vec())); }
         let (dictionary, text) = (self.dictionary()?, self.text()?);
         Ok(Some(dictionary.iter().map(|span| &text[span.range()]).collect()))
     }
@@ -750,9 +652,7 @@ impl<'a> ColumnReader<'a> {
     /// The dictionary entries, found once, when the text is read in place
     /// (a decompressed text is resolved span by span instead).
     pub(super) fn mapped_dictionary(&self) -> StorageResult<Option<&[&'a str]>> {
-        if let Some(mapped) = self.mapped.get() {
-            return Ok(mapped.as_deref());
-        }
+        if let Some(mapped) = self.mapped.get() { return Ok(mapped.as_deref()); }
         let strings = self.strings.filter(|strings| strings.dictionary_len() > 0);
         let mapped = match strings.map(|_| self.text()).transpose()?.and(self.text.get()) {
             Some(Text::Mapped(text)) => {
@@ -772,26 +672,20 @@ impl<'a> ColumnReader<'a> {
 
     /// The text of each entry of the dictionary, `None` when the strings have none.
     pub(super) fn dictionary_texts(&self) -> StorageResult<Option<crate::storage::DictionaryTexts<'_>>> {
-        if !self.strings.is_some_and(|strings| strings.dictionary_len() > 0) {
-            return Ok(None);
-        }
+        if !self.strings.is_some_and(|strings| strings.dictionary_len() > 0) { return Ok(None); }
         Ok(Some(crate::storage::DictionaryTexts { spans: self.dictionary()?, text: self.text()? }))
     }
 
     /// The text when it is decompressed and shared ([`Text::Shared`]), read first (a text read in place is never
     /// shared).
     pub(super) fn shared_text(&self) -> StorageResult<Option<&Arc<String>>> {
-        if self.strings.is_some_and(|strings| matches!(strings.region(), Region::Compressed { .. })) {
-            self.text()?;
-        }
+        if self.strings.is_some_and(|strings| matches!(strings.region(), Region::Compressed { .. })) { self.text()?; }
         Ok(match self.text.get() { Some(Text::Shared(text)) => Some(text), _ => None })
     }
 
     /// The spans of the dictionary entries, each checked against the text.
     pub(super) fn dictionary(&self) -> StorageResult<&[Span]> {
-        if let Some(dictionary) = self.dictionary.get() {
-            return Ok(dictionary);
-        }
+        if let Some(dictionary) = self.dictionary.get() { return Ok(dictionary); }
         let strings = self.strings.ok_or_else(|| corrupt("string stream"))?;
         let text = self.text()?;
         let dictionary = (0..strings.dictionary_len()).map(|code| { let range = strings.entry_range(code); text.get(range.0..range.1).ok_or_else(|| corrupt("dictionary range"))?; span_of(range) }).collect::<StorageResult<Vec<_>>>()?;
@@ -802,9 +696,7 @@ impl<'a> ColumnReader<'a> {
     /// starts: a text read in place and not yet validated is validated
     /// only there (a block's strings, while they are in cache).
     pub(super) fn text_at(&self, range: std::ops::Range<usize>) -> StorageResult<(&str, usize)> {
-        if let Some(text) = self.text.get() {
-            return Ok((text.as_str(), 0));
-        }
+        if let Some(text) = self.text.get() { return Ok((text.as_str(), 0)); }
         match self.strings.ok_or_else(|| corrupt("string stream"))?.region().raw() {
             Some(bytes) => Ok((std::str::from_utf8(bytes.get(range.clone()).ok_or_else(|| corrupt("string range"))?).map_err(|_| corrupt("string utf-8"))?, range.start)),
             None => Ok((self.text()?, 0)),
@@ -822,9 +714,7 @@ impl<'a> ColumnReader<'a> {
     /// The text of the string stream: validated in place, or decompressed
     /// (shared through [`Self::with_texts`]).
     pub(super) fn text(&self) -> StorageResult<&str> {
-        if let Some(text) = self.text.get() {
-            return Ok(text.as_str());
-        }
+        if let Some(text) = self.text.get() { return Ok(text.as_str()); }
         let region = self.strings.ok_or_else(|| corrupt("string stream"))?.region();
         let text = match region {
             Region::Raw(bytes) => Text::Mapped(std::str::from_utf8(bytes).map_err(|_| corrupt("string utf-8"))?),
@@ -853,29 +743,19 @@ impl<'a> ColumnReader<'a> {
     /// stopped when it is in the same block: ascending rows of a block cost
     /// one pass over its tags.
     pub(super) fn get_ranked(&self, row: usize, cursor: &mut RankCursor) -> StorageResult<Cell<'a>> {
-        if row >= self.rows {
-            return Err(corrupt("row out of range"));
-        }
+        if row >= self.rows { return Err(corrupt("row out of range")); }
         let kind = self.tag(row);
-        if let Tags::Const(_) = self.tags {
-            return self.cell(kind, row);
-        }
+        if let Tags::Const(_) = self.tags { return self.cell(kind, row); }
         let block = row / BLOCK;
-        if cursor.block != Some(block) || cursor.row > row {
-            *cursor = RankCursor { block: Some(block), row: block * BLOCK, ranks: self.ranks_at(block) };
-        }
-        for earlier in cursor.row..row {
-            cursor.ranks[self.tag(earlier) as usize % KINDS] += 1;
-        }
+        if cursor.block != Some(block) || cursor.row > row { *cursor = RankCursor { block: Some(block), row: block * BLOCK, ranks: self.ranks_at(block) }; }
+        for earlier in cursor.row..row { cursor.ranks[self.tag(earlier) as usize % KINDS] += 1; }
         cursor.row = row;
         self.cell(kind, cursor.ranks[kind as usize % KINDS])
     }
 }
 
 #[inline]
-fn exception_row(exceptions: &[u8], at: usize) -> usize {
-    u32::from_le_bytes(exceptions[at * 5..at * 5 + 4].try_into().unwrap_or([0; 4])) as usize
-}
+fn exception_row(exceptions: &[u8], at: usize) -> usize { u32::from_le_bytes(exceptions[at * 5..at * 5 + 4].try_into().unwrap_or([0; 4])) as usize }
 
 fn lower_exception(exceptions: &[u8], row: usize) -> usize { crate::helpers::partition_point(exceptions.len() / 5, |at| exception_row(exceptions, at) < row) }
 
@@ -899,12 +779,8 @@ impl TypedBlock {
     /// Keeps the rows at `live` (ascending offsets).
     pub(super) fn retain(&mut self, live: &[usize]) {
         fn keep<T: Copy>(values: &mut Vec<T>, live: &[usize]) {
-            if values.is_empty() {
-                return;
-            }
-            for (to, from) in live.iter().enumerate() {
-                values[to] = values[*from];
-            }
+            if values.is_empty() { return; }
+            for (to, from) in live.iter().enumerate() { values[to] = values[*from]; }
             values.truncate(live.len());
         }
         match self.kind {
@@ -959,9 +835,7 @@ pub(super) fn write_ids(ids: &[u128], out: &mut Vec<u8>) {
     let deltas = ids.iter().enumerate().map(|(row, id)| if row % BLOCK == 0 { Some(0) } else { u64::try_from(id - ids[row - 1]).ok() }).collect::<Option<Vec<_>>>();
     put_u8(out, if deltas.is_some() { IDS_DELTA } else { IDS_SPLIT });
     put_u32(out, ids.len() as u32);
-    for id in ids.iter().step_by(BLOCK) {
-        put_u128(out, *id);
-    }
+    for id in ids.iter().step_by(BLOCK) { put_u128(out, *id); }
     match deltas {
         Some(deltas) => write_ints(&deltas, out),
         None => {
@@ -973,19 +847,11 @@ pub(super) fn write_ids(ids: &[u128], out: &mut Vec<u8>) {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum IdStreams<'a> {
-    Delta(Ints<'a>),
-    Split { high: Ints<'a>, low: Ints<'a> },
-    Raw(&'a [u8]),
-}
+enum IdStreams<'a> { Delta(Ints<'a>), Split { high: Ints<'a>, low: Ints<'a> }, Raw(&'a [u8]) }
 
 /// Reader of an identifier chunk.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct IdsReader<'a> {
-    rows: usize,
-    anchors: &'a [u8],
-    streams: IdStreams<'a>,
-}
+pub(super) struct IdsReader<'a> { rows: usize, anchors: &'a [u8], streams: IdStreams<'a> }
 
 impl<'a> IdsReader<'a> {
     pub(super) fn open(bytes: &'a [u8]) -> StorageResult<Self> {
@@ -1006,9 +872,7 @@ impl<'a> IdsReader<'a> {
     pub(super) const fn rows(&self) -> usize { self.rows }
 
     #[inline]
-    fn anchor(&self, block: usize) -> u128 {
-        self.anchors.get(block * 16..block * 16 + 16).map_or(0, |b| u128::from_le_bytes(b.try_into().unwrap_or([0; 16])))
-    }
+    fn anchor(&self, block: usize) -> u128 { self.anchors.get(block * 16..block * 16 + 16).map_or(0, |b| u128::from_le_bytes(b.try_into().unwrap_or([0; 16]))) }
 
     /// Decodes the identifiers of one block into `out` (cleared first).
     pub(super) fn decode_block(&self, block: usize, out: &mut Vec<u128>, scratch: &mut Scratch) {
@@ -1020,20 +884,14 @@ impl<'a> IdsReader<'a> {
                 let ints = &mut scratch.ints[..len];
                 deltas.decode(start, ints);
                 let mut id = self.anchor(block);
-                for delta in ints.iter() {
-                    id = id.wrapping_add(u128::from(*delta));
-                    out.push(id);
-                }
+                for delta in ints.iter() { id = id.wrapping_add(u128::from(*delta)); out.push(id); }
             }
             IdStreams::Split { high, low } => {
                 let (highs, lows) = (&mut scratch.ints[..len], &mut scratch.lows[..len]);
                 high.decode(start, highs);
                 low.decode(start, lows);
                 let mut at = (self.anchor(block) >> 64) as u64;
-                out.extend(highs.iter().zip(lows.iter()).map(|(delta, low)| {
-                    at = at.wrapping_add(*delta);
-                    u128::from(at) << 64 | u128::from(*low)
-                }));
+                out.extend(highs.iter().zip(lows.iter()).map(|(delta, low)| { at = at.wrapping_add(*delta); u128::from(at) << 64 | u128::from(*low) }));
             }
             IdStreams::Raw(raw) => out.extend(raw[start * 16..(start + len) * 16].chunks_exact(16).map(|b| u128::from_le_bytes(b.try_into().unwrap_or([0; 16])))),
         }
@@ -1074,10 +932,7 @@ pub(super) fn cell_value(cell: Cell<'_>, column: Option<&ColumnReader<'_>>, stri
         Cell::Float(value) => Value::Number(Number::Float(value)),
         Cell::Str(span, code) => {
             let text = column.ok_or_else(|| corrupt("string reader"))?.str(span)?;
-            Value::String(match strings {
-                Some(cache) if code != u32::MAX => cache.get(code, text),
-                _ => Arc::from(text),
-            })
+            Value::String(match strings { Some(cache) if code != u32::MAX => cache.get(code, text), _ => Arc::from(text) })
         }
         Cell::Nested(bytes) => super::codec::decode_value(&mut Reader::new(bytes))?,
         Cell::Date(days) => Value::Date(days),
@@ -1087,21 +942,14 @@ pub(super) fn cell_value(cell: Cell<'_>, column: Option<&ColumnReader<'_>>, stri
 
 /// Shares one `Arc<str>` per dictionary code within a chunk.
 #[derive(Debug, Default)]
-pub(super) struct StringCache {
-    entries: Vec<Option<Arc<str>>>,
-}
+pub(super) struct StringCache { entries: Vec<Option<Arc<str>>> }
 
 impl StringCache {
     pub(super) fn clear(&mut self) { self.entries.clear(); }
 
     fn get(&mut self, code: u32, text: &str) -> Arc<str> {
         let code = code as usize;
-        if code >= self.entries.len() {
-            if code > 1 << 20 {
-                return Arc::from(text);
-            }
-            self.entries.resize(code + 1, None);
-        }
+        if code >= self.entries.len() { if code > 1 << 20 { return Arc::from(text); } self.entries.resize(code + 1, None); }
         self.entries[code].get_or_insert_with(|| Arc::from(text)).clone()
     }
 }

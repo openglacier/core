@@ -38,11 +38,7 @@ impl Total {
     #[inline(always)]
     pub(crate) fn add_integer(&mut self, term: i128) {
         self.seen = true;
-        if self.scale == 0 && self.kind != Kind::Float {
-            if let Some(wide) = self.wide().checked_add(term) {
-                return self.set_wide(wide, 0);
-            }
-        }
+        if self.scale == 0 && self.kind != Kind::Float { if let Some(wide) = self.wide().checked_add(term) { return self.set_wide(wide, 0); } }
         self.add_scaled(term, 0, term as f64);
     }
 
@@ -56,9 +52,7 @@ impl Total {
         if self.kind == Kind::Fraction && ((biased - 1) as u32) < 0x7fe && (by as u32) < 64 {
             let sign = i128::from((bits as i64) >> 63);
             let term = ((i128::from(bits & ((1 << 52) - 1) | 1 << 52) << by) ^ sign) - sign;
-            if let Some(wide) = self.wide().checked_add(term) {
-                return self.bits = [wide as u64, (wide >> 64) as u64];
-            }
+            if let Some(wide) = self.wide().checked_add(term) { return self.bits = [wide as u64, (wide >> 64) as u64]; }
         }
         self.add_any_float(value);
     }
@@ -69,9 +63,7 @@ impl Total {
     pub(crate) fn add_term(&mut self, term: i128, scale: i32, value: f64) {
         self.seen = true;
         if self.kind == Kind::Fraction && i32::from(self.scale) == scale {
-            if let Some(wide) = self.wide().checked_add(term) {
-                return self.bits = [wide as u64, (wide >> 64) as u64];
-            }
+            if let Some(wide) = self.wide().checked_add(term) { return self.bits = [wide as u64, (wide >> 64) as u64]; }
         }
         self.add_any_term(term, scale, value);
     }
@@ -80,9 +72,7 @@ impl Total {
     /// added alone.
     pub(crate) fn add_floats_sum(&mut self, term: i128, scale: i32) {
         self.seen = true;
-        if self.kind == Kind::Integer {
-            self.kind = Kind::Fraction;
-        }
+        if self.kind == Kind::Integer { self.kind = Kind::Fraction; }
         self.add_scaled(term, scale, term as f64 * 2f64.powi(scale));
     }
 
@@ -108,12 +98,8 @@ impl Total {
             let bits = value.to_bits() & !(1 << 63);
             (if bits == 0 { least } else { least.min(bits) }, most.max(bits))
         });
-        if most >= 0x7ff << 52 {
-            return None;
-        }
-        if least != u64::MAX {
-            *unit = (*unit).min(exponent(least));
-        }
+        if most >= 0x7ff << 52 { return None; }
+        if least != u64::MAX { *unit = (*unit).min(exponent(least)); }
         let scale = if *unit == i32::MAX { 0 } else { *unit };
         (scale >= MIN_SCALE && (most == 0 || exponent(most) - scale < 64)).then_some(scale)
     }
@@ -132,9 +118,7 @@ impl Total {
     }
 
     fn add_any_float(&mut self, value: f64) {
-        if self.kind == Kind::Float {
-            return self.bits[0] = (f64::from_bits(self.bits[0]) + value).to_bits();
-        }
+        if self.kind == Kind::Float { return self.bits[0] = (f64::from_bits(self.bits[0]) + value).to_bits(); }
         self.kind = Kind::Fraction;
         let bits = value.to_bits();
         let (biased, fraction) = ((bits >> 52 & 0x7ff) as i32, bits & ((1 << 52) - 1));
@@ -153,19 +137,10 @@ impl Total {
     /// Adds `term·2^exponent`, which is `value`.
     fn add_scaled(&mut self, term: i128, exponent: i32, value: f64) {
         let (wide, scale) = (self.wide(), i32::from(self.scale));
-        let exact = if self.kind == Kind::Float {
-            None
-        } else if exponent >= scale {
+        let exact = if self.kind == Kind::Float { None } else if exponent >= scale {
             shift(term, exponent - scale).and_then(|term| wide.checked_add(term)).map(|wide| (wide, scale))
-        } else if exponent >= MIN_SCALE {
-            shift(wide, scale - exponent).and_then(|wide| wide.checked_add(term)).map(|wide| (wide, exponent))
-        } else {
-            None
-        };
-        match exact {
-            Some((wide, scale)) => self.set_wide(wide, scale),
-            None => self.lose(self.to_f64() + value),
-        }
+        } else if exponent >= MIN_SCALE { shift(wide, scale - exponent).and_then(|wide| wide.checked_add(term)).map(|wide| (wide, exponent)) } else { None };
+        match exact { Some((wide, scale)) => self.set_wide(wide, scale), None => self.lose(self.to_f64() + value) }
     }
 
     /// Adds the terms of `other`.
@@ -174,9 +149,7 @@ impl Total {
         match other.kind {
             Kind::Float => self.lose(self.to_f64() + other.to_f64()),
             Kind::Fraction => {
-                if self.kind == Kind::Integer {
-                    self.kind = Kind::Fraction;
-                }
+                if self.kind == Kind::Integer { self.kind = Kind::Fraction; }
                 self.add_scaled(other.wide(), other.scale.into(), other.to_f64());
             }
             Kind::Integer => self.add_scaled(other.wide(), 0, other.to_f64()),
@@ -213,21 +186,13 @@ impl Total {
 
     fn wide(&self) -> i128 { (u128::from(self.bits[1]) << 64 | u128::from(self.bits[0])) as i128 }
 
-    fn set_wide(&mut self, wide: i128, scale: i32) {
-        self.bits = [wide as u64, (wide >> 64) as u64];
-        self.scale = scale as i16;
-    }
+    fn set_wide(&mut self, wide: i128, scale: i32) { self.bits = [wide as u64, (wide >> 64) as u64]; self.scale = scale as i16; }
 
     fn lose(&mut self, total: f64) { *self = Self { bits: [total.to_bits(), 0], scale: 0, kind: Kind::Float, seen: true }; }
 }
 
 /// `value·2^by` (`by` ≥ 0), when it fits.
-fn shift(value: i128, by: i32) -> Option<i128> {
-    if value == 0 {
-        return Some(0);
-    }
-    (by < 127).then(|| value << by).filter(|shifted| shifted >> by == value)
-}
+fn shift(value: i128, by: i32) -> Option<i128> { if value == 0 { return Some(0); } (by < 127).then(|| value << by).filter(|shifted| shifted >> by == value) }
 
 #[cfg(test)]
 mod tests {

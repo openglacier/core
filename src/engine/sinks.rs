@@ -31,9 +31,7 @@ fn split_lookup_pipeline(operators: &[PhysicalOperator]) -> (&[PhysicalOperator]
 
 /// Whether a `lookup` can run `pipeline` for each outer row: row-local
 /// stages, then segments as after a governed core (on the joined rows).
-pub(super) fn runs_lookup_pipeline(pipeline: &PhysicalSubPipeline) -> bool {
-    later_segments(split_lookup_pipeline(pipeline.operators()).1).is_some()
-}
+pub(super) fn runs_lookup_pipeline(pipeline: &PhysicalSubPipeline) -> bool { later_segments(split_lookup_pipeline(pipeline.operators()).1).is_some() }
 
 /// Splits the stages after the first core's row-local tail into segments: a
 /// sink, then the row-local stages up to the next sink. `None` when a stage
@@ -42,9 +40,7 @@ pub(super) fn later_segments(operators: &[PhysicalOperator]) -> Option<Vec<&[Phy
     let mut segments = Vec::new();
     let mut rest = operators;
     while let Some((sink, after)) = rest.split_first() {
-        if !is_later_sink(sink) {
-            return None;
-        }
+        if !is_later_sink(sink) { return None; }
         let end = after.iter().position(|operator| !is_row_operator(operator)).unwrap_or(after.len());
         segments.push(&rest[..=end]);
         rest = &after[end..];
@@ -98,23 +94,15 @@ fn memo_fields<'a>(operators: impl IntoIterator<Item = &'a PhysicalOperator>, ou
             PhysicalOperator::Custom { stage, arguments, .. } => matches!(stage, Some(Stage::Sample)) || arguments.contains("now("),
             _ => false,
         };
-        if volatile {
-            return None;
-        }
-        for field in operator.field_reads()? {
-            if outer_alias.is_some_and(|alias| field.first() == alias) && !fields.contains(&field) {
-                fields.push(field);
-            }
-        }
+        if volatile { return None; }
+        for field in operator.field_reads()? { if outer_alias.is_some_and(|alias| field.first() == alias) && !fields.contains(&field) { fields.push(field); } }
     }
     Some(fields)
 }
 
 impl<'p, 'q> LookupJoin<'p, 'q> {
     pub(super) fn new(operator: &'p PhysicalOperator, memory: &'q QueryMemory) -> Option<Self> {
-        let PhysicalOperator::Lookup { collection, alias, outer_alias, into, pipeline } = operator else {
-            return None;
-        };
+        let PhysicalOperator::Lookup { collection, alias, outer_alias, into, pipeline } = operator else { return None; };
         let (head, rest) = split_lookup_pipeline(pipeline.operators());
         let pipeline = if rest.is_empty() { pipeline.clone() } else { PhysicalSubPipeline::new(head.iter().cloned()).ok()? };
         let memo = memo_fields(pipeline.operators().iter().chain(rest), outer_alias.as_deref()).map(|outer| LookupMemo { outer, results: HashMap::new(), memory: memory.stage(), bytes: 0, joins: 0, hits: 0 });
@@ -136,9 +124,7 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
         })
     }
 
-    pub(super) const fn equality(&self) -> Option<&LookupEquality> {
-        self.equality.as_ref()
-    }
+    pub(super) const fn equality(&self) -> Option<&LookupEquality> { self.equality.as_ref() }
 
     pub(super) fn strategies(&self, strategies: ExecutionStrategies) -> ExecutionStrategies {
         if matches!(self.index, Some(Some(_))) { strategies.with(ExecutionStrategy::HashJoin) } else { strategies }
@@ -153,10 +139,7 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
                 let mut key = Vec::new();
                 for field in &memo.outer {
                     match crate::query::ExpressionFieldResolver::resolve_field(&fields, field) {
-                        crate::query::SemanticValue::Present(value) => {
-                            key.push(1);
-                            crate::query::codec::encode_value(&mut key, &value);
-                        }
+                        crate::query::SemanticValue::Present(value) => { key.push(1); crate::query::codec::encode_value(&mut key, &value); }
                         crate::query::SemanticValue::Missing => key.push(0),
                     }
                 }
@@ -173,14 +156,9 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
         };
         let matches = self.run(engine, &outer, filter)?;
         if let (Some(key), Some(memo)) = (key, &mut self.memo) {
-            if memo.joins >= 1024 && memo.hits * 8 < memo.joins {
-                self.memo = None;
-            } else {
+            if memo.joins >= 1024 && memo.hits * 8 < memo.joins { self.memo = None; } else {
                 let bytes = memo.bytes.saturating_add(key.len() + 16 * matches.len() + 64);
-                if memo.memory.fits(bytes) {
-                    memo.bytes = bytes;
-                    memo.results.insert(key, Arc::from(matches.as_slice()));
-                }
+                if memo.memory.fits(bytes) { memo.bytes = bytes; memo.results.insert(key, Arc::from(matches.as_slice())); }
             }
         }
         // The outer document gains the array in place (copied once when
@@ -193,9 +171,7 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
     fn run(&mut self, engine: &Engine, outer: &ExecutionRow, filter: Option<&LookupKeyFilter>) -> EngineResult<Vec<Arc<Document>>> {
         if let (Some(equality), None) = (&self.equality, &self.index) {
             let built = engine.build_lookup_index(self.collection, equality, self.alias, self.outer_alias, &self.index_memory, filter, super::first_rows_bound(&self.pipeline, equality))?;
-            if let Some(built) = &built {
-                self.scanned = self.scanned.saturating_add(built.scanned);
-            }
+            if let Some(built) = &built { self.scanned = self.scanned.saturating_add(built.scanned); }
             self.index = Some(built);
         }
         let mut matches = Vec::<Arc<Document>>::new();
@@ -204,9 +180,7 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
         let mut collect = |row: ExecutionRow| -> EngineResult<()> {
             let estimated = execution_row_working_bytes(&row).map_err(EngineError::execution)?;
             if !matches_memory.holds(retained_bytes.saturating_add(estimated)) {
-                return Err(EngineError::execution(ExecutionError::evaluation(
-                    "one lookup result exceeds the governed query working set",
-                )));
+                return Err(EngineError::execution(ExecutionError::evaluation("one lookup result exceeds the governed query working set")));
             }
             retained_bytes = retained_bytes.saturating_add(estimated);
             matches.push(row.shared_document());
@@ -218,9 +192,7 @@ impl<'p, 'q> LookupJoin<'p, 'q> {
         let mut head = |row: ExecutionRow| engine.feed_later(&mut stages, row, lookup_context, &mut collect);
         let inner_stats = if let (Some(equality), Some(Some(index))) = (&self.equality, &self.index) {
             engine.probe_lookup_index(self.collection, index, equality, &self.pipeline, lookup_context, &mut head)?
-        } else {
-            engine.stream_bounded_secondary_pipeline(self.collection, &self.pipeline, lookup_context, None, &mut head)?
-        };
+        } else { engine.stream_bounded_secondary_pipeline(self.collection, &self.pipeline, lookup_context, None, &mut head)? };
         engine.finish_later(&mut stages, lookup_context, &mut collect)?;
         ensure_later_exact_rows(&stages)?;
         let (later_scanned, later_filtered, _) = later_statistics(&stages);
@@ -312,9 +284,7 @@ impl Engine {
     /// Hands `row` to the first of `stages`, or to `last` when none is left.
     /// In a lookup, `context` is the outer row its row-local stages may read.
     pub(super) fn feed_later(&self, stages: &mut [LaterStage<'_, '_>], row: ExecutionRow, context: LookupContext<'_>, last: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<()> {
-        let Some((stage, rest)) = stages.split_first_mut() else {
-            return last(row);
-        };
+        let Some((stage, rest)) = stages.split_first_mut() else { return last(row); };
         stage.received += 1;
         let LaterStage { sink, chain, open, emitted, .. } = stage;
         let mut emit = |row: ExecutionRow| self.emit_later(chain, open, emitted, rest, row, context, last);
@@ -331,9 +301,7 @@ impl Engine {
             }
             Sink::Distinct { fields, memory, seen, bytes } => {
                 let key = self.runtime.distinct_key(fields, row.document()).map_err(EngineError::execution)?;
-                if seen.contains(&key) {
-                    return Ok(());
-                }
+                if seen.contains(&key) { return Ok(()); }
                 *bytes = bytes.saturating_add(key.len()).saturating_add(48);
                 if !memory.holds(*bytes) {
                     return Err(EngineError::execution(ExecutionError::evaluation("distinct keys exceed the governed query working set")));
@@ -355,14 +323,8 @@ impl Engine {
                 }
                 groups.get_mut(&key).expect("group accumulator exists").push(row.document()).map_err(EngineError::execution)
             }
-            Sink::Sample { reservoir, .. } => {
-                reservoir.push(row);
-                Ok(())
-            }
-            Sink::Lookup(join) => {
-                let joined = join.join(self, row, None)?;
-                emit(joined)
-            }
+            Sink::Sample { reservoir, .. } => { reservoir.push(row); Ok(()) }
+            Sink::Lookup(join) => { let joined = join.join(self, row, None)?; emit(joined) }
             Sink::Union { .. } => emit(row),
             Sink::Window { spec, memory, rows, bytes } => {
                 if rows.last().map(|last| spec.same_partition(last, &row)).transpose().map_err(EngineError::execution)? == Some(false) {
@@ -378,9 +340,7 @@ impl Engine {
             }
             Sink::Fill { spec, last, next, generated } => {
                 if let Some(previous) = last.take() {
-                    if spec.same_partition(&previous, &row)? {
-                        *last = Some(previous);
-                    } else {
+                    if spec.same_partition(&previous, &row)? { *last = Some(previous); } else {
                         spec.fill(&previous, None, *next, generated, &mut emit)?;
                         *next = 0;
                     }
@@ -400,18 +360,12 @@ impl Engine {
     /// Runs one row a sink emits through its row-local stages, into the
     /// stages after it.
     fn emit_later(&self, chain: &mut StreamingRowChain<'_>, open: &mut bool, emitted: &mut u64, rest: &mut [LaterStage<'_, '_>], row: ExecutionRow, context: LookupContext<'_>, last: &mut dyn FnMut(ExecutionRow) -> EngineResult<()>) -> EngineResult<()> {
-        if !*open {
-            return Ok(());
-        }
+        if !*open { return Ok(()); }
         *emitted += 1;
         let mut failure = None;
         let driven = self.drive_streaming_row(chain, 0, row, context, &mut |row| {
             // An engine error comes back as it is, not reworded by each segment.
-            self.feed_later(rest, row, context, last).map_err(|error| {
-                let storage = backend_storage_error(&error);
-                failure = Some(error);
-                storage
-            })
+            self.feed_later(rest, row, context, last).map_err(|error| { let storage = backend_storage_error(&error); failure = Some(error); storage })
         });
         *open = match (driven, failure) {
             (Ok(open), _) => open,
@@ -433,14 +387,10 @@ impl Engine {
                     if runs.is_empty() {
                         stable_sort(self.runtime.as_ref(), keys, chunk).map_err(EngineError::execution)?;
                         memory.release();
-                        for row in chunk.drain(..) {
-                            emit(row)?;
-                        }
+                        for row in chunk.drain(..) { emit(row)?; }
                         *strategies = strategies.with(ExecutionStrategy::InMemorySort);
                     } else {
-                        if !chunk.is_empty() {
-                            flush_sorted_run(self.runtime.as_ref(), keys, spill, chunk, runs).map_err(EngineError::execution)?;
-                        }
+                        if !chunk.is_empty() { flush_sorted_run(self.runtime.as_ref(), keys, spill, chunk, runs).map_err(EngineError::execution)?; }
                         memory.release();
                         merge_sorted_runs(self.runtime.as_ref(), keys, runs, None, &mut emit)?;
                         *strategies = strategies.with(ExecutionStrategy::ExternalSort);
@@ -448,9 +398,7 @@ impl Engine {
                 }
                 Sink::TopN { keys, top, .. } => {
                     let rows = std::mem::replace(top, BoundedTopN::new(0)).into_sorted_rows(self.runtime.as_ref(), keys).map_err(EngineError::execution)?;
-                    for row in rows {
-                        emit(row)?;
-                    }
+                    for row in rows { emit(row)?; }
                     *strategies = strategies.with(ExecutionStrategy::TopN);
                 }
                 Sink::Distinct { .. } => *strategies = strategies.with(ExecutionStrategy::InMemoryDistinct),
@@ -466,9 +414,7 @@ impl Engine {
                         }
                         *strategies = strategies.with(ExecutionStrategy::InMemoryGroup);
                     } else {
-                        if !groups.is_empty() {
-                            flush_partial_group_run(self.runtime.as_ref(), keys, spill, groups, runs)?;
-                        }
+                        if !groups.is_empty() { flush_partial_group_run(self.runtime.as_ref(), keys, spill, groups, runs)?; }
                         memory.release();
                         merge_group_runs(self.runtime.as_ref(), keys, runs, *limit, &mut emit)?;
                         *strategies = strategies.with(ExecutionStrategy::ExternalGroup);
@@ -476,12 +422,8 @@ impl Engine {
                 }
                 Sink::Sample { reservoir, limit } => {
                     let mut rows = std::mem::replace(reservoir, Reservoir::new(0)).into_items();
-                    if let Some(limit) = limit {
-                        rows.truncate(*limit);
-                    }
-                    for row in rows {
-                        emit(row)?;
-                    }
+                    if let Some(limit) = limit { rows.truncate(*limit); }
+                    for row in rows { emit(row)?; }
                 }
                 Sink::Lookup(join) => *strategies = join.strategies(*strategies),
                 Sink::Union { collection, pipeline, scanned, filtered } => {
@@ -489,14 +431,9 @@ impl Engine {
                     *scanned = branch.scanned();
                     *filtered = branch.filtered();
                 }
-                Sink::Window { spec, memory, rows, .. } => {
-                    finish_window(spec, rows, &mut emit)?;
-                    memory.release();
-                }
+                Sink::Window { spec, memory, rows, .. } => { finish_window(spec, rows, &mut emit)?; memory.release(); }
                 Sink::Fill { spec, last, next, generated } => {
-                    if let Some(previous) = last.take() {
-                        spec.fill(&previous, None, *next, generated, &mut emit)?;
-                    }
+                    if let Some(previous) = last.take() { spec.fill(&previous, None, *next, generated, &mut emit)?; }
                 }
                 Sink::Pivot { accumulator, memory, runs } => {
                     finish_pivot(accumulator.take().expect("pivot accumulator until finished"), runs, &mut emit)?;
@@ -526,10 +463,7 @@ pub(super) fn later_statistics(stages: &[LaterStage<'_, '_>]) -> (u64, u64, Exec
             _ => (0, 0),
         };
         scanned = scanned.saturating_add(inner_scanned);
-        filtered = filtered
-            .saturating_add(inner_filtered)
-            .saturating_add(stage.received.saturating_sub(stage.emitted))
-            .saturating_add(stage.chain.filtered);
+        filtered = filtered.saturating_add(inner_filtered).saturating_add(stage.received.saturating_sub(stage.emitted)).saturating_add(stage.chain.filtered);
         strategies = stage.strategies.iter().fold(strategies, ExecutionStrategies::with);
     }
     (scanned, filtered, strategies)

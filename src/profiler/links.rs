@@ -14,7 +14,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use serde_json::{json, Value as JsonValue};
 
-use crate::{describe::{self, Field, Profile, Transform}, helpers::{now_millis, quoted, JsonFields}, query::DocumentScope, storage::UuidV7Generator, Engine};
+use super::describe::{self, Field, Profile, Transform};
+use crate::{helpers::{now_millis, quoted, JsonFields}, query::DocumentScope, storage::UuidV7Generator, Engine};
 
 /// The values of a field read before a pair is measured whole.
 const SAMPLE: usize = 256;
@@ -441,10 +442,7 @@ fn told(link: &Declared, from: Option<&Side<'_>>, to: Option<&Side<'_>>) -> Link
 /// the most frequent first.
 fn measure(from: End, to: End, values: &HashMap<String, u64>, other: &HashMap<String, u64>, kind: &'static str, cardinality: &'static str, named: bool) -> Link {
     let (mut found, mut rows, mut all, mut orphans) = (0_u64, 0_u64, 0_u64, Vec::new());
-    for (key, count) in values {
-        all += count;
-        if other.contains_key(key) { found += 1; rows += count } else { orphans.push((*count, key.as_str())) }
-    }
+    for (key, count) in values { all += count; if other.contains_key(key) { found += 1; rows += count } else { orphans.push((*count, key.as_str())) } }
     orphans.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     let share = |part: u64, whole: u64| round(part as f64 / whole.max(1) as f64);
     Link { from, to, kind, cardinality, declared: false, saved: None, inclusion: share(found, values.len() as u64), rows: share(rows, all), used: share(found, other.len() as u64), orphans: orphans.len() as u64, orphan_rows: all - rows, samples: orphans.iter().take(5).map(|(_, key)| (*key).to_owned()).collect(), sample_rows: orphans.iter().take(5).map(|(count, _)| *count).collect(), named, score: 0.0, transform: None, keys: Vec::new(), when: None }
@@ -482,8 +480,7 @@ fn core(name: &str) -> Vec<String> {
     describe::words(name).iter().map(|word| crate::search::normalize(word).replace(' ', "")).filter(|word| word.len() > 1 || word.chars().all(|c| c.is_ascii_digit()))
         .map(|word| match (word.strip_suffix("ies"), word.strip_suffix('s')) { (Some(stem), _) if stem.len() > 2 => format!("{stem}y"), (_, Some(single)) if single.len() > 2 && !single.ends_with('s') => single.to_owned(), _ => word })
         .filter(|word| !AFFIXES.contains(&word.as_str()))
-        .map(|word| SYNONYMS.iter().find(|kind| kind.contains(&word.as_str())).map_or(word, |kind| kind[0].to_owned()))
-        .collect()
+        .map(|word| SYNONYMS.iter().find(|kind| kind.contains(&word.as_str())).map_or(word, |kind| kind[0].to_owned())).collect()
 }
 
 /// The links as `place.links` answers them.

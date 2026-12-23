@@ -4,7 +4,9 @@
 //!
 //! ```text
 //! <store>/hist/
-//!   BASE                         generation at which recording started (its presence turns recording on)
+//!   BASE                         generation at which recording started (its presence turns recording on), then `zstd`
+//!                                once logs may be compressed, and where files were moved ([`away`]): an ogd that
+//!                                does not read them refuses the store
 //!   JOURNAL                      instead of BASE, a backup journal: the generation after which commits are kept
 //!   TIMELINE                     time and author of each commit (unsynced appends)
 //!   b-<gen>-<n>.g6 [.dead]       baseline: the live segments at BASE (hard links) and their deleted rows
@@ -23,18 +25,16 @@
 //! segments (not merged with the delta in the same flush). Disk use grows
 //! with the history kept.
 //!
+//! The logs are compressed by zstd in the background ([`History::compress`]), then read as before ([`wal`]).
+//!
 //! A backup journal records the same files without a baseline nor a
 //! timeline: enough for the events after its generation, which is all a
 //! backup diff reads. A backup releases what it no longer needs, moving the
 //! journal's generation forward.
 
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{ collections::HashSet, fs, path::{Path, PathBuf}, sync::Arc };
 
+use super::away::{self, Away, Placed};
 use super::chain::{self, Chain, Kind, Sum};
 use super::{
     column::Scratch,
@@ -53,12 +53,20 @@ pub(super) const HIST: &str = "hist";
 const BASE: &str = "BASE";
 const JOURNAL: &str = "JOURNAL";
 const TIMELINE: &str = "TIMELINE";
+/// How logs may be compressed, after the generation in `BASE` or `JOURNAL`.
+const PACKS: &str = "zstd";
+/// Smaller logs stay as written: they hold one block of disk.
+const PACK_FROM: u64 = 4096;
 
 /// Recording state of a store with history on.
 #[derive(Debug)]
 pub(super) struct History {
     dir: PathBuf,
     base: std::sync::atomic::AtomicU64,
+    /// Whether `BASE` (or `JOURNAL`) says that logs may be compressed.
+    packs: std::sync::atomic::AtomicBool,
+    /// Where files are moved, when not kept in `hist/` ([`away`]).
+    away: std::sync::RwLock<Option<Away>>,
     timeline: TimelineFile,
     /// The chain of the commits ([`chain`]); none in a journal.
     chain: Option<Chain>,
@@ -69,22 +77,36 @@ pub(super) struct History {
 impl History {
     /// Whether this is a backup journal rather than history.
     pub(super) fn journal(&self) -> bool { self.journal }
-    /// History of the store in `store`, when recording was enabled.
-    pub(super) fn load(store: &Path) -> StorageResult<Option<Self>> {
+    /// History of the store in `store`, when recording was enabled. `placed`: where the directory its files were moved
+    /// to is now, when it was moved in turn.
+    pub(super) fn load(store: &Path, placed: Option<&Path>) -> StorageResult<Option<Self>> {
         let dir = store.join(HIST);
         let read = |name: &str| match fs::read_to_string(dir.join(name)) {
-            Ok(text) => text.trim().parse::<u64>().map(Some).map_err(|_| StorageError::backend(format!("Glacier corrupt data: hist/{name}"))),
+            Ok(text) => {
+                let (base, rest) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+                let (packs, moved) = rest.split_once(' ').unwrap_or((rest, ""));
+                if !matches!(packs, "" | PACKS) || (!moved.is_empty() && Away::parse(moved).is_none()) { return Err(StorageError::backend(format!("Glacier: hist/{name} names files this ogd does not read ({rest}): written by a newer one"))); }
+                base.parse::<u64>().map(|base| Some((base, !packs.is_empty(), Away::parse(moved)))).map_err(|_| StorageError::backend(format!("Glacier corrupt data: hist/{name}")))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(io_error("read history base", &dir)(error)),
         };
-        let (base, journal) = match read(BASE)? {
+        let ((base, packs, moved), journal) = match read(BASE)? {
             Some(base) => (base, false),
             None => match read(JOURNAL)? { Some(base) => (base, true), None => return Ok(None) },
         };
         let timeline = TimelineFile::open(dir.join(TIMELINE))?;
         // A history started before the chain gets one from its next commit.
         let chain = if journal { None } else { Some(Chain::open(&dir)?) };
-        Ok(Some(Self { dir, base: base.into(), timeline, chain, journal, past: Arc::default() }))
+        let recorded = Self { dir, base: base.into(), packs: packs.into(), away: std::sync::RwLock::default(), timeline, chain, journal, past: Arc::default() };
+        if let Some(moved) = moved {
+            match placed.filter(|placed| *placed != moved.dir) {
+                Some(placed) => recorded.set_away(Some(moved.followed(placed)?))?,
+                None => { moved.check()?; *recorded.away.write().map_err(|_| poisoned())? = Some(moved); }
+            }
+            recorded.settle()?;
+        }
+        Ok(Some(recorded))
     }
 
     /// Starts recording at `state` (no delta rows, empty log): links its
@@ -96,9 +118,7 @@ impl History {
             for part in &collection.segments {
                 let number = part.segment.number;
                 let link = dir.join(format!("b-{:020}-{number:08}.g6", state.generation));
-                if !link.exists() {
-                    fs::hard_link(part.segment.path(), &link).map_err(io_error("link baseline segment", &link))?;
-                }
+                if !link.exists() { fs::hard_link(part.segment.path(), &link).map_err(io_error("link baseline segment", &link))?; }
                 if let Some(dead) = part.dead.as_ref().filter(|dead| dead.count() > 0) {
                     let path = dir.join(format!("b-{:020}-{number:08}.dead", state.generation));
                     fs::write(&path, dead.to_bytes()).map_err(io_error("write baseline deleted rows", &path))?;
@@ -109,18 +129,18 @@ impl History {
         timeline.append(&CommitRecord::now(state.generation));
         let chain = Chain::open(&dir)?;
         chain.append(Kind::Start, state.generation, &[0; 32], &[]);
-        write_base(&dir, BASE, state.generation)?;
+        write_base(&dir, BASE, state.generation, None)?;
         sync_dir(store)?;
-        Ok(Self { dir, base: state.generation.into(), timeline, chain: Some(chain), journal: false, past: Arc::default() })
+        Ok(Self { dir, base: state.generation.into(), packs: true.into(), away: std::sync::RwLock::default(), timeline, chain: Some(chain), journal: false, past: Arc::default() })
     }
 
     /// Starts a backup journal keeping the commits after `generation`.
     pub(super) fn enable_journal(store: &Path, generation: u64) -> StorageResult<Self> {
         let dir = store.join(HIST);
         fs::create_dir_all(&dir).map_err(io_error("create history directory", &dir))?;
-        write_base(&dir, JOURNAL, generation)?;
+        write_base(&dir, JOURNAL, generation, None)?;
         sync_dir(store)?;
-        Ok(Self { timeline: TimelineFile::open(dir.join(TIMELINE))?, dir, base: generation.into(), chain: None, journal: true, past: Arc::default() })
+        Ok(Self { timeline: TimelineFile::open(dir.join(TIMELINE))?, dir, base: generation.into(), packs: true.into(), away: std::sync::RwLock::default(), chain: None, journal: true, past: Arc::default() })
     }
 
     /// A journal drops the files holding only commits up to `generation`
@@ -129,22 +149,18 @@ impl History {
     /// commits. History keeps everything.
     pub(super) fn release(&self, generation: u64, live_first: Option<u64>) -> StorageResult<()> {
         let base = self.base.load(std::sync::atomic::Ordering::Acquire);
-        if !self.journal || generation <= base {
-            return Ok(());
-        }
-        let mut files = fs::read_dir(&self.dir).map_err(io_error("list history", &self.dir))?.flatten().filter_map(|entry| Some((parse_name(entry.file_name().to_str()?)?, entry.path()))).collect::<Vec<_>>();
+        if !self.journal || generation <= base { return Ok(()); }
+        let mut files = self.files()?;
         files.sort_by_key(|(file, _)| (file.first(), file.kind.rank(), file.number));
         for index in 0..files.len() {
-            let (file, path) = &files[index];
+            let (file, placed) = &files[index];
             let done = match file.kind {
                 HistKind::Wal => files.get(index + 1).map(|(next, _)| next.first()).or(live_first).is_some_and(|end| end <= generation + 1),
                 _ => file.generation <= generation,
             };
-            if done {
-                let _ = fs::remove_file(path);
-            }
+            if done { let _ = placed.remove(); }
         }
-        write_base(&self.dir, JOURNAL, generation)?;
+        write_base(&self.dir, JOURNAL, generation, self.away()?.as_ref())?;
         self.base.store(generation, std::sync::atomic::Ordering::Release);
         Ok(())
     }
@@ -206,7 +222,7 @@ impl History {
         let mut present = std::collections::HashMap::<u64, Sum>::new();
         for listed in &source.files {
             match &listed.opened {
-                Opened::Log(path) => for (generation, entries) in wal::replay(path)?.0 {
+                Opened::Log(placed) => for (generation, entries) in placed.read(wal::replay)?.0 {
                     let sum = present.entry(generation).or_default();
                     entries.iter().for_each(|logged| sum.add(&chain::event(logged)));
                 },
@@ -250,19 +266,106 @@ impl History {
     /// Keeps a retired log holding the commits after `base` (removes it when empty).
     pub(super) fn archive_wal(&self, log: &Path, base: u64) {
         let empty = fs::metadata(log).map_or(true, |meta| meta.len() == 0);
-        if empty {
-            let _ = fs::remove_file(log);
-            return;
-        }
-        let _ = fs::rename(log, self.dir.join(format!("w-{base:020}.log")));
+        if empty { let _ = fs::remove_file(log); return; }
+        // Left where it is, it is archived when the store opens next.
+        if let Err(error) = fs::rename(log, self.dir.join(format!("w-{base:020}.log"))) { eprintln!("ogd: a log of the history was not archived: {error}: {}", log.display()); }
     }
 
     /// Keeps a stale log found at open: its first record names its base.
     pub(super) fn archive_stale_wal(&self, log: &Path) {
-        match wal::replay(log) {
-            Ok((records, _)) if !records.is_empty() => self.archive_wal(log, records[0].0 - 1),
-            _ => { let _ = fs::remove_file(log); }
+        match wal::replay(log) { Ok((records, _)) if !records.is_empty() => self.archive_wal(log, records[0].0 - 1), _ => { let _ = fs::remove_file(log); } }
+    }
+
+    /// Compresses the archived logs, and the deletes of the commits up to `committed`, still as they were written;
+    /// returns how many, and the bytes given back. Each is replaced at once, by the same records: a read going on
+    /// finds either. Not while a purge or a release changes them.
+    pub(super) fn compress(&self, committed: u64) -> StorageResult<(u64, u64)> {
+        let mut done = (0, 0);
+        for (file, placed) in self.files()? {
+            let path = placed.path();
+            if file.rows() || (file.kind == HistKind::Deletes && file.generation > committed) || fs::metadata(path).is_ok_and(|metadata| metadata.len() < PACK_FROM) { continue; }
+            let mut start = [0; 4];
+            fs::File::open(path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut start)).map_err(io_error("read history file", path))?;
+            if start == wal::ZSTD_MAGIC { continue; }
+            let raw = fs::read(path).map_err(io_error("read history file", path))?;
+            let written = self.replace_log(path, &raw)?;
+            done = (done.0 + 1, done.1 + (raw.len() as u64).saturating_sub(written));
         }
+        if done.0 > 0 { self.sync_all()?; }
+        Ok(done)
+    }
+
+    /// Where files are moved, if anywhere.
+    fn away(&self) -> StorageResult<Option<Away>> { self.away.read().map(|away| away.clone()).map_err(|_| poisoned()) }
+
+    /// Writes in `BASE` where files are moved, before the first one is.
+    fn set_away(&self, away: Option<Away>) -> StorageResult<()> {
+        write_base(&self.dir, if self.journal { JOURNAL } else { BASE }, self.base.load(std::sync::atomic::Ordering::Acquire), away.as_ref())?;
+        self.packs.store(true, std::sync::atomic::Ordering::Release);
+        *self.away.write().map_err(|_| poisoned())? = away;
+        Ok(())
+    }
+
+    /// Keeps the history of the store in `store` in the directory `placed`, or brings it back to `hist/` (`None`).
+    /// Before anything reads it.
+    pub(super) fn place(&self, store: &Path, placed: Option<&Path>) -> StorageResult<()> {
+        match (self.away()?, placed) {
+            (None, Some(placed)) => self.set_away(Some(Away::adopt(placed, store)?)),
+            (Some(away), Some(placed)) if away.dir != placed => self.set_away(Some(away.followed(placed)?)),
+            (Some(away), None) => {
+                for (_, placed) in self.files()? { if let Placed { here: None, away: Some(path) } = &placed { away::move_file(path, &self.dir)?; } }
+                self.set_away(None)?;
+                away.leave();
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Clears what a stopped move left: marks without their segment in `hist/`, and copies of what `hist/` still holds.
+    fn settle(&self) -> StorageResult<()> {
+        let Some(away) = self.away()? else { return Ok(()) };
+        let names = |dir: &Path| -> StorageResult<Vec<String>> { Ok(fs::read_dir(dir).map_err(io_error("list history", dir))?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect()) };
+        let here = names(&self.dir)?.into_iter().collect::<HashSet<_>>();
+        for name in &here {
+            if name.strip_suffix(".dead").is_some_and(|stem| !["g6", "seg"].iter().any(|extension| here.contains(&format!("{stem}.{extension}")))) { let _ = fs::remove_file(self.dir.join(name)); }
+        }
+        for name in names(&away.dir)? {
+            if parse_name(&name).is_some() && here.contains(&name) { Placed { here: None, away: Some(away.dir.join(&name)) }.remove()?; } else if name.ends_with(".tmp") { let _ = fs::remove_file(away.dir.join(&name)); }
+        }
+        Ok(())
+    }
+
+    /// Moves to the directory of the history the files that no longer change: every archived log, and the segments and
+    /// deletes of the commits before `generation` but those the live state still shares (`live`), which take no room
+    /// here. Returns how many, their bytes, and whether some are left: it stops after a few seconds, for a purge or a
+    /// backup to pass.
+    pub(super) fn offload(&self, live: &HashSet<u64>, generation: u64) -> StorageResult<(u64, u64, bool)> {
+        let (mut done, started) = ((0, 0, false), std::time::Instant::now());
+        let Some(away) = self.away()? else { return Ok(done) };
+        for (file, placed) in self.files()? {
+            let Some(path) = &placed.here else { continue };
+            if file.kind != HistKind::Wal && (file.generation >= generation || (file.rows() && live.contains(&file.number))) { continue; }
+            if started.elapsed().as_secs() >= 5 { done.2 = true; break; }
+            done = (done.0 + 1, done.1 + away::move_file(path, &away.dir)?, false);
+        }
+        if done.0 > 0 { sync_dir(&self.dir)?; }
+        Ok(done)
+    }
+
+    /// Both places of the history file at `path`.
+    fn placed(&self, path: &Path) -> StorageResult<Placed> {
+        let name = path.file_name().unwrap_or_default();
+        Ok(Placed { here: Some(self.dir.join(name)), away: self.away()?.map(|away| away.dir.join(name)) })
+    }
+
+    fn sync_all(&self) -> StorageResult<()> { sync_dir(&self.dir)?; self.away()?.map_or(Ok(()), |away| sync_dir(&away.dir)) }
+
+    /// Puts the records `raw` in place of the log at `path`, compressed unless few; returns the bytes written.
+    fn replace_log(&self, path: &Path, raw: &[u8]) -> StorageResult<u64> {
+        if (raw.len() as u64) < PACK_FROM { return replace(path, raw); }
+        if !self.packs.load(std::sync::atomic::Ordering::Acquire) { self.set_away(self.away()?)?; }
+        replace(path, &wal::compress(raw)?)
     }
 
     /// Links segment `number` of `store`, holding the puts of commit `generation`.
@@ -273,11 +376,36 @@ impl History {
 
     /// Writes (synced) the deletes of commit `generation`.
     pub(super) fn write_deletes(&self, generation: u64, entries: &[LogEntry]) -> StorageResult<()> {
-        if entries.is_empty() {
-            return Ok(());
-        }
+        if entries.is_empty() { return Ok(()); }
         let mut log = Wal::open(&self.dir.join(format!("d-{generation:020}.log")), 0)?;
         log.append(generation, entries)
+    }
+
+    /// Bytes of the files of `hist/`, without the segments the live state still holds (`live`, their numbers): hard
+    /// links, already counted there. Then those of the files moved ([`Self::offload`]).
+    pub(super) fn bytes(&self, live: &HashSet<u64>) -> StorageResult<(u64, u64)> {
+        let size = |dir: &Path, shared: bool| -> StorageResult<u64> {
+            let entries = fs::read_dir(dir).map_err(io_error("list history", dir))?.flatten();
+            Ok(entries.filter(|entry| !shared || !entry.file_name().to_str().and_then(parse_name).is_some_and(|file| file.rows() && live.contains(&file.number))).filter_map(|entry| entry.metadata().ok()).filter(fs::Metadata::is_file).map(|metadata| metadata.len()).sum())
+        };
+        Ok((size(&self.dir, true)?, self.away()?.map_or(0, |away| size(&away.dir, false).unwrap_or(0))))
+    }
+
+    /// The files holding versions, wherever they are; an error when the directory they were moved to is not there.
+    pub(super) fn files(&self) -> StorageResult<Vec<(HistFile, Placed)>> {
+        let away = self.away()?;
+        let list = |dir: &Path| -> StorageResult<Vec<(HistFile, std::ffi::OsString)>> {
+            let entries = fs::read_dir(dir).map_err(io_error("list history", dir))?.flatten();
+            Ok(entries.filter_map(|entry| { let name = entry.file_name(); Some((parse_name(name.to_str()?)?, name)) }).collect())
+        };
+        // `hist/` first: what moves meanwhile is then listed twice, never missed.
+        let mut files = list(&self.dir)?.into_iter().map(|(file, name)| (file, Placed { here: Some(self.dir.join(&name)), away: away.as_ref().map(|away| away.dir.join(&name)) })).collect::<Vec<_>>();
+        if let Some(away) = away {
+            away.check()?;
+            let here = files.iter().filter_map(|(_, placed)| placed.away.clone()).collect::<HashSet<_>>();
+            files.extend(list(&away.dir)?.into_iter().map(|(file, name)| (file, away.dir.join(name))).filter(|(_, path)| !here.contains(path)).map(|(file, path)| (file, Placed { here: None, away: Some(path) })));
+        }
+        Ok(files)
     }
 
     pub(super) fn sync(&self) -> StorageResult<()> { sync_dir(&self.dir) }
@@ -307,25 +435,25 @@ impl History {
         // The past read keeps its own decompressed texts.
         let texts = Arc::default();
         let mut files = Vec::new();
-        for entry in fs::read_dir(&self.dir).map_err(io_error("list history", &self.dir))?.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let Some(file) = parse_name(name) else { continue };
-            let opened = match file.kind {
-                HistKind::Baseline | HistKind::Segment => {
-                    let segment = Segment::open(&entry.path(), file.number, &texts)?;
-                    // Rows deleted at the baseline, and rows a purge left out ([`History::purge`]).
-                    let dead_path = self.dir.join(file.dead_name());
+        for (file, placed) in self.files()? {
+            let opened = if file.rows() {
+                // Rows deleted at the baseline, and rows a purge left out ([`History::purge`]): read before the segment,
+                // which leaves `hist/` before them when both move.
+                let open = |path: &Path| {
+                    let dead_path = path.with_extension("dead");
                     let dead = match fs::read(&dead_path) {
-                        Ok(bytes) => Some(Arc::new(DeadRows::from_bytes(&bytes, segment.rows()))),
+                        Ok(bytes) => Some(bytes),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                         Err(error) => return Err(io_error("read history deleted rows", &dead_path)(error)),
                     };
-                    let collection = CollectionId::parse(&segment.collection).map_err(|_| StorageError::backend("Glacier corrupt data: history segment collection"))?;
-                    Opened::Rows { collection, part: SegmentPart { segment, dead } }
-                }
-                HistKind::Wal | HistKind::Deletes => Opened::Log(entry.path()),
-            };
+                    let segment = Segment::open(path, file.number, &texts)?;
+                    let dead = dead.map(|bytes| Arc::new(DeadRows::from_bytes(&bytes, segment.rows())));
+                    Ok(Some(SegmentPart { segment, dead }))
+                };
+                let Some(part) = placed.read(open)? else { continue };
+                let collection = CollectionId::parse(&part.segment.collection).map_err(|_| StorageError::backend("Glacier corrupt data: history segment collection"))?;
+                Opened::Rows { collection, part }
+            } else { Opened::Log(placed) };
             files.push((file, opened));
         }
         files.sort_by_key(|(file, _)| (file.first(), file.kind.rank(), file.number));
@@ -342,53 +470,44 @@ impl History {
     }
 }
 
-/// Writes `name` holding `generation` (synced, replaced atomically).
-fn write_base(dir: &Path, name: &str, generation: u64) -> StorageResult<()> {
+fn poisoned() -> StorageError { StorageError::backend("Glacier history lock poisoned") }
+
+/// Puts `bytes` in place of the file at `path` (synced, replaced atomically); returns their count.
+fn replace(path: &Path, bytes: &[u8]) -> StorageResult<u64> {
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, bytes).and_then(|()| fs::File::open(&temporary)?.sync_all()).and_then(|()| fs::rename(&temporary, path)).map_err(io_error("rewrite history file", path))?;
+    Ok(bytes.len() as u64)
+}
+
+/// Writes `name` holding `generation`, that logs may be compressed, and where files are moved (synced, replaced atomically).
+fn write_base(dir: &Path, name: &str, generation: u64, away: Option<&Away>) -> StorageResult<()> {
     let temporary = dir.join(format!("{name}.tmp"));
-    fs::write(&temporary, generation.to_string()).map_err(io_error("write history base", &temporary))?;
+    fs::write(&temporary, format!("{generation} {PACKS}{}", away.map_or_else(String::new, |away| format!(" {}", away.words())))).map_err(io_error("write history base", &temporary))?;
     fs::File::open(&temporary).and_then(|file| file.sync_all()).map_err(io_error("sync history base", &temporary))?;
     fs::rename(&temporary, dir.join(name)).map_err(io_error("install history base", dir))?;
     sync_dir(dir)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HistKind {
-    Baseline,
-    Segment,
-    Deletes,
-    Wal,
-}
+enum HistKind { Baseline, Segment, Deletes, Wal }
 
 impl HistKind {
-    const fn rank(self) -> u8 {
-        match self {
-            Self::Baseline => 0,
-            Self::Segment => 1,
-            Self::Deletes => 2,
-            Self::Wal => 3,
-        }
-    }
+    const fn rank(self) -> u8 { match self { Self::Baseline => 0, Self::Segment => 1, Self::Deletes => 2, Self::Wal => 3 } }
 }
 
 /// A history file named after its generation (a log: after its base).
 #[derive(Clone, Copy, Debug)]
-struct HistFile {
-    kind: HistKind,
-    generation: u64,
-    number: u64,
-}
+pub(super) struct HistFile { kind: HistKind, pub(super) generation: u64, pub(super) number: u64 }
 
 impl HistFile {
-    /// Name of the deleted rows kept beside a segment of rows.
+    /// Whether it is a segment of rows, not a log.
+    pub(super) const fn rows(&self) -> bool { matches!(self.kind, HistKind::Baseline | HistKind::Segment) }
+
+    /// Name of the deleted rows kept beside a segment of rows (its own, by another extension).
     fn dead_name(&self) -> String { format!("{}-{:020}-{:08}.dead", if self.kind == HistKind::Baseline { "b" } else { "s" }, self.generation, self.number) }
 
     /// First generation the file may hold.
-    const fn first(&self) -> u64 {
-        match self.kind {
-            HistKind::Wal => self.generation + 1,
-            _ => self.generation,
-        }
-    }
+    const fn first(&self) -> u64 { match self.kind { HistKind::Wal => self.generation + 1, _ => self.generation } }
 }
 
 fn parse_name(name: &str) -> Option<HistFile> {
@@ -409,10 +528,7 @@ fn parse_name(name: &str) -> Option<HistFile> {
 }
 
 #[derive(Clone, Debug)]
-enum Opened {
-    Rows { collection: CollectionId, part: SegmentPart },
-    Log(PathBuf),
-}
+enum Opened { Rows { collection: CollectionId, part: SegmentPart }, Log(Placed) }
 
 #[derive(Debug)]
 struct SourceFile {
@@ -513,7 +629,7 @@ impl History {
         let mut documents = std::collections::HashMap::<(CollectionId, DocumentId), Vec<Seen>>::new();
         for (file, listed) in source.files.iter().enumerate() {
             match &listed.opened {
-                Opened::Log(path) => for (record, (generation, entries)) in wal::replay(path)?.0.iter().enumerate() {
+                Opened::Log(placed) => for (record, (generation, entries)) in wal::replay(placed.path())?.0.iter().enumerate() {
                     for (entry, logged) in entries.iter().enumerate() {
                         let (key, delete, floor) = match logged {
                             LogEntry::Put { collection, id, document, .. } => ((collection.clone(), *id), false, Some(floor(collection, document))),
@@ -585,14 +701,11 @@ impl History {
         }
         purged.floors = whole_from.into_iter().filter_map(|(place, generation)| Some((places.get(place as usize)?.clone()?, generation))).collect();
         let size = |path: &Path| fs::metadata(path).map_or(0, |metadata| metadata.len());
-        let replace = |path: &Path, bytes: &[u8]| -> StorageResult<()> {
-            let temporary = path.with_extension("tmp");
-            fs::write(&temporary, bytes).and_then(|()| fs::File::open(&temporary)?.sync_all()).and_then(|()| fs::rename(&temporary, path)).map_err(io_error("rewrite history file", path))
-        };
         // What leaves each commit, chained once the files are written ([`chain`]).
         let mut gone = std::collections::BTreeMap::<u64, Sum>::new();
         for (file, removed) in entries {
-            let Opened::Log(path) = &source.files[file].opened else { continue };
+            let Opened::Log(placed) = &source.files[file].opened else { continue };
+            let path = placed.path();
             let mut bytes = Vec::new();
             for (record, (generation, logged)) in wal::replay(path)?.0.into_iter().enumerate() {
                 let (left, out): (Vec<_>, Vec<_>) = logged.into_iter().enumerate().partition(|(entry, _)| !removed.contains(&(record, *entry)));
@@ -600,8 +713,9 @@ impl History {
                 let left = left.into_iter().map(|(_, logged)| logged).collect::<Vec<_>>();
                 if !left.is_empty() { bytes.extend(wal::encode_record(generation, &left)?); }
             }
-            purged.bytes += size(path).saturating_sub(bytes.len() as u64);
-            if bytes.is_empty() { fs::remove_file(path).map_err(io_error("remove history file", path))?; purged.files += 1; } else { replace(path, &bytes)?; }
+            let before = size(path);
+            let left = if bytes.is_empty() { placed.remove()?; purged.files += 1; 0 } else { self.replace_log(path, &bytes)? };
+            purged.bytes += before.saturating_sub(left);
         }
         for (file, ids) in rows {
             let Opened::Rows { part, collection } = &source.files[file].opened else { continue };
@@ -610,12 +724,12 @@ impl History {
                 if let Some(stored) = single.get(&id, &mut scratch)? { gone.entry(source.files[file].file.generation).or_default().add(&chain::put(collection, &id, stored.version(), stored.document())); }
                 if let Some(super::Location::Segment { row, .. }) = single.locate(super::key(&id), &mut scratch)? { dead.insert(row); }
             }
-            let (path, beside) = (part.segment.path().to_owned(), self.dir.join(source.files[file].file.dead_name()));
+            let path = part.segment.path().to_owned();
+            let (beside, placed) = (path.with_extension("dead"), self.placed(&path)?);
             if dead.count() >= part.segment.rows() {
                 purged.bytes += size(&path);
                 purged.files += 1;
-                fs::remove_file(&path).map_err(io_error("remove history file", &path))?;
-                let _ = fs::remove_file(&beside);
+                placed.remove()?;
             } else if erased.contains(&file) || dead.count() * REWRITE_SHARE >= part.segment.rows() {
                 // Written whole and synced under a temporary name, then named, then the old one goes.
                 let listed = HistFile { number: next_number()?, ..source.files[file].file };
@@ -630,13 +744,10 @@ impl History {
                 fs::File::open(&temporary).and_then(|file| file.sync_all()).and_then(|()| fs::rename(&temporary, &written)).map_err(io_error("write history segment", &written))?;
                 sync_dir(&self.dir)?;
                 purged.bytes += size(&path).saturating_sub(size(&written));
-                fs::remove_file(&path).map_err(io_error("remove history file", &path))?;
-                let _ = fs::remove_file(&beside);
-            } else {
-                replace(&beside, &dead.to_bytes())?;
-            }
+                placed.remove()?;
+            } else { replace(&beside, &dead.to_bytes())?; }
         }
-        sync_dir(&self.dir)?;
+        self.sync_all()?;
         if let Some(chain) = &self.chain { gone.iter().for_each(|(generation, sum)| chain.append(Kind::Purge, *generation, &sum.bytes(), &[])); }
         Ok(purged)
     }
@@ -672,22 +783,24 @@ pub struct ChainCheck {
     pub before: u64,
 }
 
+/// The event of commit `generation` a log entry tells, and its collection.
+fn log_event(generation: u64, entry: &LogEntry) -> (&CollectionId, HistoryEvent) {
+    match entry {
+        LogEntry::Put { collection, id, version, document } => (collection, HistoryEvent { generation, op: HistoryOp::Put, id: *id, version: *version, document: Some(Arc::clone(document)) }),
+        LogEntry::Delete { collection, id } => (collection, HistoryEvent { generation, op: HistoryOp::Delete, id: *id, version: DocumentVersion::NONE, document: None }),
+    }
+}
+
 /// The events of `collection` among `entries`; a put a scoped replay left out ([`wal::skipped`]) comes without its
 /// document.
 fn log_events(generation: u64, entries: &[LogEntry], collection: &CollectionId, ids: Option<&HashSet<DocumentId>>, visitor: &mut dyn FnMut(HistoryEvent) -> StorageResult<bool>) -> StorageResult<bool> {
     let skipped = wal::skipped();
     for entry in entries {
-        let event = match entry {
-            LogEntry::Put { collection: target, id, version, document } if target == collection => HistoryEvent { generation, op: HistoryOp::Put, id: *id, version: *version, document: (!Arc::ptr_eq(document, &skipped)).then(|| Arc::clone(document)) },
-            LogEntry::Delete { collection: target, id } if target == collection => HistoryEvent { generation, op: HistoryOp::Delete, id: *id, version: DocumentVersion::NONE, document: None },
-            _ => continue,
-        };
-        if ids.is_some_and(|ids| !ids.contains(&event.id)) {
-            continue;
-        }
-        if !visitor(event)? {
-            return Ok(false);
-        }
+        let (target, mut event) = log_event(generation, entry);
+        if target != collection { continue; }
+        event.document = event.document.filter(|document| !Arc::ptr_eq(document, &skipped));
+        if ids.is_some_and(|ids| !ids.contains(&event.id)) { continue; }
+        if !visitor(event)? { return Ok(false); }
     }
     Ok(true)
 }
@@ -719,7 +832,7 @@ impl Source {
                     if !part.dead.as_ref().is_some_and(|dead| dead.contains(row)) { then[at] = Some(Then::Row(file, row)); }
                 })?,
                 Opened::Rows { .. } => {}
-                Opened::Log(path) => for (_, entries) in wal::replay_collection(path, collection, &[], None)?.into_iter().filter(|(logged, _)| *logged <= generation) { logged(&entries, &mut then); },
+                Opened::Log(placed) => for (_, entries) in placed.read(|path| wal::replay_collection(path, collection, &[], None))?.into_iter().filter(|(logged, _)| *logged <= generation) { logged(&entries, &mut then); },
             }
         }
         self.live.iter().filter(|(logged, _)| *logged <= generation).for_each(|(_, entries)| logged(entries, &mut then));
@@ -813,12 +926,12 @@ impl HistorySource for Source {
         let mut names = std::collections::BTreeSet::new();
         let add = |names: &mut std::collections::BTreeSet<CollectionId>, entries: &[LogEntry]| for entry in entries {
             let (LogEntry::Put { collection, .. } | LogEntry::Delete { collection, .. }) = entry;
-            names.insert(collection.clone());
+            if !names.contains(collection) { names.insert(collection.clone()); }
         };
         for source in &self.files {
             match &source.opened {
                 Opened::Rows { collection, .. } => { names.insert(collection.clone()); }
-                Opened::Log(path) => wal::replay(path)?.0.iter().for_each(|(_, entries)| add(&mut names, entries)),
+                Opened::Log(placed) => placed.read(wal::replay)?.0.iter().for_each(|(_, entries)| add(&mut names, entries)),
             }
         }
         self.live.iter().for_each(|(_, entries)| add(&mut names, entries));
@@ -835,18 +948,12 @@ impl HistorySource for Source {
         let fields = fields.as_deref();
         let upto = upto.min(self.generation);
         for source in &self.files {
-            if source.file.first() > upto {
-                break;
-            }
-            if source.end <= after + 1 && source.file.kind == HistKind::Wal {
-                continue;
-            }
+            if source.file.first() > upto { break; }
+            if source.end <= after + 1 && source.file.kind == HistKind::Wal { continue; }
             match &source.opened {
                 Opened::Rows { collection: target, part } => {
                     let generation = source.file.generation;
-                    if target != collection || generation <= after {
-                        continue;
-                    }
+                    if target != collection || generation <= after { continue; }
                     let op = if source.file.kind == HistKind::Baseline { HistoryOp::Baseline } else { HistoryOp::Put };
                     match ids {
                         Some(ids) => {
@@ -857,9 +964,7 @@ impl HistorySource for Source {
                             for id in sorted {
                                 if let Some(stored) = single.get(&id, &mut scratch)? {
                                     let event = HistoryEvent { generation, op, id, version: stored.version(), document: Some(stored.shared_document()) };
-                                    if !visitor(event)? {
-                                        return Ok(());
-                                    }
+                                    if !visitor(event)? { return Ok(()); }
                                 }
                             }
                         }
@@ -869,33 +974,43 @@ impl HistorySource for Source {
                                 more = visitor(HistoryEvent { generation, op, id, version, document })?;
                                 Ok(more)
                             })?;
-                            if !more {
-                                return Ok(());
-                            }
+                            if !more { return Ok(()); }
                         }
                     }
                 }
-                Opened::Log(path) => {
-                    for (generation, entries) in wal::replay_collection(path, collection, scope, fields)? {
-                        if generation <= after || generation > upto {
-                            continue;
-                        }
-                        if !log_events(generation, &entries, collection, ids, visitor)? {
-                            return Ok(());
-                        }
+                Opened::Log(placed) => {
+                    for (generation, entries) in placed.read(|path| wal::replay_collection(path, collection, scope, fields))? {
+                        if generation <= after || generation > upto { continue; }
+                        if !log_events(generation, &entries, collection, ids, visitor)? { return Ok(()); }
                     }
                 }
             }
         }
         for (generation, entries) in &self.live {
-            if *generation <= after || *generation > upto {
-                continue;
-            }
-            if !log_events(*generation, entries, collection, ids, visitor)? {
-                return Ok(());
-            }
+            if *generation <= after || *generation > upto { continue; }
+            if !log_events(*generation, entries, collection, ids, visitor)? { return Ok(()); }
         }
         Ok(())
+    }
+
+    fn every_event(&self, after: u64, upto: u64, fields: &[String], rows: &dyn Fn(&CollectionId, u64) -> bool, visitor: &mut dyn FnMut(&CollectionId, HistoryEvent) -> StorageResult<()>) -> StorageResult<()> {
+        let upto = upto.min(self.generation);
+        let log = |records: &[(u64, Vec<LogEntry>)], visitor: &mut dyn FnMut(&CollectionId, HistoryEvent) -> StorageResult<()>| records.iter().filter(|(generation, _)| *generation > after && *generation <= upto).try_for_each(|(generation, entries)| {
+            entries.iter().try_for_each(|entry| { let (collection, event) = log_event(*generation, entry); visitor(collection, event) })
+        });
+        for source in self.files.iter().take_while(|source| source.file.first() <= upto) {
+            let generation = source.file.generation;
+            match &source.opened {
+                Opened::Rows { collection, .. } if generation <= after || !rows(collection, generation) => {}
+                Opened::Rows { collection, part } => {
+                    let op = if source.file.kind == HistKind::Baseline { HistoryOp::Baseline } else { HistoryOp::Put };
+                    part_rows(part, !fields.is_empty(), &[], Some(fields), &mut |id, version, document| visitor(collection, HistoryEvent { generation, op, id, version, document }).map(|()| true))?;
+                }
+                Opened::Log(_) if source.end <= after + 1 && source.file.kind == HistKind::Wal => {}
+                Opened::Log(placed) => log(&placed.read(|path| wal::replay_fields(path, fields))?, visitor)?,
+            }
+        }
+        log(&self.live, visitor)
     }
 
     fn read_at(&self, collection: &CollectionId, generation: u64) -> StorageResult<Option<Option<Arc<dyn StorageRead + Send + Sync>>>> {
@@ -909,10 +1024,7 @@ impl HistorySource for Source {
         Ok(Some(Some(Arc::new(super::read::Snapshot::new(Arc::new(state))))))
     }
 
-    fn timeline(&self) -> StorageResult<Timeline> {
-        let timeline = TimelineFile::read(&self.timeline)?;
-        Ok(timeline)
-    }
+    fn timeline(&self) -> StorageResult<Timeline> { let timeline = TimelineFile::read(&self.timeline)?; Ok(timeline) }
 }
 
 #[cfg(test)]

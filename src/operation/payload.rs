@@ -7,16 +7,13 @@ use crate::access::place::{PlaceRole, PublicAccess, RequestedExecutionContext};
 use crate::error::{Error, Result};
 
 /// Input payloads: deserialized from camelCase JSON, unknown fields refused.
-macro_rules! inputs { ($($(#[$meta:meta])* pub struct $name:ident $body:tt)*) => { $( #[derive(Debug, Clone, PartialEq, Eq, Deserialize)] #[serde(rename_all = "camelCase", deny_unknown_fields)] $(#[$meta])* pub struct $name $body )* } }
+macro_rules! inputs { ($($(#[$meta:meta])* pub struct $name:ident $body:tt)*) => { $(#[derive(Debug, Clone, PartialEq, Eq, Deserialize)] #[serde(rename_all = "camelCase", deny_unknown_fields)] $(#[$meta])* pub struct $name $body)* } }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UncheckedInput;
 
 impl<'de> Deserialize<'de> for UncheckedInput {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error> where D: serde::Deserializer<'de> {
         let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
         Ok(Self)
     }
@@ -27,18 +24,8 @@ impl<'de> Deserialize<'de> for UncheckedInput {
 pub struct EmptyInput {}
 
 inputs! {
-pub struct PermissionGrantInput {
-    pub identity_id: String,
-    pub action: String,
-    pub resource: String,
-    pub created_at: Option<u64>,
-}
-pub struct PermissionRevokeInput {
-    pub identity_id: String,
-    pub action: String,
-    pub resource: String,
-    pub revoked_at: Option<u64>,
-}
+pub struct PermissionGrantInput { pub identity_id: String, pub action: String, pub resource: String, pub created_at: Option<u64>, }
+pub struct PermissionRevokeInput { pub identity_id: String, pub action: String, pub resource: String, pub revoked_at: Option<u64>, }
 pub struct SharingCreateInput {
     pub sharing_id: String,
     pub owner: String,
@@ -49,67 +36,32 @@ pub struct SharingCreateInput {
     pub state: String,
     pub created_at: Option<u64>,
 }
-pub struct SharingUpdateInput {
-    pub sharing_id: String,
-    pub permissions: Option<Vec<String>>,
-    pub state: Option<String>,
-    pub updated_at: Option<u64>,
-}
-pub struct SharingDeleteInput {
-    pub sharing_id: String,
-    pub deleted_at: Option<u64>,
-}
+pub struct SharingUpdateInput { pub sharing_id: String, pub permissions: Option<Vec<String>>, pub state: Option<String>, pub updated_at: Option<u64>, }
+pub struct SharingDeleteInput { pub sharing_id: String, pub deleted_at: Option<u64>, }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BackupNameInput {
-    pub name: String,
-}
+pub struct BackupNameInput { pub name: String }
 
 /// `backup.create`: a full backup (with `history`, also the history the store keeps), or with `parent` a diff
 /// from that backup.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BackupCreateInput {
-    pub name: String,
-    pub parent: Option<String>,
-    #[serde(default)]
-    pub history: bool,
-}
+pub struct BackupCreateInput { pub name: String, pub parent: Option<String>, #[serde(default)] pub history: bool }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BackupRestoreInput {
-    pub name: String,
-    #[serde(default)]
-    pub replace: bool,
-}
+pub struct BackupRestoreInput { pub name: String, #[serde(default)] pub replace: bool }
 
-fn default_sharing_state() -> String {
-    "accepted".to_owned()
-}
+fn default_sharing_state() -> String { "accepted".to_owned() }
 
 inputs! {
-pub struct PlaceCreateInput {
-    pub name: String,
-    #[serde(default)]
-    pub mood: String,
-    pub public_access: Option<PublicAccess>,
-    pub created_at: Option<u64>,
-}
-pub struct PlaceIdInput {
-    pub place_id: String,
-}
+pub struct PlaceCreateInput { pub name: String, #[serde(default)] pub mood: String, pub public_access: Option<PublicAccess>, pub created_at: Option<u64>, }
+pub struct PlaceIdInput { pub place_id: String, }
 /// `place.search`: `text` searched through what the Place holds, within every key of `scope` (`app:<instanceId>`,
 /// `collection:<name>`, `field:<collection>.<field>`, `folder:<fileId>`), at most `limit` hits (20 by default).
-pub struct PlaceSearchInput {
-    pub place_id: String,
-    pub text: String,
-    #[serde(default)]
-    pub scope: Vec<String>,
-    pub limit: Option<usize>,
-}
+pub struct PlaceSearchInput { pub place_id: String, pub text: String, #[serde(default)] pub scope: Vec<String>, pub limit: Option<usize>, }
 pub struct PlaceUpdateInput {
     pub place_id: String,
     pub name: Option<String>,
@@ -131,19 +83,11 @@ pub struct PlaceUpdateInput {
 /// One entry of a Place's App layout: an App instance, or a folder of instances.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
-pub enum AppLayoutEntry {
-    Instance(String),
-    Folder(AppFolder),
-}
+pub enum AppLayoutEntry { Instance(String), Folder(AppFolder) }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppFolder {
-    pub folder: String,
-    pub name: String,
-    #[serde(default)]
-    pub items: Vec<String>,
-}
+pub struct AppFolder { pub folder: String, pub name: String, #[serde(default)] pub items: Vec<String> }
 
 /// A profile of a Place, as its Owner sets it: the App instances its members
 /// see (`None`: all) and the rows they read (`filters` as for Place access).
@@ -207,15 +151,8 @@ pub struct FabricResourceSetInput {
     pub service_role: Option<String>,
     pub storage_role: Option<String>,
 }
-pub struct FabricResourceRemoveInput {
-    pub identity_id: String,
-    pub device_id: String,
-    pub capability: String,
-}
-pub struct PlaceDeleteInput {
-    pub place_id: String,
-    pub deleted_at: Option<u64>,
-}
+pub struct FabricResourceRemoveInput { pub identity_id: String, pub device_id: String, pub capability: String, }
+pub struct PlaceDeleteInput { pub place_id: String, pub deleted_at: Option<u64>, }
 pub struct PlaceAccessSetInput {
     pub place_id: String,
     pub identity_id: String,
@@ -226,10 +163,7 @@ pub struct PlaceAccessSetInput {
     /// The profile of the Place the member gets; `""` takes it away.
     pub profile_id: Option<String>,
 }
-pub struct PlaceAccessRemoveInput {
-    pub place_id: String,
-    pub identity_id: String,
-}
+pub struct PlaceAccessRemoveInput { pub place_id: String, pub identity_id: String, }
 pub struct PlacePublicSetInput {
     pub place_id: String,
     /// `null` makes the Place private again.
@@ -237,11 +171,7 @@ pub struct PlacePublicSetInput {
 }
 /// `snapshot.create`, `snapshot.delete`: a state of a Place kept by its `name` (`as of "name"`), whatever its pool
 /// keeps of the history; `snapshot.list` takes only `placeId`.
-pub struct SnapshotInput {
-    pub place_id: String,
-    #[serde(default)]
-    pub name: String,
-}
+pub struct SnapshotInput { pub place_id: String, #[serde(default)] pub name: String, }
 pub struct AppCreateInput {
     pub app_id: String,
     /// Optional Place context. When present, the Place owner may create the App
@@ -255,9 +185,7 @@ pub struct AppCreateInput {
     pub visibility: Option<String>,
     pub created_at: Option<u64>,
 }
-pub struct AppIdInput {
-    pub app_id: String,
-}
+pub struct AppIdInput { pub app_id: String, }
 pub struct AppUpdateInput {
     pub app_id: String,
     /// Optional Place context used to authorize updates to Apps created by that Place owner.
@@ -271,10 +199,7 @@ pub struct AppUpdateInput {
     pub visibility: Option<String>,
     pub updated_at: Option<u64>,
 }
-pub struct AppDeleteInput {
-    pub app_id: String,
-    pub deleted_at: Option<u64>,
-}
+pub struct AppDeleteInput { pub app_id: String, pub deleted_at: Option<u64>, }
 pub struct AppInstanceCreateInput {
     pub place_id: String,
     pub app_id: String,
@@ -283,10 +208,7 @@ pub struct AppInstanceCreateInput {
     pub config: serde_json::Value,
     pub created_at: Option<u64>,
 }
-pub struct AppInstanceRemoveInput {
-    pub instance_id: String,
-    pub removed_at: Option<u64>,
-}
+pub struct AppInstanceRemoveInput { pub instance_id: String, pub removed_at: Option<u64>, }
 pub struct DataAnalyzeInput {
     pub place_id: String,
     pub files_instance_id: String,
@@ -354,13 +276,7 @@ pub struct DataImportInput {
     #[serde(default)]
     pub temporary: bool,
 }
-pub struct DataWorkerRunInput {
-    pub place_id: String,
-    pub file_name: String,
-    pub size: u64,
-    pub operation: String,
-    pub mapping: Option<serde_json::Value>,
-}
+pub struct DataWorkerRunInput { pub place_id: String, pub file_name: String, pub size: u64, pub operation: String, pub mapping: Option<serde_json::Value>, }
 pub struct DataMappingSaveInput {
     pub place_id: String,
     pub fingerprint: String,
@@ -369,10 +285,7 @@ pub struct DataMappingSaveInput {
     pub target_table: String,
     pub definition: serde_json::Value,
 }
-pub struct DataMappingListInput {
-    pub place_id: String,
-    pub fingerprint: Option<String>,
-}
+pub struct DataMappingListInput { pub place_id: String, pub fingerprint: Option<String>, }
 pub struct DataMappingUpdateInput {
     pub place_id: String,
     pub mapping_id: String,
@@ -381,18 +294,11 @@ pub struct DataMappingUpdateInput {
     pub target_table: Option<String>,
     pub definition: Option<serde_json::Value>,
 }
-pub struct DataMappingDeleteInput {
-    pub place_id: String,
-    pub mapping_id: String,
-}
+pub struct DataMappingDeleteInput { pub place_id: String, pub mapping_id: String, }
 }
 
-fn default_algorithm() -> String {
-    "ed25519".to_owned()
-}
-fn default_public_key_encoding() -> String {
-    "spki-der".to_owned()
-}
+fn default_algorithm() -> String { "ed25519".to_owned() }
+fn default_public_key_encoding() -> String { "spki-der".to_owned() }
 
 /// One batch of a load bound to the connection (`collection.load`): rows
 /// given column by column, `{field: [cell, …]}`, every array as long as the
@@ -604,19 +510,9 @@ pub struct QueryExecuteInput {
 }
 
 inputs! {
-pub struct QueryContextResolveInput {
-    pub place_id: String,
-    pub app_instance_id: Option<String>,
-    pub as_profile: Option<String>,
-}
-pub struct AuthBeginInput {
-    pub identity_id: String,
-    pub device_id: String,
-}
-pub struct ChallengeSignatureInput {
-    pub challenge_id: String,
-    pub signature: String,
-}
+pub struct QueryContextResolveInput { pub place_id: String, pub app_instance_id: Option<String>, pub as_profile: Option<String>, }
+pub struct AuthBeginInput { pub identity_id: String, pub device_id: String, }
+pub struct ChallengeSignatureInput { pub challenge_id: String, pub signature: String, }
 pub struct AuthEnrollBeginInput {
     pub identity_id: String,
     pub identity_public_key: String,
@@ -624,16 +520,8 @@ pub struct AuthEnrollBeginInput {
     pub device_public_key: String,
     pub token: Option<String>,
 }
-pub struct ClassicAuthRegisterInput {
-    pub identifier: String,
-    pub password: String,
-}
-pub struct ClassicAuthLoginInput {
-    pub identifier: String,
-    pub password: String,
-    pub device_id: String,
-    pub public_key: String,
-}
+pub struct ClassicAuthRegisterInput { pub identifier: String, pub password: String, }
+pub struct ClassicAuthLoginInput { pub identifier: String, pub password: String, pub device_id: String, pub public_key: String, }
 /// Asks for a password reset code, mailed to the identifier (an email address).
 pub struct ClassicAuthResetRequestInput {
     pub identifier: String,
@@ -641,19 +529,12 @@ pub struct ClassicAuthResetRequestInput {
     pub language: Option<String>,
 }
 /// Sets a new password with the code received by mail.
-pub struct ClassicAuthResetCompleteInput {
-    pub identifier: String,
-    pub code: String,
-    pub password: String,
-}
+pub struct ClassicAuthResetCompleteInput { pub identifier: String, pub code: String, pub password: String, }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EventsSubscribeInput {
-    #[serde(default)]
-    pub types: Vec<String>,
-}
+pub struct EventsSubscribeInput { #[serde(default)] pub types: Vec<String> }
 
 inputs! {
 pub struct IdentityRegisterInput {
@@ -665,19 +546,9 @@ pub struct IdentityRegisterInput {
     pub encoding: String,
     pub created_at: Option<u64>,
 }
-pub struct IdentityOpenInput {
-    pub file: String,
-    pub password: String,
-    pub client_device_id: Option<String>,
-}
-pub struct PasswordInput {
-    pub password: String,
-}
-pub struct IdentityRenewInput {
-    pub device_id: Option<String>,
-    pub public_key: Option<String>,
-    pub password: Option<String>,
-}
+pub struct IdentityOpenInput { pub file: String, pub password: String, pub client_device_id: Option<String>, }
+pub struct PasswordInput { pub password: String, }
+pub struct IdentityRenewInput { pub device_id: Option<String>, pub public_key: Option<String>, pub password: Option<String>, }
 pub struct DeviceRegisterInput {
     pub device_id: String,
     pub identity_id: String,
@@ -688,18 +559,10 @@ pub struct DeviceRegisterInput {
     pub encoding: String,
     pub created_at: Option<u64>,
 }
-pub struct DeviceRenameInput {
-    pub device_id: String,
-    pub name: String,
-}
-pub struct DeviceRevokeInput {
-    pub device_id: String,
-    pub revoked_at: Option<u64>,
-}
+pub struct DeviceRenameInput { pub device_id: String, pub name: String, }
+pub struct DeviceRevokeInput { pub device_id: String, pub revoked_at: Option<u64>, }
 /// Authenticates a connection with a machine access token (`machine.access.create`).
-pub struct AuthMachineInput {
-    pub token: String,
-}
+pub struct AuthMachineInput { pub token: String, }
 /// A durable access for a program (a file connector, a script) to one App instance of a Place.
 pub struct MachineAccessCreateInput {
     pub place_id: String,
@@ -708,13 +571,8 @@ pub struct MachineAccessCreateInput {
     /// `deposit` (list and add files, the default) or `full`.
     pub mode: Option<String>,
 }
-pub struct MachineAccessListInput {
-    pub place_id: Option<String>,
-    pub instance_id: Option<String>,
-}
-pub struct MachineAccessRevokeInput {
-    pub access_id: String,
-}
+pub struct MachineAccessListInput { pub place_id: Option<String>, pub instance_id: Option<String>, }
+pub struct MachineAccessRevokeInput { pub access_id: String, }
 /// What a machine access did with the last file it deposited (the Gateway's automatic import), kept on the access.
 pub struct MachineAccessReportInput {
     pub file_name: String,
@@ -730,18 +588,9 @@ pub struct MachineAccessReportInput {
 /// Of their files, the same way: `fileVersionDays` or `fileVersions`, and `trashDays`, the days an entry stays in the
 /// trash; applied by `storage.compact`.
 /// A section left out is not changed by `pool.update`; `{}` clears it.
-pub struct PoolCreateInput {
-    pub label: String,
-    pub limits: Option<serde_json::Value>,
-}
-pub struct PoolUpdateInput {
-    pub pool_id: String,
-    pub label: Option<String>,
-    pub limits: Option<serde_json::Value>,
-}
-pub struct PoolIdInput {
-    pub pool_id: String,
-}
+pub struct PoolCreateInput { pub label: String, pub limits: Option<serde_json::Value>, }
+pub struct PoolUpdateInput { pub pool_id: String, pub label: Option<String>, pub limits: Option<serde_json::Value>, }
+pub struct PoolIdInput { pub pool_id: String, }
 /// A policy: the profile of the identities enrolled with one of its tokens, inside a pool.
 /// Every section and every key is optional: absent means no limit, or allowed.
 pub struct PolicyCreateInput {
@@ -764,21 +613,12 @@ pub struct PolicyUpdateInput {
     pub rights: Option<serde_json::Value>,
     pub apps: Option<serde_json::Value>,
 }
-pub struct PolicyListInput {
-    pub pool_id: Option<String>,
-}
+pub struct PolicyListInput { pub pool_id: Option<String>, }
 /// Identities for the admin screen: those of one policy, or all.
-pub struct IdentityListInput {
-    pub policy_id: Option<String>,
-}
+pub struct IdentityListInput { pub policy_id: Option<String>, }
 /// Stored bytes of the caller (its Places, its pool), or with `all` (policy.manage) of everyone.
-pub struct UsageGetInput {
-    #[serde(default)]
-    pub all: bool,
-}
-pub struct PolicyIdInput {
-    pub policy_id: String,
-}
+pub struct UsageGetInput { #[serde(default)] pub all: bool, }
+pub struct PolicyIdInput { pub policy_id: String, }
 /// An enrollment token of a policy, shown once. `singleUse`: consumed by its first enrollment, and until then
 /// it holds a seat; `expiresInDays`: refused after; `admin`: the identity it enrolls becomes an admin of the pool.
 pub struct PolicyTokenCreateInput {
@@ -800,11 +640,7 @@ pub struct PoolInviteInput {
     pub language: Option<String>,
 }
 /// Makes an identity of the pool one of its admins (`admin: true`), or no longer.
-pub struct PoolAdminSetInput {
-    pub pool_id: String,
-    pub identity_id: String,
-    pub admin: bool,
-}
+pub struct PoolAdminSetInput { pub pool_id: String, pub identity_id: String, pub admin: bool, }
 /// Settings of an admin of the pool: the shape of the pool (`limits`) or, with `policyId`, of one of its
 /// policies (`limits`, `perUser`, `rights`, `apps`). They only restrict what the pool or the policy allows;
 /// every section left out is cleared.
@@ -816,9 +652,7 @@ pub struct PoolSettingsSetInput {
     pub rights: Option<serde_json::Value>,
     pub apps: Option<serde_json::Value>,
 }
-pub struct PolicyTokenRevokeInput {
-    pub token_id: String,
-}
+pub struct PolicyTokenRevokeInput { pub token_id: String, }
 /// Activates or deactivates an identity: an inactive identity cannot sign in and takes no policy seat.
 pub struct IdentityStateSetInput {
     pub identity_id: String,
@@ -826,17 +660,9 @@ pub struct IdentityStateSetInput {
     pub state: String,
 }
 /// Moves an identity to a policy; without `policyId`, out of every policy.
-pub struct IdentityPolicySetInput {
-    pub identity_id: String,
-    pub policy_id: Option<String>,
-}
-pub struct FileScopeInput {
-    pub place_id: String,
-    pub instance_id: String,
-}
-pub struct FileSyncConfigSetInput {
-    pub root: String,
-}
+pub struct IdentityPolicySetInput { pub identity_id: String, pub policy_id: Option<String>, }
+pub struct FileScopeInput { pub place_id: String, pub instance_id: String, }
+pub struct FileSyncConfigSetInput { pub root: String, }
 pub struct FileSyncSelectionSetInput {
     pub place_id: String,
     pub instance_id: String,
@@ -845,41 +671,12 @@ pub struct FileSyncSelectionSetInput {
     #[serde(default)]
     pub folder_ids: Vec<String>,
 }
-pub struct FileSyncSelectionRemoveInput {
-    pub place_id: String,
-    pub instance_id: String,
-}
-pub struct FileListInput {
-    pub place_id: String,
-    pub instance_id: String,
-    pub parent_id: Option<String>,
-}
-pub struct FileEntryInput {
-    pub place_id: String,
-    pub instance_id: String,
-    pub file_id: String,
-}
-pub struct FileMkdirInput {
-    pub place_id: String,
-    pub instance_id: String,
-    pub parent_id: Option<String>,
-    pub name: String,
-}
-pub struct FileMoveInput {
-    pub place_id: String,
-    pub instance_id: String,
-    pub file_id: String,
-    pub parent_id: Option<String>,
-    pub name: String,
-}
-pub struct FileReadInput {
-    pub place_id: String,
-    pub instance_id: String,
-    pub file_id: String,
-    #[serde(default)]
-    pub offset: u64,
-    pub length: Option<u64>,
-}
+pub struct FileSyncSelectionRemoveInput { pub place_id: String, pub instance_id: String, }
+pub struct FileListInput { pub place_id: String, pub instance_id: String, pub parent_id: Option<String>, }
+pub struct FileEntryInput { pub place_id: String, pub instance_id: String, pub file_id: String, }
+pub struct FileMkdirInput { pub place_id: String, pub instance_id: String, pub parent_id: Option<String>, pub name: String, }
+pub struct FileMoveInput { pub place_id: String, pub instance_id: String, pub file_id: String, pub parent_id: Option<String>, pub name: String, }
+pub struct FileReadInput { pub place_id: String, pub instance_id: String, pub file_id: String, #[serde(default)] pub offset: u64, pub length: Option<u64>, }
 pub struct FileWriteInput {
     pub place_id: String,
     pub instance_id: String,
@@ -897,29 +694,16 @@ pub struct FileVersionReadInput {
     pub offset: Option<u64>,
     pub length: Option<u64>,
 }
-pub struct FileVersionInput {
-    pub place_id: String,
-    pub instance_id: String,
-    pub file_id: String,
-    pub version_id: String,
-}
+pub struct FileVersionInput { pub place_id: String, pub instance_id: String, pub file_id: String, pub version_id: String, }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LlmToolCallInput {
-    pub id: String,
-    pub name: String,
-    pub arguments: serde_json::Value,
-}
+pub struct LlmToolCallInput { pub id: String, pub name: String, pub arguments: serde_json::Value }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LlmToolDefinition {
-    pub name: String,
-    pub description: String,
-    pub parameters: serde_json::Value,
-}
+pub struct LlmToolDefinition { pub name: String, pub description: String, pub parameters: serde_json::Value }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -935,12 +719,7 @@ pub struct LlmMessageInput {
 crate::helpers::named! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub enum LlmToolChoice {
-    #[default]
-    Auto => "auto",
-    None => "none",
-    Required => "required",
-}
+pub enum LlmToolChoice { #[default] Auto => "auto", None => "none", Required => "required" }
 }
 
 inputs! {
@@ -983,20 +762,11 @@ pub struct LlmGenerateInput {
     /// The reasoning of the model for this request (`false`: off), else the policy of the node (`OGD_LLM_THINKING`).
     pub thinking: Option<bool>,
 }
-pub struct LlmCancelInput {
-    pub run_id: u64,
-}
+pub struct LlmCancelInput { pub run_id: u64, }
 /// `query.cancel`: a read sent earlier on the same connection, by its id.
-pub struct QueryCancelInput {
-    pub request_id: crate::protocol::RequestId,
-}
+pub struct QueryCancelInput { pub request_id: crate::protocol::RequestId, }
 /// `llm.embed`: one text or a list of texts (at most 256), normalised to unit length unless `normalize: false`.
-pub struct LlmEmbedInput {
-    #[serde(deserialize_with = "one_or_many")]
-    pub input: Vec<String>,
-    #[serde(default = "default_true")]
-    pub normalize: bool,
-}
+pub struct LlmEmbedInput { #[serde(deserialize_with = "one_or_many")] pub input: Vec<String>, #[serde(default = "default_true")] pub normalize: bool, }
 }
 
 fn default_true() -> bool { true }
@@ -1033,11 +803,7 @@ pub struct AgentAppInput {
     pub lang: Option<String>,
     pub previous: Option<AgentAppPrevious>,
 }
-pub struct AgentAppPrevious {
-    pub request: String,
-    pub action: String,
-    pub intent: Option<String>,
-}
+pub struct AgentAppPrevious { pub request: String, pub action: String, pub intent: Option<String>, }
 /// One message submitted through the `mail` provider of a Place (or the system default).
 /// Mailboxes are `address` or `Display Name <address>`.
 #[derive(Default)]
@@ -1078,22 +844,11 @@ pub fn mailbox_address(mailbox: &str) -> Option<&str> {
     (!local.is_empty() && !domain.is_empty() && !address.contains(|c: char| c.is_whitespace() || "<>\"(),;:".contains(c))).then_some(address)
 }
 
-inputs! {
-pub struct CollectionsListInput {
-    #[serde(default)]
-    pub stats: bool,
-    pub place_id: Option<String>,
-    pub app_instance_id: Option<String>,
-}
-}
+inputs! { pub struct CollectionsListInput { #[serde(default)] pub stats: bool, pub place_id: Option<String>, pub app_instance_id: Option<String>, } }
 
 inputs! {
 /// `collections.describe`: the profile of one collection's fields, in a Place (and App instance) or og-core's own.
-pub struct CollectionsDescribeInput {
-    pub collection: String,
-    pub place_id: Option<String>,
-    pub app_instance_id: Option<String>,
-}
+pub struct CollectionsDescribeInput { pub collection: String, pub place_id: Option<String>, pub app_instance_id: Option<String>, }
 /// `place.links`: the links between the collections of a Place (and App instance), those between `collections` and
 /// touching `from` and `to`.
 pub struct PlaceLinksInput {
@@ -1104,22 +859,11 @@ pub struct PlaceLinksInput {
     pub to: Option<String>,
 }
 /// One end of a relation: a field of a collection.
-pub struct LinkEndInput {
-    pub collection: String,
-    pub field: String,
-}
+pub struct LinkEndInput { pub collection: String, pub field: String, }
 /// `place.links.set`: saves the relation of a Place from a field to another, with the text that names it.
-pub struct PlaceLinksSetInput {
-    pub place_id: String,
-    pub from: LinkEndInput,
-    pub to: LinkEndInput,
-    pub label: Option<String>,
-}
+pub struct PlaceLinksSetInput { pub place_id: String, pub from: LinkEndInput, pub to: LinkEndInput, pub label: Option<String>, }
 /// `place.links.remove`: removes a relation the Place saved.
-pub struct PlaceLinksRemoveInput {
-    pub place_id: String,
-    pub link_id: String,
-}
+pub struct PlaceLinksRemoveInput { pub place_id: String, pub link_id: String, }
 }
 
 /// Validation and normalization owned by a typed operation payload.
@@ -1132,10 +876,7 @@ pub trait OperationPayload {
 }
 
 fn invalid_payload(operation: &str, reason: impl Into<String>) -> Error {
-    Error::InvalidOperationPayload {
-        operation: operation.to_owned(),
-        reason: reason.into(),
-    }
+    Error::InvalidOperationPayload { operation: operation.to_owned(), reason: reason.into() }
 }
 
 fn non_empty(operation: &str, field: &str, value: &str) -> Result<()> {
@@ -1143,17 +884,12 @@ fn non_empty(operation: &str, field: &str, value: &str) -> Result<()> {
 }
 
 /// Trims `value` in place, then [`non_empty`].
-fn trimmed(operation: &str, field: &str, value: &mut String) -> Result<()> {
-    *value = value.trim().to_owned();
-    non_empty(operation, field, value)
-}
+fn trimmed(operation: &str, field: &str, value: &mut String) -> Result<()> { *value = value.trim().to_owned(); non_empty(operation, field, value) }
 
 /// At least one role, each trimmed and non-empty.
 fn roles(operation: &str, roles: [&mut Option<String>; 3]) -> Result<()> {
     reject_if(operation, roles.iter().all(|role| role.is_none()), "one of role, serviceRole or storageRole is required")?;
-    for (wire, role) in ["role", "serviceRole", "storageRole"].into_iter().zip(roles) {
-        if let Some(role) = role { trimmed(operation, wire, role)?; }
-    }
+    for (wire, role) in ["role", "serviceRole", "storageRole"].into_iter().zip(roles) { if let Some(role) = role { trimmed(operation, wire, role)?; } }
     Ok(())
 }
 
@@ -1167,9 +903,7 @@ fn messages(operation: &str, messages: &mut [LlmMessageInput]) -> Result<()> {
     Ok(())
 }
 
-fn reject_if(operation: &str, condition: bool, reason: &'static str) -> Result<()> {
-    if condition { Err(invalid_payload(operation, reason)) } else { Ok(()) }
-}
+fn reject_if(operation: &str, condition: bool, reason: &'static str) -> Result<()> { if condition { Err(invalid_payload(operation, reason)) } else { Ok(()) } }
 
 fn file_scope(operation: &str, place_id: &str, instance_id: &str) -> Result<()> {
     non_empty(operation, "placeId", place_id)?;
@@ -1187,17 +921,10 @@ fn file_version(
     instance_id: &str,
     file_id: &str,
     version_id: &str,
-) -> Result<()> {
-    file_entry(operation, place_id, instance_id, file_id)?;
-    non_empty(operation, "versionId", version_id)
-}
+) -> Result<()> { file_entry(operation, place_id, instance_id, file_id)?; non_empty(operation, "versionId", version_id) }
 
 fn normalize_strings(values: Vec<String>) -> Vec<String> {
-    let mut values: Vec<_> = values
-        .into_iter()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .collect();
+    let mut values: Vec<_> = values.into_iter().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()).collect();
     values.sort();
     values.dedup();
     values
@@ -1233,10 +960,7 @@ impl OperationPayload for LlmEmbedInput {
 }
 
 impl OperationPayload for LlmCancelInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        reject_if(operation, self.run_id == 0, "runId must be greater than zero")?;
-        Ok(())
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { reject_if(operation, self.run_id == 0, "runId must be greater than zero")?; Ok(()) }
 }
 
 impl OperationPayload for LlmGenerateInput {
@@ -1285,9 +1009,7 @@ impl OperationPayload for MailSendInput {
         }
         for mailbox in self.to.iter_mut().chain(&mut self.cc).chain(&mut self.bcc).chain(&mut self.reply_to) {
             *mailbox = mailbox.trim().to_owned();
-            if mailbox_address(mailbox).is_none() {
-                return Err(invalid_payload(operation, format!("invalid mailbox {mailbox:?}")));
-            }
+            if mailbox_address(mailbox).is_none() { return Err(invalid_payload(operation, format!("invalid mailbox {mailbox:?}"))); }
         }
         reject_if(operation, self.subject.chars().any(char::is_control), "subject must not contain control characters")?;
         reject_if(operation, self.text.contains('\0') || self.html.as_deref().is_some_and(|html| html.contains('\0')), "text and html must not contain NUL bytes")?;
@@ -1299,9 +1021,7 @@ impl OperationPayload for AgentRunInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         messages(operation, &mut self.messages)?;
         non_empty(operation, "context.placeId", &self.context.place_id)?;
-        if let Some(app_instance_id) = self.context.app_instance_id.as_ref() {
-            non_empty(operation, "context.appInstanceId", app_instance_id)?;
-        }
+        if let Some(app_instance_id) = self.context.app_instance_id.as_ref() { non_empty(operation, "context.appInstanceId", app_instance_id)?; }
         reject_if(operation, matches!(self.max_steps, Some(0)), "maxSteps must be greater than zero")?;
         reject_if(operation, matches!(self.max_tokens, Some(0)), "maxTokens must be greater than zero")?;
         Ok(())
@@ -1343,10 +1063,7 @@ impl OperationPayload for PlaceLinksSetInput {
 }
 
 impl OperationPayload for PlaceLinksRemoveInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        non_empty(operation, "placeId", &self.place_id)?;
-        non_empty(operation, "linkId", &self.link_id)
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { non_empty(operation, "placeId", &self.place_id)?; non_empty(operation, "linkId", &self.link_id) }
 }
 
 impl OperationPayload for CollectionsDescribeInput {
@@ -1358,9 +1075,7 @@ impl OperationPayload for CollectionsDescribeInput {
 
 impl OperationPayload for CollectionsListInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
-        if let Some(place_id) = self.place_id.as_ref() {
-            non_empty(operation, "placeId", place_id)?;
-        }
+        if let Some(place_id) = self.place_id.as_ref() { non_empty(operation, "placeId", place_id)?; }
         if let Some(app_instance_id) = self.app_instance_id.as_ref() {
             reject_if(operation, self.place_id.is_none(), "appInstanceId requires placeId")?;
             non_empty(operation, "appInstanceId", app_instance_id)?;
@@ -1371,8 +1086,7 @@ impl OperationPayload for CollectionsListInput {
 
 validate_fields!(AuthBeginInput => identity_id: "identityId", device_id: "deviceId");
 validate_fields!(ChallengeSignatureInput => challenge_id: "challengeId", signature: "signature");
-validate_fields!(AuthEnrollBeginInput =>
-    identity_id: "identityId", identity_public_key: "identityPublicKey",
+validate_fields!(AuthEnrollBeginInput => identity_id: "identityId", identity_public_key: "identityPublicKey",
     device_id: "deviceId", device_public_key: "devicePublicKey"
 );
 validate_fields!(ClassicAuthRegisterInput => identifier: "identifier", password: "password");
@@ -1426,10 +1140,7 @@ impl OperationPayload for PolicyUpdateInput {
     }
 }
 impl OperationPayload for PolicyListInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        if let Some(pool_id) = self.pool_id.as_ref() { non_empty(operation, "poolId", pool_id)?; }
-        Ok(())
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { if let Some(pool_id) = self.pool_id.as_ref() { non_empty(operation, "poolId", pool_id)?; } Ok(()) }
 }
 impl OperationPayload for IdentityListInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
@@ -1504,37 +1215,21 @@ validate_fields!(BackupRestoreInput => name: "name");
 impl OperationPayload for PlaceUpdateInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         non_empty(operation, "placeId", &self.place_id)?;
-        if let Some(name) = self.name.as_mut() {
-            trimmed(operation, "name", name)?;
-        }
-        if let Some(title) = self.title.as_mut() {
-            *title = title.trim().to_owned();
-        }
-        if let Some(subtitle) = self.subtitle.as_mut() {
-            *subtitle = subtitle.trim().to_owned();
-        }
+        if let Some(name) = self.name.as_mut() { trimmed(operation, "name", name)?; }
+        if let Some(title) = self.title.as_mut() { *title = title.trim().to_owned(); }
+        if let Some(subtitle) = self.subtitle.as_mut() { *subtitle = subtitle.trim().to_owned(); }
         if let Some(color_scheme) = self.color_scheme.as_mut() {
             *color_scheme = color_scheme.trim().to_ascii_lowercase();
             match color_scheme.as_str() {
-                "glacier" | "sage" | "amber" | "graphite" | "voima" => {}
-                _ => {
-                    return Err(invalid_payload(
-                        operation,
-                        "colorScheme must be glacier, sage, amber, graphite or voima",
-                    ))
-                }
+                "glacier" | "sage" | "amber" | "graphite" | "voima" | "rehtori" | "jolla" | "harmaa" => {}
+                _ => { return Err(invalid_payload(operation, "colorScheme must be glacier, sage, amber, graphite, voima, rehtori, jolla or harmaa")) }
             }
         }
         if let Some(tile_size) = self.tile_size.as_mut() {
             *tile_size = tile_size.trim().to_ascii_lowercase();
             match tile_size.as_str() {
                 "full" | "summary" | "icons" => {}
-                _ => {
-                    return Err(invalid_payload(
-                        operation,
-                        "tileSize must be full, summary or icons",
-                    ))
-                }
+                _ => { return Err(invalid_payload(operation, "tileSize must be full, summary or icons")) }
             }
         }
         if let Some(wide) = self.wide.as_mut() {
@@ -1583,17 +1278,12 @@ impl OperationPayload for QueryExecuteInput {
         // and planning ever see the query; a query reading its Place (views,
         // `let` queries) keeps its parameters until the Place is known.
         let parameters = self.params.take().unwrap_or_default();
-        if crate::query::reads_place(&self.query) {
-            self.params = Some(parameters);
-        } else {
-            self.query = crate::query::prepare_query(&self.query, &parameters)
-                .map_err(|message| invalid_payload(operation, message))?;
+        if crate::query::reads_place(&self.query) { self.params = Some(parameters); } else {
+            self.query = crate::query::prepare_query(&self.query, &parameters).map_err(|message| invalid_payload(operation, message))?;
         }
         if let Some(context) = self.context.as_ref() {
             non_empty(operation, "context.placeId", &context.place_id)?;
-            if let Some(app_instance_id) = context.app_instance_id.as_ref() {
-                non_empty(operation, "context.appInstanceId", app_instance_id)?;
-            }
+            if let Some(app_instance_id) = context.app_instance_id.as_ref() { non_empty(operation, "context.appInstanceId", app_instance_id)?; }
         }
         Ok(())
     }
@@ -1602,9 +1292,7 @@ impl OperationPayload for QueryExecuteInput {
 impl OperationPayload for QueryContextResolveInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         non_empty(operation, "placeId", &self.place_id)?;
-        if let Some(app_instance_id) = self.app_instance_id.as_ref() {
-            non_empty(operation, "appInstanceId", app_instance_id)?;
-        }
+        if let Some(app_instance_id) = self.app_instance_id.as_ref() { non_empty(operation, "appInstanceId", app_instance_id)?; }
         Ok(())
     }
 }
@@ -1613,9 +1301,7 @@ impl OperationPayload for IdentityOpenInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         non_empty(operation, "file", &self.file)?;
         non_empty(operation, "password", &self.password)?;
-        if let Some(device_id) = self.client_device_id.as_deref() {
-            non_empty(operation, "clientDeviceId", device_id)?;
-        }
+        if let Some(device_id) = self.client_device_id.as_deref() { non_empty(operation, "clientDeviceId", device_id)?; }
         Ok(())
     }
 }
@@ -1623,16 +1309,8 @@ impl OperationPayload for IdentityOpenInput {
 impl OperationPayload for IdentityRenewInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         if self.password.as_deref().is_none_or(str::is_empty) {
-            non_empty(
-                operation,
-                "deviceId",
-                self.device_id.as_deref().unwrap_or_default(),
-            )?;
-            non_empty(
-                operation,
-                "publicKey",
-                self.public_key.as_deref().unwrap_or_default(),
-            )?;
+            non_empty(operation, "deviceId", self.device_id.as_deref().unwrap_or_default())?;
+            non_empty(operation, "publicKey", self.public_key.as_deref().unwrap_or_default())?;
         }
         Ok(())
     }
@@ -1662,10 +1340,7 @@ impl OperationPayload for PlaceAccessSetInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         non_empty(operation, "placeId", &self.place_id)?;
         non_empty(operation, "identityId", &self.identity_id)?;
-        if let Some(filters) = &self.filters {
-            crate::access::place::access_filters(filters)
-                .map_err(|message| invalid_payload(operation, &message))?;
-        }
+        if let Some(filters) = &self.filters { crate::access::place::access_filters(filters).map_err(|message| invalid_payload(operation, &message))?; }
         Ok(())
     }
 }
@@ -1691,13 +1366,8 @@ impl OperationPayload for DataAnalyzeInput {
         non_empty(operation, "placeId", &self.place_id)?;
         non_empty(operation, "filesInstanceId", &self.files_instance_id)?;
         non_empty(operation, "fileId", &self.file_id)?;
-        if self
-            .worker_result
-            .as_ref()
-            .is_some_and(|value| !value.is_object())
-        {
-            return Err(invalid_payload(operation, "workerResult must be an object"));
-        }
+        if self.worker_result.as_ref().is_some_and(|value| !value.is_object())
+        { return Err(invalid_payload(operation, "workerResult must be an object")); }
         Ok(())
     }
 }
@@ -1706,20 +1376,12 @@ impl OperationPayload for DataImportInput {
         non_empty(operation, "placeId", &self.place_id)?;
         // A batch or a resume carries rows already read: no file, no mapping.
         let reads_file = self.import_id.is_none() && self.documents.is_none();
-        if reads_file {
-            non_empty(operation, "filesInstanceId", &self.files_instance_id)?;
-            non_empty(operation, "fileId", &self.file_id)?;
-        }
+        if reads_file { non_empty(operation, "filesInstanceId", &self.files_instance_id)?; non_empty(operation, "fileId", &self.file_id)?; }
         non_empty(operation, "targetInstanceId", &self.target_instance_id)?;
         non_empty(operation, "table", &self.table)?;
         reject_if(operation, reads_file && !self.mapping.is_object(), "mapping must be an object")?;
-        if self
-            .worker_result
-            .as_ref()
-            .is_some_and(|value| !value.is_object())
-        {
-            return Err(invalid_payload(operation, "workerResult must be an object"));
-        }
+        if self.worker_result.as_ref().is_some_and(|value| !value.is_object())
+        { return Err(invalid_payload(operation, "workerResult must be an object")); }
         Ok(())
     }
 }
@@ -1729,13 +1391,8 @@ impl OperationPayload for DataWorkerRunInput {
         non_empty(operation, "fileName", &self.file_name)?;
         non_empty(operation, "operation", &self.operation)?;
         reject_if(operation, self.operation != "analyze" && self.operation != "import", "operation must be analyze or import")?;
-        if self
-            .mapping
-            .as_ref()
-            .is_some_and(|value| !value.is_object())
-        {
-            return Err(invalid_payload(operation, "mapping must be an object"));
-        }
+        if self.mapping.as_ref().is_some_and(|value| !value.is_object())
+        { return Err(invalid_payload(operation, "mapping must be an object")); }
         Ok(())
     }
 }
@@ -1753,9 +1410,7 @@ impl OperationPayload for DataMappingSaveInput {
 impl OperationPayload for DataMappingListInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         non_empty(operation, "placeId", &self.place_id)?;
-        if let Some(fingerprint) = &self.fingerprint {
-            non_empty(operation, "fingerprint", fingerprint)?;
-        }
+        if let Some(fingerprint) = &self.fingerprint { non_empty(operation, "fingerprint", fingerprint)?; }
         Ok(())
     }
 }
@@ -1764,29 +1419,13 @@ impl OperationPayload for DataMappingUpdateInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         non_empty(operation, "placeId", &self.place_id)?;
         non_empty(operation, "mappingId", &self.mapping_id)?;
-        if let Some(name) = &self.name {
-            non_empty(operation, "name", name)?;
-        }
-        if let Some(app_id) = &self.target_app_id {
-            non_empty(operation, "targetAppId", app_id)?;
-        }
-        if let Some(table) = &self.target_table {
-            non_empty(operation, "targetTable", table)?;
-        }
-        if self
-            .definition
-            .as_ref()
-            .is_some_and(|value| !value.is_object())
-        {
-            return Err(invalid_payload(operation, "definition must be an object"));
-        }
-        if self.name.is_none()
-            && self.target_app_id.is_none()
-            && self.target_table.is_none()
-            && self.definition.is_none()
-        {
-            return Err(invalid_payload(operation, "at least one mapping field must be provided"));
-        }
+        if let Some(name) = &self.name { non_empty(operation, "name", name)?; }
+        if let Some(app_id) = &self.target_app_id { non_empty(operation, "targetAppId", app_id)?; }
+        if let Some(table) = &self.target_table { non_empty(operation, "targetTable", table)?; }
+        if self.definition.as_ref().is_some_and(|value| !value.is_object())
+        { return Err(invalid_payload(operation, "definition must be an object")); }
+        if self.name.is_none() && self.target_app_id.is_none() && self.target_table.is_none() && self.definition.is_none()
+        { return Err(invalid_payload(operation, "at least one mapping field must be provided")); }
         Ok(())
     }
 }
@@ -1799,22 +1438,15 @@ impl OperationPayload for DataMappingDeleteInput {
 }
 
 impl OperationPayload for FileScopeInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        file_scope(operation, &self.place_id, &self.instance_id)
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { file_scope(operation, &self.place_id, &self.instance_id) }
 }
 impl OperationPayload for FileSyncConfigSetInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        self.root = self.root.trim().to_owned();
-        non_empty(operation, "root", &self.root)
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { self.root = self.root.trim().to_owned(); non_empty(operation, "root", &self.root) }
 }
 impl OperationPayload for FileSyncSelectionSetInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
         file_scope(operation, &self.place_id, &self.instance_id)?;
-        for folder_id in &mut self.folder_ids {
-            trimmed(operation, "folderIds", folder_id)?;
-        }
+        for folder_id in &mut self.folder_ids { trimmed(operation, "folderIds", folder_id)?; }
         self.folder_ids.sort();
         self.folder_ids.dedup();
         reject_if(operation, !self.all && self.folder_ids.is_empty(), "folderIds must contain at least one folder when all is false")?;
@@ -1823,19 +1455,13 @@ impl OperationPayload for FileSyncSelectionSetInput {
     }
 }
 impl OperationPayload for FileSyncSelectionRemoveInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        file_scope(operation, &self.place_id, &self.instance_id)
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { file_scope(operation, &self.place_id, &self.instance_id) }
 }
 impl OperationPayload for FileListInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        file_scope(operation, &self.place_id, &self.instance_id)
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { file_scope(operation, &self.place_id, &self.instance_id) }
 }
 impl OperationPayload for FileEntryInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        file_entry(operation, &self.place_id, &self.instance_id, &self.file_id)
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { file_entry(operation, &self.place_id, &self.instance_id, &self.file_id) }
 }
 impl OperationPayload for FileMkdirInput {
     fn validate(&mut self, operation: &str) -> Result<()> {
@@ -1866,26 +1492,10 @@ impl OperationPayload for FileWriteInput {
     }
 }
 impl OperationPayload for FileVersionReadInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        file_version(
-            operation,
-            &self.place_id,
-            &self.instance_id,
-            &self.file_id,
-            &self.version_id,
-        )
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { file_version(operation, &self.place_id, &self.instance_id, &self.file_id, &self.version_id) }
 }
 impl OperationPayload for FileVersionInput {
-    fn validate(&mut self, operation: &str) -> Result<()> {
-        file_version(
-            operation,
-            &self.place_id,
-            &self.instance_id,
-            &self.file_id,
-            &self.version_id,
-        )
-    }
+    fn validate(&mut self, operation: &str) -> Result<()> { file_version(operation, &self.place_id, &self.instance_id, &self.file_id, &self.version_id) }
 }
 
 #[cfg(test)]

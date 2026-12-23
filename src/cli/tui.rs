@@ -1,14 +1,7 @@
 //! Optional terminal workspace for concurrent ogcli jobs.
 #![cfg_attr(rustfmt, rustfmt_skip)]
 
-use std::{
-    collections::VecDeque,
-    io::{self, IsTerminal},
-    process::ExitCode,
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{ collections::VecDeque, io::{self, IsTerminal}, process::ExitCode, sync::mpsc, thread, time::Duration };
 
 use serde_json::{json, Value};
 
@@ -35,34 +28,22 @@ pub(super) fn run(mut config: Config) -> Result<ExitCode> {
     let mut app = App::new(config, events_tx);
 
     loop {
-        while let Ok(job_event) = events_rx.try_recv() {
-            app.apply_job_event(job_event);
-        }
+        while let Ok(job_event) = events_rx.try_recv() { app.apply_job_event(job_event); }
 
         let (width, height) = term::size()?;
         let mut frame = Buffer::new(width, height);
         app.draw(&mut frame);
         terminal.screen.draw(frame)?;
-        if app.exit {
-            break;
-        }
+        if app.exit { break; }
 
-        match terminal.keys.next(EVENT_POLL)? {
-            Some(Event::Key(key)) => app.handle_key(key),
-            Some(Event::Paste(text)) => app.line.insert(&text),
-            None => {}
-        }
+        match terminal.keys.next(EVENT_POLL)? { Some(Event::Key(key)) => app.handle_key(key), Some(Event::Paste(text)) => app.line.insert(&text), None => {} }
     }
 
     Ok(if app.failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
 /// The alternate screen in raw mode while it lives (the mode is restored after the screen, field order).
-struct TerminalSession {
-    screen: Screen,
-    keys: Keys,
-    _raw: Raw,
-}
+struct TerminalSession { screen: Screen, keys: Keys, _raw: Raw }
 
 impl TerminalSession {
     fn enter() -> Result<Self> {
@@ -74,62 +55,28 @@ impl TerminalSession {
 }
 
 impl Drop for TerminalSession {
-    fn drop(&mut self) {
-        let _ = write!(self.screen.out(), "{}", WORKSPACE_OFF);
-        let _ = self.screen.out().flush();
-    }
+    fn drop(&mut self) { let _ = write!(self.screen.out(), "{}", WORKSPACE_OFF); let _ = self.screen.out().flush(); }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ViewMode {
-    Tiles,
-    Tabs,
-}
+enum ViewMode { Tiles, Tabs }
 
 impl ViewMode {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Tiles => "tiles",
-            Self::Tabs => "tabs",
-        }
-    }
+    const fn label(self) -> &'static str { match self { Self::Tiles => "tiles", Self::Tabs => "tabs" } }
 
-    const fn toggled(self) -> Self {
-        match self {
-            Self::Tiles => Self::Tabs,
-            Self::Tabs => Self::Tiles,
-        }
-    }
+    const fn toggled(self) -> Self { match self { Self::Tiles => Self::Tabs, Self::Tabs => Self::Tiles } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum JobStatus {
-    Running,
-    Queued,
-    Done,
-    Cancelled,
-    Failed,
-}
+enum JobStatus { Running, Queued, Done, Cancelled, Failed }
 
 impl JobStatus {
     const fn label(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Queued => "queued",
-            Self::Done => "done",
-            Self::Cancelled => "cancelled",
-            Self::Failed => "error",
-        }
+        match self { Self::Running => "running", Self::Queued => "queued", Self::Done => "done", Self::Cancelled => "cancelled", Self::Failed => "error" }
     }
 
     const fn glyph(self) -> &'static str {
-        match self {
-            Self::Running => "▶",
-            Self::Queued => "…",
-            Self::Done => "✓",
-            Self::Cancelled => "×",
-            Self::Failed => "!",
-        }
+        match self { Self::Running => "▶", Self::Queued => "…", Self::Done => "✓", Self::Cancelled => "×", Self::Failed => "!" }
     }
 }
 
@@ -149,53 +96,25 @@ struct Job {
 
 impl Job {
     fn new(id: u64, command: String, wrap: bool) -> Self {
-        Self {
-            id,
-            command,
-            status: JobStatus::Running,
-            lines: VecDeque::new(),
-            run_id: None,
-            scroll: 0,
-            follow: true,
-            wrap,
-            hscroll: 0,
-        }
+        Self { id, command, status: JobStatus::Running, lines: VecDeque::new(), run_id: None, scroll: 0, follow: true, wrap, hscroll: 0 }
     }
 
     fn push(&mut self, line: String) {
         if let Some((run_id, state)) = parse_run_metadata(&line) {
             self.run_id = Some(run_id);
-            if state.as_deref() == Some("queued") {
-                self.status = JobStatus::Queued;
-            } else if state.as_deref() == Some("running") {
+            if state.as_deref() == Some("queued") { self.status = JobStatus::Queued; } else if state.as_deref() == Some("running") {
                 self.status = JobStatus::Running;
             }
         }
         if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            if self.status == JobStatus::Queued
-                && value.get("type").and_then(Value::as_str) == Some("token")
-            {
-                self.status = JobStatus::Running;
-            }
-            if value
-                .get("statistics")
-                .and_then(|statistics| statistics.get("finishReason"))
-                .and_then(Value::as_str)
-                == Some("cancelled")
-            {
-                self.status = JobStatus::Cancelled;
-            }
+            if self.status == JobStatus::Queued && value.get("type").and_then(Value::as_str) == Some("token")
+            { self.status = JobStatus::Running; }
+            if value.get("statistics").and_then(|statistics| statistics.get("finishReason")).and_then(Value::as_str)
+                == Some("cancelled") { self.status = JobStatus::Cancelled; }
         }
-        for part in line.lines() {
-            self.lines.push_back(part.to_owned());
-        }
-        if self.lines.len() > MAX_BUFFER_LINES {
-            let overflow = self.lines.len() - MAX_BUFFER_LINES;
-            self.lines.drain(..overflow);
-        }
-        if self.follow {
-            self.scroll = u16::MAX;
-        }
+        for part in line.lines() { self.lines.push_back(part.to_owned()); }
+        if self.lines.len() > MAX_BUFFER_LINES { let overflow = self.lines.len() - MAX_BUFFER_LINES; self.lines.drain(..overflow); }
+        if self.follow { self.scroll = u16::MAX; }
     }
 
     fn title(&self) -> String {
@@ -207,41 +126,24 @@ impl Job {
     }
 
     /// The lines to show: the output, or a placeholder before any.
-    fn shown_lines(&self) -> Vec<&str> {
-        if self.lines.is_empty() {
-            return vec!["waiting for output…"];
-        }
-        self.lines.iter().map(String::as_str).collect()
-    }
+    fn shown_lines(&self) -> Vec<&str> { if self.lines.is_empty() { return vec!["waiting for output…"]; } self.lines.iter().map(String::as_str).collect() }
 
     fn scroll_up(&mut self, amount: u16) {
-        let current = if self.scroll == u16::MAX {
-            self.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16
-        } else {
-            self.scroll
-        };
+        let current = if self.scroll == u16::MAX { self.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16 } else { self.scroll };
         self.scroll = current.saturating_sub(amount);
         self.follow = false;
     }
 
     fn scroll_down(&mut self, amount: u16) {
-        if self.follow {
-            return;
-        }
+        if self.follow { return; }
         let max = self.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16;
         self.scroll = self.scroll.saturating_add(amount).min(max);
-        if self.scroll >= max {
-            self.scroll = u16::MAX;
-            self.follow = true;
-        }
+        if self.scroll >= max { self.scroll = u16::MAX; self.follow = true; }
     }
 }
 
 #[derive(Debug)]
-enum JobEvent {
-    Output { job_id: u64, message: String },
-    Finished { job_id: u64, success: bool },
-}
+enum JobEvent { Output { job_id: u64, message: String }, Finished { job_id: u64, success: bool } }
 
 struct App {
     config: Config,
@@ -276,19 +178,11 @@ impl App {
 
     fn apply_job_event(&mut self, event: JobEvent) {
         match event {
-            JobEvent::Output { job_id, message } => {
-                if let Some(job) = self.jobs.iter_mut().find(|job| job.id == job_id) {
-                    job.push(message);
-                }
-            }
+            JobEvent::Output { job_id, message } => { if let Some(job) = self.jobs.iter_mut().find(|job| job.id == job_id) { job.push(message); } }
             JobEvent::Finished { job_id, success } => {
                 if let Some(job) = self.jobs.iter_mut().find(|job| job.id == job_id) {
-                    if !matches!(job.status, JobStatus::Cancelled) {
-                        job.status = if success { JobStatus::Done } else { JobStatus::Failed };
-                    }
-                    if !success {
-                        self.failed = true;
-                    }
+                    if !matches!(job.status, JobStatus::Cancelled) { job.status = if success { JobStatus::Done } else { JobStatus::Failed }; }
+                    if !success { self.failed = true; }
                 }
             }
         }
@@ -321,20 +215,13 @@ impl App {
     /// Runs the input line; `in_place` reuses the focused job's view.
     fn submit_input(&mut self, in_place: bool) {
         let line = self.line.submit();
-        if line.is_empty() {
-            return;
-        }
-        if line.starts_with(':') {
-            return self.handle_tui_command(&line);
-        }
+        if line.is_empty() { return; }
+        if line.starts_with(':') { return self.handle_tui_command(&line); }
         match local_command(&line) {
             Ok(None) => self.spawn_job(line, in_place),
             Ok(Some(Local::Quit)) => self.exit = true,
             Ok(Some(Local::Help)) => self.handle_tui_command(":help"),
-            Ok(Some(Local::Format(output))) => {
-                self.config.output = output;
-                self.notice = format!("format: {}", output.label());
-            }
+            Ok(Some(Local::Format(output))) => { self.config.output = output; self.notice = format!("format: {}", output.label()); }
             Ok(Some(Local::Reconnect)) => {
                 self.completer.invalidate();
                 self.notice = match Client::connect(&self.config) {
@@ -355,26 +242,15 @@ impl App {
     fn handle_tui_command(&mut self, line: &str) {
         match line {
             ":q" | ":quit" | ":exit" => self.exit = true,
-            ":tabs" => {
-                self.view = ViewMode::Tabs;
-                self.notice = "layout: tabs".into();
-            }
-            ":tiles" => {
-                self.view = ViewMode::Tiles;
-                self.notice = "layout: tiles".into();
-            }
+            ":tabs" => { self.view = ViewMode::Tabs; self.notice = "layout: tabs".into(); }
+            ":tiles" => { self.view = ViewMode::Tiles; self.notice = "layout: tiles".into(); }
             ":next" => self.focus_next(),
             ":prev" => self.focus_previous(),
             ":close" => self.close_focused(),
             ":cancel" => self.cancel_focused(),
             ":edit" => self.edit_focused(),
             ":rerun" => self.rerun_focused(),
-            ":clear" => {
-                if let Some(job) = self.focused_job_mut() {
-                    job.lines.clear();
-                    job.scroll = 0;
-                }
-            }
+            ":clear" => { if let Some(job) = self.focused_job_mut() { job.lines.clear(); job.scroll = 0; } }
             ":help" => {
                 self.notice = "TUI: :tabs :tiles :next :prev :close :cancel :clear :edit :rerun :quit · Alt-Enter run in focused job · Ctrl-O edit · Ctrl-R rerun · ↑/↓ history · Shift-↑/↓ scroll · format table|pretty|compact · import FILE [COLLECTION] · Tab complete · ←/→ scroll a table · Ctrl-T toggle · Ctrl-W close · Ctrl-X cancel LLM · Alt-1..9 focus".into();
             }
@@ -395,27 +271,17 @@ impl App {
                 let previous = std::mem::replace(&mut self.jobs[index], job);
                 self.notice = if matches!(previous.status, JobStatus::Running | JobStatus::Queued) {
                     format!("job #{job_id} replaces #{}; its remote request continues unless cancelled", previous.id)
-                } else {
-                    format!("job #{job_id} started in place of #{}", previous.id)
-                };
+                } else { format!("job #{job_id} started in place of #{}", previous.id) };
             }
-            None => {
-                self.jobs.push(job);
-                self.focused = Some(self.jobs.len() - 1);
-                self.notice = format!("job #{job_id} started");
-            }
+            None => { self.jobs.push(job); self.focused = Some(self.jobs.len() - 1); self.notice = format!("job #{job_id} started"); }
         }
 
         thread::spawn(move || {
             let result = execute_background_line(&config, &line, |message| {
-                events
-                    .send(JobEvent::Output { job_id, message })
-                    .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "TUI event channel closed").into())
+                events.send(JobEvent::Output { job_id, message }).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "TUI event channel closed").into())
             });
             match result {
-                Ok(code) => {
-                    let _ = events.send(JobEvent::Finished { job_id, success: code == ExitCode::SUCCESS });
-                }
+                Ok(code) => { let _ = events.send(JobEvent::Finished { job_id, success: code == ExitCode::SUCCESS }); }
                 Err(error) => {
                     let _ = events.send(JobEvent::Output { job_id, message: format!("{NAME}: {error}") });
                     let _ = events.send(JobEvent::Finished { job_id, success: false });
@@ -427,95 +293,50 @@ impl App {
     /// Puts the focused job's line in the input, to change it and run it again.
     fn edit_focused(&mut self) {
         match self.focused.and_then(|index| self.jobs.get(index)) {
-            Some(job) => {
-                self.line.set(job.command.clone());
-                self.notice = "Enter: new job · Alt-Enter: run in this job".into();
-            }
+            Some(job) => { self.line.set(job.command.clone()); self.notice = "Enter: new job · Alt-Enter: run in this job".into(); }
             None => self.notice = "no focused job".into(),
         }
     }
 
     fn rerun_focused(&mut self) {
         match self.focused.and_then(|index| self.jobs.get(index)) {
-            Some(job) => {
-                let line = job.command.clone();
-                self.spawn_job(line, true);
-            }
+            Some(job) => { let line = job.command.clone(); self.spawn_job(line, true); }
             None => self.notice = "no focused job".into(),
         }
     }
 
     fn cancel_focused(&mut self) {
-        let Some(index) = self.focused else {
-            self.notice = "no focused job".into();
-            return;
-        };
-        if !self.jobs[index].command.trim_start().starts_with(".llm.generate") {
-            self.notice = "focused job has no cancellation operation".into();
-            return;
-        }
-        let Some(run_id) = self.jobs[index].run_id else {
-            self.notice = "focused LLM job has no runId yet".into();
-            return;
-        };
+        let Some(index) = self.focused else { self.notice = "no focused job".into(); return; };
+        if !self.jobs[index].command.trim_start().starts_with(".llm.generate") { self.notice = "focused job has no cancellation operation".into(); return; }
+        let Some(run_id) = self.jobs[index].run_id else { self.notice = "focused LLM job has no runId yet".into(); return; };
         let command = format!(".llm.cancel {}", json!({"runId": run_id}));
         self.notice = format!("cancelling run {run_id}");
         self.spawn_job(command, false);
     }
 
     fn close_focused(&mut self) {
-        let Some(index) = self.focused else {
-            return;
-        };
+        let Some(index) = self.focused else { return; };
         let was_active = matches!(self.jobs[index].status, JobStatus::Running | JobStatus::Queued);
         self.jobs.remove(index);
-        if was_active {
-            self.notice = "view closed; the remote request continues unless cancelled".into();
-        }
-        self.focused = if self.jobs.is_empty() {
-            None
-        } else {
-            Some(index.min(self.jobs.len() - 1))
-        };
+        if was_active { self.notice = "view closed; the remote request continues unless cancelled".into(); }
+        self.focused = if self.jobs.is_empty() { None } else { Some(index.min(self.jobs.len() - 1)) };
     }
 
     fn focus_next(&mut self) {
-        if self.jobs.is_empty() {
-            self.focused = None;
-            return;
-        }
-        self.focused = Some(match self.focused {
-            Some(index) => (index + 1) % self.jobs.len(),
-            None => 0,
-        });
+        if self.jobs.is_empty() { self.focused = None; return; }
+        self.focused = Some(match self.focused { Some(index) => (index + 1) % self.jobs.len(), None => 0 });
     }
 
     fn focus_previous(&mut self) {
-        if self.jobs.is_empty() {
-            self.focused = None;
-            return;
-        }
-        self.focused = Some(match self.focused {
-            Some(0) | None => self.jobs.len() - 1,
-            Some(index) => index - 1,
-        });
+        if self.jobs.is_empty() { self.focused = None; return; }
+        self.focused = Some(match self.focused { Some(0) | None => self.jobs.len() - 1, Some(index) => index - 1 });
     }
 
-    fn focused_job_mut(&mut self) -> Option<&mut Job> {
-        self.focused.and_then(|index| self.jobs.get_mut(index))
-    }
+    fn focused_job_mut(&mut self) -> Option<&mut Job> { self.focused.and_then(|index| self.jobs.get_mut(index)) }
 
-    fn scroll_focused_up(&mut self, amount: u16) {
-        if let Some(job) = self.focused_job_mut() {
-            job.scroll_up(amount);
-        }
-    }
+    fn scroll_focused_up(&mut self, amount: u16) { if let Some(job) = self.focused_job_mut() { job.scroll_up(amount); } }
 
-    fn scroll_focused_down(&mut self, amount: u16) {
-        if let Some(job) = self.focused_job_mut() {
-            job.scroll_down(amount);
-        }
-    }
+    fn scroll_focused_down(&mut self, amount: u16) { if let Some(job) = self.focused_job_mut() { job.scroll_down(amount); } }
 
     fn scroll_focused_sideways(&mut self, amount: i32) {
         if let Some(job) = self.focused_job_mut().filter(|job| !job.wrap) {
@@ -538,9 +359,7 @@ impl App {
             (label, if self.focused == Some(index) { Style::SELECTED } else { Style::PLAIN })
         }).collect();
         let mut pieces = vec![(title.as_str(), Style::BOLD)];
-        if labels.is_empty() {
-            pieces.push((" no jobs", Style::PLAIN));
-        }
+        if labels.is_empty() { pieces.push((" no jobs", Style::PLAIN)); }
         pieces.extend(labels.iter().map(|(label, style)| (label.as_str(), *style)));
         frame.line(area, &pieces);
     }
@@ -554,9 +373,7 @@ impl App {
 
         let indexes = visible_job_indexes(self.jobs.len(), self.focused.unwrap_or(0), self.view);
         let rects = tile_rects(area, indexes.len());
-        for (rect, index) in rects.into_iter().zip(indexes) {
-            self.draw_job(frame, rect, index);
-        }
+        for (rect, index) in rects.into_iter().zip(indexes) { self.draw_job(frame, rect, index); }
     }
 
     fn draw_job(&self, frame: &mut Buffer, area: Rect, index: usize) {
@@ -582,15 +399,9 @@ impl App {
 }
 
 fn visible_job_indexes(job_count: usize, focused: usize, view: ViewMode) -> Vec<usize> {
-    if job_count == 0 {
-        return Vec::new();
-    }
-    if view == ViewMode::Tabs {
-        return vec![focused.min(job_count - 1)];
-    }
-    if job_count <= MAX_VISIBLE_TILES {
-        return (0..job_count).collect();
-    }
+    if job_count == 0 { return Vec::new(); }
+    if view == ViewMode::Tabs { return vec![focused.min(job_count - 1)]; }
+    if job_count <= MAX_VISIBLE_TILES { return (0..job_count).collect(); }
     let start = (focused / MAX_VISIBLE_TILES) * MAX_VISIBLE_TILES;
     (start..(start + MAX_VISIBLE_TILES).min(job_count)).collect()
 }
@@ -600,11 +411,7 @@ fn tile_rects(area: Rect, count: usize) -> Vec<Rect> {
         0 => Vec::new(),
         1 => vec![area],
         2 => area.columns().to_vec(),
-        _ => {
-            let mut rects: Vec<Rect> = area.halves().into_iter().flat_map(Rect::columns).collect();
-            rects.truncate(count);
-            rects
-        }
+        _ => { let mut rects: Vec<Rect> = area.halves().into_iter().flat_map(Rect::columns).collect(); rects.truncate(count); rects }
     }
 }
 
@@ -618,18 +425,14 @@ fn parse_run_metadata(line: &str) -> Option<(u64, Option<String>)> {
 fn truncate(value: &str, max_chars: usize) -> String {
     let mut chars = value.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
+    if chars.next().is_some() { format!("{prefix}…") } else { prefix }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test] fn run_metadata_is_extracted() { assert_eq!( parse_run_metadata(r#"{"runId":7,"state":"queued","type":"run"}"#), Some((7, Some("queued".to_owned()))) ); assert_eq!(parse_run_metadata(r#"{"text":"x"}"#), None); }
+    #[test] fn run_metadata_is_extracted() { assert_eq!(parse_run_metadata(r#"{"runId":7,"state":"queued","type":"run"}"#), Some((7, Some("queued".to_owned())))); assert_eq!(parse_run_metadata(r#"{"text":"x"}"#), None); }
     #[test] fn edits_reruns_in_place_and_browses_history() { let (mut config, _) = super::super::Args::parse(Vec::<String>::new()).unwrap(); (config.address, config.identity) = ("127.0.0.1:1".into(), None); let mut app = App::new(config, mpsc::channel().0); for line in ["on a", "on b"] { app.line.insert(line); app.submit_input(false); } assert_eq!(app.jobs.len(), 2); app.edit_focused(); assert_eq!(app.line.text, "on b"); app.line.insert(" | limit 1"); app.submit_input(true); assert_eq!((app.jobs.len(), app.jobs[1].command.as_str(), app.jobs[1].id), (2, "on b | limit 1", 3)); app.rerun_focused(); assert_eq!((app.jobs.len(), app.jobs[1].id), (2, 4)); app.line.back(); assert_eq!(app.line.text, "on b | limit 1"); app.line.back(); app.line.back(); app.line.back(); assert_eq!(app.line.text, "on a"); app.line.forward(); assert_eq!(app.line.text, "on b"); app.line.insert("x"); app.line.forward(); assert_eq!(app.line.text, "on bx"); }
     #[test] fn tiles_follow_groups_of_four() { assert_eq!(visible_job_indexes(7, 0, ViewMode::Tiles), vec![0, 1, 2, 3]); assert_eq!(visible_job_indexes(7, 5, ViewMode::Tiles), vec![4, 5, 6]); assert_eq!(visible_job_indexes(7, 5, ViewMode::Tabs), vec![5]); }
 }

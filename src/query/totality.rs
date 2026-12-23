@@ -12,21 +12,13 @@ use super::{BinaryOperator, Expression, ExpressionFieldPath, ExpressionView, Una
 /// Set of physical kinds a value may take, with what is known of its
 /// numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Kinds {
-    bits: u8,
-    number: Option<NumberRange>,
-}
+pub struct Kinds { bits: u8, number: Option<NumberRange> }
 
 /// Every number a value may be: `|x| <= magnitude`; `integer` when one may
 /// be an integer; `exact` when every integer it may be converts exactly to a
 /// float (within ±2^53); `unsigned` when one may be an unsigned integer.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct NumberRange {
-    magnitude: f64,
-    integer: bool,
-    exact: bool,
-    unsigned: bool,
-}
+struct NumberRange { magnitude: f64, integer: bool, exact: bool, unsigned: bool }
 
 const EXACT_INTEGER: f64 = 9_007_199_254_740_992.0;
 
@@ -45,9 +37,7 @@ impl NumberRange {
     }
 
     /// Whether comparing two such numbers can never fail.
-    const fn comparable(left: Self, right: Self) -> bool {
-        left.exact && right.exact && !left.unsigned && !right.unsigned
-    }
+    const fn comparable(left: Self, right: Self) -> bool { left.exact && right.exact && !left.unsigned && !right.unsigned }
 }
 
 impl Kinds {
@@ -69,17 +59,13 @@ impl Kinds {
     }
 
     #[must_use]
-    pub fn from_kinds(kinds: &[PhysicalKind]) -> Self {
-        Self { bits: kinds.iter().fold(0, |bits, kind| bits | Self::of(*kind).bits), number: None }
-    }
+    pub fn from_kinds(kinds: &[PhysicalKind]) -> Self { Self { bits: kinds.iter().fold(0, |bits, kind| bits | Self::of(*kind).bits), number: None } }
 
     /// The same kinds, numbers known to lie within `bounds` (see
     /// [`crate::storage::FieldBounds`]).
     #[must_use]
     pub fn with_bounds(self, bounds: &crate::storage::FieldBounds) -> Self {
-        if !self.contains(PhysicalKind::Number) {
-            return self;
-        }
+        if !self.contains(PhysicalKind::Number) { return self; }
         let mut magnitude = 0.0_f64;
         let mut exact = true;
         if let Some((low, high)) = bounds.signed {
@@ -87,16 +73,9 @@ impl Kinds {
             magnitude = magnitude.max(largest as f64 * 2.0);
             exact &= largest as f64 <= EXACT_INTEGER && largest <= EXACT_INTEGER as u64;
         }
-        if let Some((_, high)) = bounds.unsigned {
-            magnitude = magnitude.max(high as f64 * 2.0);
-            exact &= high <= EXACT_INTEGER as u64;
-        }
-        if let Some((low, high)) = bounds.float {
-            magnitude = magnitude.max(low.abs()).max(high.abs());
-        }
-        if bounds.signed.is_none() && bounds.unsigned.is_none() && bounds.float.is_none() {
-            return self;
-        }
+        if let Some((_, high)) = bounds.unsigned { magnitude = magnitude.max(high as f64 * 2.0); exact &= high <= EXACT_INTEGER as u64; }
+        if let Some((low, high)) = bounds.float { magnitude = magnitude.max(low.abs()).max(high.abs()); }
+        if bounds.signed.is_none() && bounds.unsigned.is_none() && bounds.float.is_none() { return self; }
         let integer = bounds.signed.is_some() || bounds.unsigned.is_some();
         Self { number: Some(NumberRange { magnitude, integer, exact, unsigned: bounds.unsigned.is_some() }), ..self }
     }
@@ -112,18 +91,12 @@ impl Kinds {
         Self { number, ..kinds }
     }
 
-    const fn contains(self, kind: PhysicalKind) -> bool {
-        self.bits & Self::of(kind).bits != 0
-    }
+    const fn contains(self, kind: PhysicalKind) -> bool { self.bits & Self::of(kind).bits != 0 }
 
-    const fn is(self, kind: PhysicalKind) -> bool {
-        self.bits == Self::of(kind).bits
-    }
+    const fn is(self, kind: PhysicalKind) -> bool { self.bits == Self::of(kind).bits }
 
     /// Range of the numbers when the value is always a number.
-    fn numbers(self) -> Option<NumberRange> {
-        self.number.filter(|_| self.is(PhysicalKind::Number))
-    }
+    fn numbers(self) -> Option<NumberRange> { self.number.filter(|_| self.is(PhysicalKind::Number)) }
 }
 
 /// Whether every value `expression` gives (when it gives one) is a number:
@@ -131,9 +104,7 @@ impl Kinds {
 /// `Some(false)` for texts, booleans, dates and other values, `None` when
 /// that cannot be known. `field` tells it for a field.
 pub fn summable(expression: &Expression, field: &dyn Fn(&ExpressionFieldPath) -> Option<bool>) -> Option<bool> {
-    if let Some(value) = expression.constant() {
-        return Some(value.as_number().is_some());
-    }
+    if let Some(value) = expression.constant() { return Some(value.as_number().is_some()); }
     // Every branch a number, or `None` when one cannot be known.
     let all = |items: &mut dyn Iterator<Item = &Expression>| items.map(|item| summable(item, field)).try_fold(true, |all, next| Some(all & next?));
     match expression.view() {
@@ -167,19 +138,12 @@ pub fn summable(expression: &Expression, field: &dyn Fn(&ExpressionFieldPath) ->
 /// finite, comparisons when every integer converts exactly and none may be
 /// unsigned. Division may divide by zero and is never total.
 pub fn total_kinds(expression: &Expression, field: &dyn Fn(&ExpressionFieldPath) -> Option<Kinds>) -> Option<Kinds> {
-    if let Some(value) = expression.constant() {
-        return Some(Kinds::value(value));
-    }
+    if let Some(value) = expression.constant() { return Some(Kinds::value(value)); }
     match expression.view() {
         ExpressionView::Literal(_) => None,
         ExpressionView::Field(path) => field(path),
         ExpressionView::Group(inner) => total_kinds(inner, field),
-        ExpressionView::Array(items) => {
-            for item in items {
-                total_kinds(item, field)?;
-            }
-            Some(Kinds::of(PhysicalKind::Array))
-        }
+        ExpressionView::Array(items) => { for item in items { total_kinds(item, field)?; } Some(Kinds::of(PhysicalKind::Array)) }
         ExpressionView::Unary { operator: UnaryOperator::Not, operand } => {
             total_kinds(operand, field)?.is(PhysicalKind::Bool).then_some(Kinds::of(PhysicalKind::Bool))
         }
@@ -196,23 +160,15 @@ pub fn total_kinds(expression: &Expression, field: &dyn Fn(&ExpressionFieldPath)
                 _ if operator.is_comparison() && left.numbers().zip(right.numbers()).is_some_and(|(left, right)| NumberRange::comparable(left, right)) => boolean,
                 BinaryOperator::Equal | BinaryOperator::NotEqual => {
                     let numeric = |one: Kinds, other: Kinds| {
-                        one.contains(PhysicalKind::Number)
-                            && (other.contains(PhysicalKind::Number) || other.contains(PhysicalKind::String))
+                        one.contains(PhysicalKind::Number) && (other.contains(PhysicalKind::Number) || other.contains(PhysicalKind::String))
                     };
                     (!numeric(left, right) && !numeric(right, left)).then_some(Kinds::of(PhysicalKind::Bool))
                 }
-                BinaryOperator::LessThan
-                | BinaryOperator::LessThanOrEqual
-                | BinaryOperator::GreaterThan
-                | BinaryOperator::GreaterThanOrEqual => {
-                    let same = [PhysicalKind::Bool, PhysicalKind::String, PhysicalKind::Null]
-                        .into_iter()
-                        .any(|kind| left.is(kind) && right.is(kind));
+                BinaryOperator::LessThan | BinaryOperator::LessThanOrEqual | BinaryOperator::GreaterThan | BinaryOperator::GreaterThanOrEqual => {
+                    let same = [PhysicalKind::Bool, PhysicalKind::String, PhysicalKind::Null].into_iter().any(|kind| left.is(kind) && right.is(kind));
                     if same { boolean } else { None }
                 }
-                BinaryOperator::In | BinaryOperator::NotIn => {
-                    if right.is(PhysicalKind::Array) { boolean } else { None }
-                }
+                BinaryOperator::In | BinaryOperator::NotIn => { if right.is(PhysicalKind::Array) { boolean } else { None } }
                 arithmetic => {
                     let range = NumberRange::arithmetic(left.numbers()?, right.numbers()?, arithmetic)?;
                     Some(Kinds { number: Some(range), ..Kinds::of(PhysicalKind::Number) })

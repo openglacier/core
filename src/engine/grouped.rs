@@ -54,10 +54,7 @@ impl Part {
 }
 
 /// The groups of one block: their measures, and the value of key field `field` of `group`.
-struct View<'g> {
-    dense: &'g crate::query::DenseGroups,
-    key: &'g dyn Fn(u32, usize) -> Option<Cow<'g, Value>>,
-}
+struct View<'g> { dense: &'g crate::query::DenseGroups, key: &'g dyn Fn(u32, usize) -> Option<Cow<'g, Value>> }
 
 impl View<'_> {
     fn row(&self, group: u32) -> StorageResult<Document> {
@@ -68,10 +65,7 @@ impl View<'_> {
     fn cell(&self, group: u32, path: &crate::FieldPath) -> StorageResult<Option<Value>> {
         let name = path.first().as_str();
         let cell = self.dense.cell(group, &|field| (self.key)(group, field).map(Cow::into_owned), name).map_err(|error| StorageError::backend(error.to_string()))?;
-        Ok(match cell {
-            Some(value) if path.len() > 1 => path.resolve_value(&Document::from_fields([(name, value)])).cloned(),
-            cell => cell,
-        })
+        Ok(match cell { Some(value) if path.len() > 1 => path.resolve_value(&Document::from_fields([(name, value)])).cloned(), cell => cell })
     }
 
     /// The values of `source` for `groups`, typed when they are of one kind; `None` when one of them must be
@@ -92,14 +86,7 @@ impl View<'_> {
 }
 
 /// One run of group partials read in place, at its smallest record left.
-struct Cursor {
-    reader: crate::spill::SpillRunReader,
-    block: Vec<u8>,
-    at: usize,
-    key: Vec<u8>,
-    payload: std::ops::Range<usize>,
-    live: bool,
-}
+struct Cursor { reader: crate::spill::SpillRunReader, block: Vec<u8>, at: usize, key: Vec<u8>, payload: std::ops::Range<usize>, live: bool }
 
 impl Cursor {
     fn open(run: &SpillRun) -> StorageResult<Self> {
@@ -124,9 +111,7 @@ impl Cursor {
         let (common, suffix) = (field(input.size())?, field(input.size())?);
         let tag = input.byte().map_err(|_| corrupt("record"))?;
         let length = field(input.size())?;
-        if tag != 1 || common > self.key.len() {
-            return Err(corrupt("record"));
-        }
+        if tag != 1 || common > self.key.len() { return Err(corrupt("record")); }
         self.key.truncate(common);
         self.key.extend_from_slice(input.take(suffix).map_err(|_| corrupt("record"))?);
         let start = self.at + input.position;
@@ -138,18 +123,12 @@ impl Cursor {
 
 impl Drop for Groups {
     /// Groups held in memory free their keys on several threads (a text key is an allocation of its own).
-    fn drop(&mut self) {
-        if let Self::Memory { parts } = self {
-            drop_on_threads(std::mem::take(parts));
-        }
-    }
+    fn drop(&mut self) { if let Self::Memory { parts } = self { drop_on_threads(std::mem::take(parts)); } }
 }
 
 impl Groups {
     /// Groups held in `parts`, at least one, in output order one after the other.
-    pub(super) fn new(parts: Vec<Part>) -> Self {
-        Self::Memory { parts }
-    }
+    pub(super) fn new(parts: Vec<Part>) -> Self { Self::Memory { parts } }
 
     /// Groups spilled to `runs` (compact partials in key order, one range of keys after the other, the runs of
     /// each `ranges`) by a `group` whose measures `dense` holds.
@@ -159,18 +138,12 @@ impl Groups {
     }
 
     pub(super) fn len(&self) -> StorageResult<usize> {
-        match self {
-            Self::Memory { parts, .. } => Ok(parts.iter().map(|part| part.order.len()).sum()),
-            Self::Merged { .. } => Ok(self.counts()?.iter().sum()),
-        }
+        match self { Self::Memory { parts, .. } => Ok(parts.iter().map(|part| part.order.len()).sum()), Self::Merged { .. } => Ok(self.counts()?.iter().sum()) }
     }
 
     /// Parts a parallel scan of the groups divides into: [`PART_GROUPS`] groups each in memory, one when merged.
     fn scan_parts(&self) -> usize {
-        match self {
-            Self::Memory { .. } => self.len().unwrap_or(0).div_ceil(PART_GROUPS).max(1),
-            Self::Merged { ranges, .. } => ranges.len().max(1),
-        }
+        match self { Self::Memory { .. } => self.len().unwrap_or(0).div_ceil(PART_GROUPS).max(1), Self::Merged { ranges, .. } => ranges.len().max(1) }
     }
 
     /// Hands the groups a scan under `options` reads to `visit`, by blocks of at most [`BLOCK_GROUPS`]: the
@@ -196,34 +169,23 @@ impl Groups {
                     while left > 0 {
                         chunk.clear();
                         chunk.extend(positions.by_ref().take(BLOCK_GROUPS.min(left)));
-                        if chunk.is_empty() {
-                            break;
-                        }
+                        if chunk.is_empty() { break; }
                         left -= chunk.len();
                         groups.clear();
                         groups.extend(chunk.iter().map(|position| groups_order[position - start]));
-                        if !visit(&view, &groups, &chunk)? {
-                            return Ok(());
-                        }
+                        if !visit(&view, &groups, &chunk)? { return Ok(()); }
                     }
                 }
                 Ok(())
             }
             Self::Merged { dense, runs, ranges, counts } => {
-                if options.direction() == ScanDirection::Reverse {
-                    return Err(StorageError::backend("spilled groups read forward only"));
-                }
+                if options.direction() == ScanDirection::Reverse { return Err(StorageError::backend("spilled groups read forward only")); }
                 let read = options.part().map_or(0..ranges.len(), |part| part as usize..(part as usize + 1).min(ranges.len()));
-                let mut emitted = match options.part() {
-                    Some(part) if positions && part > 0 => self.counts()?[..part as usize].iter().sum(),
-                    _ => 0,
-                };
+                let mut emitted = match options.part() { Some(part) if positions && part > 0 => self.counts()?[..part as usize].iter().sum(), _ => 0 };
                 let (mut dense, mut left) = (dense.empty_like(), limit);
                 for index in read {
                     let first = emitted;
-                    if !merge_blocks(&mut dense, &runs[ranges[index].clone()], &mut emitted, &mut left, visit)? {
-                        break;
-                    }
+                    if !merge_blocks(&mut dense, &runs[ranges[index].clone()], &mut emitted, &mut left, visit)? { break; }
                     // Read whole: its groups are counted.
                     let _ = counts[index].set(emitted - first);
                 }
@@ -236,9 +198,7 @@ impl Groups {
     fn counts(&self) -> StorageResult<Vec<usize>> {
         let Self::Merged { dense, runs, ranges, counts } = self else { return Ok(Vec::new()) };
         on_threads(ranges.len(), &|index| {
-            if let Some(count) = counts[index].get() {
-                return Ok(*count);
-            }
+            if let Some(count) = counts[index].get() { return Ok(*count); }
             let (mut dense, mut emitted, mut left) = (dense.empty_like(), 0, usize::MAX);
             merge_blocks(&mut dense, &runs[ranges[index].clone()], &mut emitted, &mut left, &mut |_, _, _| Ok(true)).map_err(storage_engine_error)?;
             Ok(*counts[index].get_or_init(|| emitted))
@@ -259,10 +219,7 @@ impl Groups {
             let Some(ordinal) = (first..=groups).step_by(1 << 16).find(|ordinal| crate::query::group_row_id(*ordinal) == *id) else { return Ok(None) };
             let position = (ordinal - 1) as usize;
             let (mut part, mut at) = (0, position);
-            while at >= parts[part].order.len() {
-                at -= parts[part].order.len();
-                part += 1;
-            }
+            while at >= parts[part].order.len() { at -= parts[part].order.len(); part += 1; }
             let part = &parts[part];
             let key = |group: u32, field: usize| part.key(group, field);
             return Self::stored(part.view(&key).row(part.order(true)[at])?, position).map(Some);
@@ -278,11 +235,7 @@ impl Groups {
     /// The rows of a scan under `options`, in its order.
     fn scan_each(&self, options: ScanOptions, visitor: &mut dyn FnMut(StoredDocument) -> StorageResult<bool>) -> StorageResult<()> {
         self.each_block(options, true, &mut |view, groups, at| {
-            for (group, position) in groups.iter().zip(at) {
-                if !visitor(Self::stored(view.row(*group)?, *position)?)? {
-                    return Ok(false);
-                }
-            }
+            for (group, position) in groups.iter().zip(at) { if !visitor(Self::stored(view.row(*group)?, *position)?)? { return Ok(false); } }
             Ok(true)
         })
     }
@@ -301,12 +254,7 @@ impl Groups {
                 owned.clear();
                 built.push(match source.and_then(|source| view.column(groups, source)) {
                     Some(column) => Some(column),
-                    None => {
-                        for group in groups {
-                            owned.push(view.cell(*group, path)?);
-                        }
-                        None
-                    }
+                    None => { for group in groups { owned.push(view.cell(*group, path)?); } None }
                 });
             }
             let built = built.into_iter().zip(&owned).map(|(built, owned)| built.unwrap_or_else(|| Built::Refs(owned.iter().map(|cell| cell.as_ref().map(ProjectedValueRef::borrowed)).collect()))).collect::<Vec<_>>();
@@ -332,14 +280,10 @@ fn merge_blocks(dense: &mut crate::query::DenseGroups, runs: &[SpillRun], emitte
             let more = { let key = |group: u32, field: usize| dense.key(group, field).map(Cow::Borrowed); visit(&View { dense, key: &key }, &groups, &positions)? };
             dense.clear();
             positions.clear();
-            if !more {
-                return Ok(false);
-            }
+            if !more { return Ok(false); }
         }
         let Some(index) = next else { return Ok(true) };
-        if starts && *left == 0 {
-            return Ok(false);
-        }
+        if starts && *left == 0 { return Ok(false); }
         let cursor = &mut cursors[index];
         if starts {
             let values = crate::query::DenseGroups::key_values(&cursor.key).map_err(|error| StorageError::backend(error.to_string()))?.unwrap_or_default();
@@ -355,13 +299,7 @@ fn merge_blocks(dense: &mut crate::query::DenseGroups, runs: &[SpillRun], emitte
 }
 
 /// One column of a block of groups.
-enum Built<'g> {
-    Refs(Vec<Option<ProjectedValueRef<'g>>>),
-    Signed(Vec<i64>),
-    Unsigned(Vec<u64>),
-    Floats(Vec<f64>),
-    Strings(Vec<&'g str>),
-}
+enum Built<'g> { Refs(Vec<Option<ProjectedValueRef<'g>>>), Signed(Vec<i64>), Unsigned(Vec<u64>), Floats(Vec<f64>), Strings(Vec<&'g str>) }
 
 impl<'g> Built<'g> {
     /// `refs` as one typed column when every row holds a value of the same kind.
@@ -389,10 +327,7 @@ impl<'g> Built<'g> {
 }
 
 /// The store with the groups as one more collection, [`GROUPS`].
-pub(super) struct GroupedStorage {
-    pub(super) store: Arc<dyn StorageEngine>,
-    pub(super) groups: Groups,
-}
+pub(super) struct GroupedStorage { pub(super) store: Arc<dyn StorageEngine>, pub(super) groups: Groups }
 
 impl StorageEngine for GroupedStorage {
     fn read(&self) -> StorageResult<Box<dyn StorageRead + '_>> {
@@ -421,9 +356,7 @@ impl StorageRead for GroupRead<'_> {
                 row.clear();
                 row.extend(block.columns.iter().map(|column| column.get(index)));
                 let (id, version) = block.ids[index];
-                if !visitor(id, version, &row)? {
-                    return Ok(false);
-                }
+                if !visitor(id, version, &row)? { return Ok(false); }
             }
             Ok(true)
         })
@@ -440,11 +373,7 @@ impl StorageRead for GroupRead<'_> {
 
 /// The store's read `current` with the groups as [`GROUPS`]; shared by the workers of a parallel scan when the
 /// store's read is.
-struct GroupedRead<'a, R: StorageRead + ?Sized = dyn StorageRead + 'a> {
-    current: Box<R>,
-    groups: GroupRead<'a>,
-    collection: CollectionId,
-}
+struct GroupedRead<'a, R: StorageRead + ?Sized = dyn StorageRead + 'a> { current: Box<R>, groups: GroupRead<'a>, collection: CollectionId }
 
 impl<R: StorageRead + ?Sized> fmt::Debug for GroupedRead<'_, R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.debug_struct("GroupedRead").field("groups", &self.groups).finish_non_exhaustive() }

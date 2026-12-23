@@ -13,30 +13,15 @@ use crate::model::{Document, Value};
 use crate::storage::DocumentId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Lag,
-    Lead,
-    CumSum,
-    First,
-    Last,
-    RowNumber,
-}
+enum Kind { Lag, Lead, CumSum, First, Last, RowNumber }
 
 #[derive(Clone, Debug)]
-struct Function {
-    kind: Kind,
-    source: Option<ExpressionFieldPath>,
-    offset: usize,
-    alias: Vec<String>,
-}
+struct Function { kind: Kind, source: Option<ExpressionFieldPath>, offset: usize, alias: Vec<String> }
 
 /// A `window` stage as the planner writes it: `<partition field>, … |
 /// <function> [<field>] [<offset>] as <alias>, …`.
 #[derive(Clone, Debug)]
-pub struct WindowSpec {
-    partition: Vec<SortKey>,
-    functions: Vec<Function>,
-}
+pub struct WindowSpec { partition: Vec<SortKey>, functions: Vec<Function> }
 
 impl WindowSpec {
     pub fn parse(arguments: &str) -> ExecutionResult<Self> {
@@ -67,9 +52,7 @@ impl WindowSpec {
         Ok(Self { partition, functions })
     }
 
-    pub(crate) fn same_partition(&self, left: &ExecutionRow, right: &ExecutionRow) -> ExecutionResult<bool> {
-        same_partition(&self.partition, left, right)
-    }
+    pub(crate) fn same_partition(&self, left: &ExecutionRow, right: &ExecutionRow) -> ExecutionResult<bool> { same_partition(&self.partition, left, right) }
 
     /// Adds every function's value to the rows of one partition, in order;
     /// a function reads the fields the previous ones added.
@@ -93,9 +76,7 @@ impl WindowSpec {
                     }).collect::<ExecutionResult<Vec<_>>>()?
                 }
             };
-            for (row, value) in rows.iter_mut().zip(values) {
-                insert_path(row.document_mut(), &function.alias, value);
-            }
+            for (row, value) in rows.iter_mut().zip(values) { insert_path(row.document_mut(), &function.alias, value); }
         }
         Ok(())
     }
@@ -105,9 +86,7 @@ impl WindowSpec {
 /// `sort` before compares them (`1` and `1.0` too).
 fn same_partition(keys: &[SortKey], left: &ExecutionRow, right: &ExecutionRow) -> ExecutionResult<bool> {
     for key in keys {
-        if compare_sort_values(path_value(left.document(), &key.field), path_value(right.document(), &key.field), key)?.is_ne() {
-            return Ok(false);
-        }
+        if compare_sort_values(path_value(left.document(), &key.field), path_value(right.document(), &key.field), key)?.is_ne() { return Ok(false); }
     }
     Ok(true)
 }
@@ -121,12 +100,7 @@ const FILL_NAMESPACE: u64 = 0x0000_6669_6c6c;
 /// `start`, `start + step`, … up to `end` that no row holds, made of the
 /// partition fields, the grid value and the `with` values.
 #[derive(Clone, Debug)]
-pub struct FillSpec {
-    field: SortKey,
-    grid: Vec<Value>,
-    partition: Vec<SortKey>,
-    defaults: Vec<(Vec<String>, Value)>,
-}
+pub struct FillSpec { field: SortKey, grid: Vec<Value>, partition: Vec<SortKey>, defaults: Vec<(Vec<String>, Value)> }
 
 impl FillSpec {
     pub fn parse(arguments: &str) -> Result<Self, String> {
@@ -149,13 +123,9 @@ impl FillSpec {
 
     /// The fields the `sort` before orders by: the partition, then the field.
     #[must_use]
-    pub fn sort_fields(&self) -> Vec<&ExpressionFieldPath> {
-        self.partition.iter().chain([&self.field]).map(SortKey::field).collect()
-    }
+    pub fn sort_fields(&self) -> Vec<&ExpressionFieldPath> { self.partition.iter().chain([&self.field]).map(SortKey::field).collect() }
 
-    pub(crate) fn same_partition(&self, left: &ExecutionRow, right: &ExecutionRow) -> ExecutionResult<bool> {
-        same_partition(&self.partition, left, right)
-    }
+    pub(crate) fn same_partition(&self, left: &ExecutionRow, right: &ExecutionRow) -> ExecutionResult<bool> { same_partition(&self.partition, left, right) }
 
     /// Emits the rows the grid misses from `next` up to `row`'s value (to
     /// the end without `row`), the partition's fields read from `template`;
@@ -164,13 +134,9 @@ impl FillSpec {
         let value = row.map(|row| path_value(row.document(), &self.field.field));
         while let Some(grid) = self.grid.get(next) {
             let ordering = value.map_or(Ok(std::cmp::Ordering::Less), |value| compare_sort_values(Some(grid), value, &self.field))?;
-            if ordering.is_gt() {
-                break;
-            }
+            if ordering.is_gt() { break; }
             next += 1;
-            if ordering.is_eq() {
-                break;
-            }
+            if ordering.is_eq() { break; }
             let mut document = Document::new();
             for key in &self.partition {
                 if let Some(value) = path_value(template.document(), &key.field) {
@@ -178,9 +144,7 @@ impl FillSpec {
                 }
             }
             insert_path(&mut document, &self.field.field.iter().collect::<Vec<_>>(), grid.clone());
-            for (field, value) in &self.defaults {
-                insert_path(&mut document, field, value.clone());
-            }
+            for (field, value) in &self.defaults { insert_path(&mut document, field, value.clone()); }
             *generated += 1;
             emit(ExecutionRow::synthetic(SyntheticDocument::new(DocumentId::synthetic(FILL_NAMESPACE, *generated), Arc::new(document))))?;
         }
@@ -198,17 +162,11 @@ fn grid(start: &Value, end: &Value, step: &Value) -> Result<Vec<Value>, String> 
         (Value::Number(start), Value::Number(end), Value::Number(step)) => {
             let (start, end, step) = (start.to_f64(), end.to_f64(), step.to_f64());
             let integers = [start, step].iter().all(|value| value.fract() == 0.0);
-            if step.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-                return Err("a fill step must be positive".to_owned());
-            }
+            if step.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) { return Err("a fill step must be positive".to_owned()); }
             for index in 0.. {
                 let value = start + step * f64::from(index);
-                if value > end {
-                    break;
-                }
-                if grid.len() == FILL_GRID_LIMIT {
-                    return Err(too_long());
-                }
+                if value > end { break; }
+                if grid.len() == FILL_GRID_LIMIT { return Err(too_long()); }
                 grid.push(if integers { Value::signed(value as i64) } else { Value::float(value).map_err(|error| error.to_string())? });
             }
         }
@@ -230,12 +188,8 @@ fn grid(start: &Value, end: &Value, step: &Value) -> Result<Vec<Value>, String> 
             };
             for index in 0.. {
                 let millis = dates::add(first, index, unit)?;
-                if millis > last {
-                    break;
-                }
-                if grid.len() == FILL_GRID_LIMIT {
-                    return Err(too_long());
-                }
+                if millis > last { break; }
+                if grid.len() == FILL_GRID_LIMIT { return Err(too_long()); }
                 grid.push(written(millis)?);
             }
         }

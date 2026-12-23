@@ -37,10 +37,7 @@ impl Delta {
     }
 
     pub(super) fn insert(&mut self, key: u128, row: DeltaRow) {
-        if self.settled.contains_key(&key) {
-            Arc::make_mut(&mut self.settled).insert(key, row);
-            return;
-        }
+        if self.settled.contains_key(&key) { Arc::make_mut(&mut self.settled).insert(key, row); return; }
         Arc::make_mut(&mut self.recent).insert(key, row);
         if self.recent.len() > RECENT {
             let recent = std::mem::take(&mut self.recent);

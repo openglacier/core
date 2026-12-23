@@ -85,8 +85,7 @@ impl MailService {
         if credentials.is_some() && security == Security::Plain { return Err(fail("mail.config", "OGD_MAIL_USER needs smtps:// or smtp:// (STARTTLS): credentials never travel in clear")); }
         let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         let tls = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions().map_err(|error| fail("mail.config", error.to_string()))?
-            .with_root_certificates(roots).with_no_client_auth();
+            .with_safe_default_protocol_versions().map_err(|error| fail("mail.config", error.to_string()))?.with_root_certificates(roots).with_no_client_auth();
         Ok(Self { security, host: host.trim_matches(['[', ']']).to_owned(), port, credentials, from, timeout, tls: Arc::new(tls) })
     }
 
@@ -118,9 +117,7 @@ impl MailService {
                 session.command("AUTH LOGIN", b'3', "mail.auth")?;
                 session.command(&encode_base64(user.as_bytes()), b'3', "mail.auth")?;
                 session.command(&encode_base64(password.as_bytes()), b'2', "mail.auth")?;
-            } else if mechanisms.is_empty() {
-                return Err(fail("mail.auth", format!("{} offers no authentication", self.host)));
-            } else {
+            } else if mechanisms.is_empty() { return Err(fail("mail.auth", format!("{} offers no authentication", self.host))); } else {
                 return Err(fail("mail.auth", format!("{} offers AUTH {} only; PLAIN and LOGIN are supported", self.host, mechanisms.join(" "))));
             }
         }
@@ -165,10 +162,7 @@ impl MailService {
 
 fn push_part(message: &mut String, kind: &str, body: &str) {
     *message += &format!("Content-Type: {kind}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n");
-    for line in encode_base64(body.as_bytes()).as_bytes().chunks(76) {
-        *message += std::str::from_utf8(line).expect("base64 is ASCII");
-        *message += "\r\n";
-    }
+    for line in encode_base64(body.as_bytes()).as_bytes().chunks(76) { *message += std::str::from_utf8(line).expect("base64 is ASCII"); *message += "\r\n"; }
 }
 
 /// RFC 2047 encoded words of at most 45 bytes of UTF-8 each (60 base64 characters).
@@ -176,9 +170,7 @@ fn encode_header(value: &str) -> String {
     if value.is_ascii() { return value.to_owned(); }
     let mut words = Vec::new();
     let mut start = 0;
-    for (index, character) in value.char_indices() {
-        if index + character.len_utf8() - start > 45 { words.push(&value[start..index]); start = index; }
-    }
+    for (index, character) in value.char_indices() { if index + character.len_utf8() - start > 45 { words.push(&value[start..index]); start = index; } }
     words.push(&value[start..]);
     words.iter().map(|word| format!("=?UTF-8?B?{}?=", encode_base64(word.as_bytes()))).collect::<Vec<_>>().join("\r\n ")
 }
@@ -211,20 +203,15 @@ impl Write for Stream {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         match self { Self::Plain(stream) => stream.write(buffer), Self::Tls(stream) => stream.write(buffer) }
     }
-    fn flush(&mut self) -> io::Result<()> {
-        match self { Self::Plain(stream) => stream.flush(), Self::Tls(stream) => stream.flush() }
-    }
+    fn flush(&mut self) -> io::Result<()> { match self { Self::Plain(stream) => stream.flush(), Self::Tls(stream) => stream.flush() } }
 }
 
 /// The mechanisms of the `AUTH` extension in an EHLO reply (`250-AUTH LOGIN XOAUTH2`, or the
 /// older `250-AUTH=LOGIN`), upper-cased.
 fn auth_mechanisms(capabilities: &str) -> Vec<String> {
-    capabilities.lines()
-        .filter_map(|line| line.get(4..))
+    capabilities.lines().filter_map(|line| line.get(4..))
         .filter_map(|extension| extension.get(..5).filter(|keyword| keyword.eq_ignore_ascii_case("AUTH ") || keyword.eq_ignore_ascii_case("AUTH=")).map(|_| &extension[5..]))
-        .flat_map(str::split_whitespace)
-        .map(str::to_ascii_uppercase)
-        .collect()
+        .flat_map(str::split_whitespace).map(str::to_ascii_uppercase).collect()
 }
 
 struct Session { stream: BufReader<Stream> }

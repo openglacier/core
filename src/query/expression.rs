@@ -22,26 +22,17 @@ impl Expression {
     /// Creates an expression.
     #[must_use]
     #[inline]
-    pub const fn new(kind: ExpressionKind, span: Span) -> Self {
-        Self { kind, span, constant: None }
-    }
+    pub const fn new(kind: ExpressionKind, span: Span) -> Self { Self { kind, span, constant: None } }
 
     /// The resolved function of a call node.
     #[must_use]
     #[inline]
-    pub const fn function(&self) -> Option<super::Function> {
-        match &self.kind {
-            ExpressionKind::Call { function, .. } => Some(*function),
-            _ => None,
-        }
-    }
+    pub const fn function(&self) -> Option<super::Function> { match &self.kind { ExpressionKind::Call { function, .. } => Some(*function), _ => None } }
 
     /// The node's precomputed value, when it is constant.
     #[must_use]
     #[inline]
-    pub const fn constant(&self) -> Option<&crate::Value> {
-        self.constant.as_ref()
-    }
+    pub const fn constant(&self) -> Option<&crate::Value> { self.constant.as_ref() }
 
     /// Precomputes the value of every constant subtree: literals, arrays and
     /// objects of constants, operators and deterministic functions over
@@ -50,32 +41,16 @@ impl Expression {
     /// node is constant.
     fn fold_constants(&mut self) -> bool {
         // Every item is folded, even after a non-constant one.
-        let fold_all = |items: &mut [Self]| {
-            let mut all = true;
-            for item in items {
-                all &= item.fold_constants();
-            }
-            all
-        };
+        let fold_all = |items: &mut [Self]| { let mut all = true; for item in items { all &= item.fold_constants(); } all };
         let children_constant = match &mut self.kind {
             ExpressionKind::Literal(_) => true,
             ExpressionKind::Field(_) => false,
             ExpressionKind::Unary { operand, .. } | ExpressionKind::Group(operand) => operand.fold_constants(),
-            ExpressionKind::Binary { left, right, .. } => {
-                let left = left.fold_constants();
-                right.fold_constants() && left
-            }
+            ExpressionKind::Binary { left, right, .. } => { let left = left.fold_constants(); right.fold_constants() && left }
             ExpressionKind::Array(items) => fold_all(items),
-            ExpressionKind::Call { function, arguments } => {
-                let volatile = super::eval::is_volatile(*function);
-                fold_all(arguments) && !volatile
-            }
+            ExpressionKind::Call { function, arguments } => { let volatile = super::eval::is_volatile(*function); fold_all(arguments) && !volatile }
         };
-        if children_constant {
-            self.constant = super::eval::evaluate_constant(self);
-        } else if let Some(chosen) = self.chosen_branch() {
-            *self = chosen;
-        }
+        if children_constant { self.constant = super::eval::evaluate_constant(self); } else if let Some(chosen) = self.chosen_branch() { *self = chosen; }
         self.constant.is_some()
     }
 
@@ -115,11 +90,7 @@ impl Expression {
     /// This expression with every field it reads made optional (`a` reads
     /// as `a?`): a missing field reads as `null` instead of failing.
     #[must_use]
-    pub(crate) fn with_optional_fields(&self) -> Self {
-        let mut copy = self.clone();
-        copy.make_fields_optional();
-        copy
-    }
+    pub(crate) fn with_optional_fields(&self) -> Self { let mut copy = self.clone(); copy.make_fields_optional(); copy }
 
     fn make_fields_optional(&mut self) {
         match &mut self.kind {
@@ -129,73 +100,36 @@ impl Expression {
             }
             ExpressionKind::Call { function: super::Function::Optional, .. } | ExpressionKind::Literal(_) => {}
             ExpressionKind::Unary { operand, .. } | ExpressionKind::Group(operand) => operand.make_fields_optional(),
-            ExpressionKind::Binary { left, right, .. } => {
-                left.make_fields_optional();
-                right.make_fields_optional();
-            }
+            ExpressionKind::Binary { left, right, .. } => { left.make_fields_optional(); right.make_fields_optional(); }
             ExpressionKind::Array(items) | ExpressionKind::Call { arguments: items, .. } => items.iter_mut().for_each(Self::make_fields_optional),
         }
     }
 
     /// Creates a literal expression.
     #[must_use]
-    pub const fn literal(literal: Literal, span: Span) -> Self {
-        Self::new(ExpressionKind::Literal(literal), span)
-    }
+    pub const fn literal(literal: Literal, span: Span) -> Self { Self::new(ExpressionKind::Literal(literal), span) }
 
     /// Creates a unary expression.
     #[must_use]
-    pub fn unary(operator: UnaryOperator, operand: Self, span: Span) -> Self {
-        Self::new(
-            ExpressionKind::Unary {
-                operator,
-                operand: Box::new(operand),
-            },
-            span,
-        )
-    }
+    pub fn unary(operator: UnaryOperator, operand: Self, span: Span) -> Self { Self::new(ExpressionKind::Unary { operator, operand: Box::new(operand) }, span) }
 
     /// Creates a binary expression.
     #[must_use]
-    pub fn binary(
-        left: Self,
-        operator: BinaryOperator,
-        right: Self,
-        span: Span,
-    ) -> Self {
-        Self::new(
-            ExpressionKind::Binary {
-                left: Box::new(left),
-                operator,
-                right: Box::new(right),
-            },
-            span,
-        )
+    pub fn binary(left: Self, operator: BinaryOperator, right: Self, span: Span) -> Self {
+        Self::new(ExpressionKind::Binary { left: Box::new(left), operator, right: Box::new(right) }, span)
     }
 
     /// Returns the expression kind.
     #[must_use]
-    pub const fn kind(&self) -> &ExpressionKind {
-        &self.kind
-    }
+    pub const fn kind(&self) -> &ExpressionKind { &self.kind }
 
     /// Returns the expression as a literal when applicable.
     #[must_use]
-    pub const fn as_literal(&self) -> Option<&Literal> {
-        match &self.kind {
-            ExpressionKind::Literal(literal) => Some(literal),
-            _ => None,
-        }
-    }
+    pub const fn as_literal(&self) -> Option<&Literal> { match &self.kind { ExpressionKind::Literal(literal) => Some(literal), _ => None } }
 
     /// Returns the expression as a field reference when applicable.
     #[must_use]
-    pub const fn as_field(&self) -> Option<&ExpressionFieldPath> {
-        match &self.kind {
-            ExpressionKind::Field(path) => Some(path),
-            _ => None,
-        }
-    }
+    pub const fn as_field(&self) -> Option<&ExpressionFieldPath> { match &self.kind { ExpressionKind::Field(path) => Some(path), _ => None } }
 
     /// The field this node reads, and whether it reads it optionally (`a?`: missing reads as `null`).
     #[must_use]
@@ -209,27 +143,16 @@ impl Expression {
 
     /// Returns whether this node is a field reference.
     #[must_use]
-    pub const fn is_field(&self) -> bool {
-        matches!(self.kind, ExpressionKind::Field(_))
-    }
+    pub const fn is_field(&self) -> bool { matches!(self.kind, ExpressionKind::Field(_)) }
 
     /// Returns whether this node is a binary expression.
     #[must_use]
-    pub const fn is_binary(&self) -> bool {
-        matches!(self.kind, ExpressionKind::Binary { .. })
-    }
+    pub const fn is_binary(&self) -> bool { matches!(self.kind, ExpressionKind::Binary { .. }) }
 
     /// Returns the binary operands and operator when applicable.
     #[must_use]
     pub fn as_binary(&self) -> Option<(&Self, BinaryOperator, &Self)> {
-        match &self.kind {
-            ExpressionKind::Binary {
-                left,
-                operator,
-                right,
-            } => Some((left.as_ref(), *operator, right.as_ref())),
-            _ => None,
-        }
+        match &self.kind { ExpressionKind::Binary { left, operator, right } => Some((left.as_ref(), *operator, right.as_ref())), _ => None }
     }
 
     /// Removes all transparent parenthesized wrappers.
@@ -241,9 +164,7 @@ impl Expression {
     pub fn ungrouped(&self) -> &Self {
         let mut expression = self;
 
-        while let ExpressionKind::Group(inner) = expression.kind() {
-            expression = inner.as_ref();
-        }
+        while let ExpressionKind::Group(inner) = expression.kind() { expression = inner.as_ref(); }
 
         expression
     }
@@ -256,25 +177,11 @@ impl Expression {
         match &self.kind {
             ExpressionKind::Literal(literal) => ExpressionView::Literal(literal),
             ExpressionKind::Field(path) => ExpressionView::Field(path),
-            ExpressionKind::Unary { operator, operand } => ExpressionView::Unary {
-                operator: *operator,
-                operand: operand.as_ref(),
-            },
-            ExpressionKind::Binary {
-                left,
-                operator,
-                right,
-            } => ExpressionView::Binary {
-                left: left.as_ref(),
-                operator: *operator,
-                right: right.as_ref(),
-            },
+            ExpressionKind::Unary { operator, operand } => ExpressionView::Unary { operator: *operator, operand: operand.as_ref() },
+            ExpressionKind::Binary { left, operator, right } => ExpressionView::Binary { left: left.as_ref(), operator: *operator, right: right.as_ref() },
             ExpressionKind::Group(expression) => ExpressionView::Group(expression.as_ref()),
             ExpressionKind::Array(items) => ExpressionView::Array(items),
-            ExpressionKind::Call { function, arguments } => ExpressionView::Call {
-                function: function.as_str(),
-                arguments,
-            },
+            ExpressionKind::Call { function, arguments } => ExpressionView::Call { function: function.as_str(), arguments },
         }
     }
 
@@ -283,21 +190,14 @@ impl Expression {
         match &self.kind {
             ExpressionKind::Literal(_) | ExpressionKind::Field(_) => {}
             ExpressionKind::Unary { operand, .. } | ExpressionKind::Group(operand) => visit(operand),
-            ExpressionKind::Binary { left, right, .. } => {
-                visit(left);
-                visit(right);
-            }
-            ExpressionKind::Array(items) | ExpressionKind::Call { arguments: items, .. } => {
-                items.iter().for_each(visit);
-            }
+            ExpressionKind::Binary { left, right, .. } => { visit(left); visit(right); }
+            ExpressionKind::Array(items) | ExpressionKind::Call { arguments: items, .. } => { items.iter().for_each(visit); }
         }
     }
 
     /// Visits every field path referenced anywhere in the expression.
     pub fn for_each_field<'a>(&'a self, visit: &mut dyn FnMut(&'a ExpressionFieldPath)) {
-        if let ExpressionKind::Field(path) = &self.kind {
-            visit(path);
-        }
+        if let ExpressionKind::Field(path) = &self.kind { visit(path); }
         self.for_each_child(&mut |child| child.for_each_field(visit));
     }
 }
@@ -306,12 +206,7 @@ impl Expression {
 impl fmt::Display for Expression {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let list = |formatter: &mut fmt::Formatter<'_>, items: &[Self]| -> fmt::Result {
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    formatter.write_str(", ")?;
-                }
-                write!(formatter, "{item}")?;
-            }
+            for (index, item) in items.iter().enumerate() { if index > 0 { formatter.write_str(", ")?; } write!(formatter, "{item}")?; }
             Ok(())
         };
         match &self.kind {
@@ -324,27 +219,15 @@ impl fmt::Display for Expression {
             ExpressionKind::Unary { operator, operand } if operand.is_binary() => write!(formatter, "{operator}({operand})"),
             ExpressionKind::Unary { operator, operand } => write!(formatter, "{operator}{operand}"),
             ExpressionKind::Binary { left, operator, right } => {
-                let spelling = match operator {
-                    BinaryOperator::And => "and",
-                    BinaryOperator::Or => "or",
-                    other => other.as_str(),
-                };
+                let spelling = match operator { BinaryOperator::And => "and", BinaryOperator::Or => "or", other => other.as_str() };
                 write!(formatter, "{left} {spelling} {right}")
             }
             ExpressionKind::Group(inner) => write!(formatter, "({inner})"),
-            ExpressionKind::Array(items) => {
-                formatter.write_str("[")?;
-                list(formatter, items)?;
-                formatter.write_str("]")
-            }
+            ExpressionKind::Array(items) => { formatter.write_str("[")?; list(formatter, items)?; formatter.write_str("]") }
             ExpressionKind::Call { function: super::Function::Optional, arguments } if arguments.len() == 1 && arguments[0].is_field() => {
                 write!(formatter, "{}?", arguments[0])
             }
-            ExpressionKind::Call { function, arguments } => {
-                write!(formatter, "{function}(")?;
-                list(formatter, arguments)?;
-                formatter.write_str(")")
-            }
+            ExpressionKind::Call { function, arguments } => { write!(formatter, "{function}(")?; list(formatter, arguments)?; formatter.write_str(")") }
         }
     }
 }
@@ -360,17 +243,10 @@ pub enum ExpressionKind {
     Field(ExpressionFieldPath),
 
     /// Prefix unary expression.
-    Unary {
-        operator: UnaryOperator,
-        operand: Box<Expression>,
-    },
+    Unary { operator: UnaryOperator, operand: Box<Expression> },
 
     /// Infix binary expression.
-    Binary {
-        left: Box<Expression>,
-        operator: BinaryOperator,
-        right: Box<Expression>,
-    },
+    Binary { left: Box<Expression>, operator: BinaryOperator, right: Box<Expression> },
 
     /// Explicit parenthesized expression.
     ///
@@ -382,10 +258,7 @@ pub enum ExpressionKind {
     Array(Vec<Expression>),
 
     /// Function call: `round(price * qty, 2)`.
-    Call {
-        function: super::Function,
-        arguments: Vec<Expression>,
-    },
+    Call { function: super::Function, arguments: Vec<Expression> },
 }
 
 /// Borrowed structural view of an expression.
@@ -396,21 +269,11 @@ pub enum ExpressionKind {
 pub enum ExpressionView<'a> {
     Literal(&'a Literal),
     Field(&'a ExpressionFieldPath),
-    Unary {
-        operator: UnaryOperator,
-        operand: &'a Expression,
-    },
-    Binary {
-        left: &'a Expression,
-        operator: BinaryOperator,
-        right: &'a Expression,
-    },
+    Unary { operator: UnaryOperator, operand: &'a Expression },
+    Binary { left: &'a Expression, operator: BinaryOperator, right: &'a Expression },
     Group(&'a Expression),
     Array(&'a [Expression]),
-    Call {
-        function: &'a str,
-        arguments: &'a [Expression],
-    },
+    Call { function: &'a str, arguments: &'a [Expression] },
 }
 
 /// Expression literal.
@@ -438,9 +301,7 @@ pub enum Literal {
 /// Expression compilation can later validate and lower it into the kernel
 /// field-path representation.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExpressionFieldPath {
-    pub(crate) segments: Arc<[Arc<str>]>,
-}
+pub struct ExpressionFieldPath { pub(crate) segments: Arc<[Arc<str>]> }
 
 impl ExpressionFieldPath {
     /// Creates a validated expression field path.
@@ -448,86 +309,48 @@ impl ExpressionFieldPath {
     /// # Errors
     ///
     /// Returns an error when no segment is supplied or a segment is empty.
-    pub fn new<I, S>(segments: I) -> ExpressionResult<Self>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let segments = segments
-            .into_iter()
-            .enumerate()
-            .map(|(index, segment)| {
+    pub fn new<I, S>(segments: I) -> ExpressionResult<Self> where I: IntoIterator<Item = S>, S: AsRef<str> {
+        let segments = segments.into_iter().enumerate().map(|(index, segment)| {
                 let segment = segment.as_ref();
 
-                if segment.is_empty() {
-                    return Err(ExpressionError::EmptyFieldSegment { index });
-                }
+                if segment.is_empty() { return Err(ExpressionError::EmptyFieldSegment { index }); }
 
                 Ok(Arc::<str>::from(segment))
-            })
-            .collect::<ExpressionResult<Vec<_>>>()?;
+            }).collect::<ExpressionResult<Vec<_>>>()?;
 
-        if segments.is_empty() {
-            return Err(ExpressionError::EmptyFieldPath);
-        }
+        if segments.is_empty() { return Err(ExpressionError::EmptyFieldPath); }
 
-        Ok(Self {
-            segments: Arc::from(segments),
-        })
+        Ok(Self { segments: Arc::from(segments) })
     }
 
     /// Returns the number of segments.
     #[must_use]
     #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.segments.len()
-    }
+    pub(crate) fn len(&self) -> usize { self.segments.len() }
 
     /// Returns one segment.
     #[must_use]
-    pub fn segment(&self, index: usize) -> Option<&str> {
-        self.segments.get(index).map(AsRef::as_ref)
-    }
+    pub fn segment(&self, index: usize) -> Option<&str> { self.segments.get(index).map(AsRef::as_ref) }
 
     /// Returns the first segment.
     #[must_use]
-    pub fn first(&self) -> &str {
-        self.segments
-            .first()
-            .expect("validated field paths are never empty")
-            .as_ref()
-    }
+    pub fn first(&self) -> &str { self.segments.first().expect("validated field paths are never empty").as_ref() }
 
     /// [`Self::first`], shared: a document field of that name holds it without a copy.
     #[must_use]
-    pub fn first_shared(&self) -> &Arc<str> {
-        self.segments.first().expect("validated field paths are never empty")
-    }
+    pub fn first_shared(&self) -> &Arc<str> { self.segments.first().expect("validated field paths are never empty") }
 
     /// Returns the final segment.
     #[must_use]
-    pub fn last(&self) -> &str {
-        self.segments
-            .last()
-            .expect("validated field paths are never empty")
-            .as_ref()
-    }
+    pub fn last(&self) -> &str { self.segments.last().expect("validated field paths are never empty").as_ref() }
 
     /// Iterates over segments.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.segments.iter().map(AsRef::as_ref)
-    }
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> { self.segments.iter().map(AsRef::as_ref) }
 }
 
 impl fmt::Display for ExpressionFieldPath {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, segment) in self.segments.iter().enumerate() {
-            if index > 0 {
-                formatter.write_str(".")?;
-            }
-
-            formatter.write_str(segment)?;
-        }
+        for (index, segment) in self.segments.iter().enumerate() { if index > 0 { formatter.write_str(".")?; } formatter.write_str(segment)?; }
 
         Ok(())
     }
@@ -536,11 +359,7 @@ impl fmt::Display for ExpressionFieldPath {
 crate::helpers::named! {
 /// Prefix unary operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum UnaryOperator {
-    Not => "!",
-    Negate => "-",
-    Positive => "+",
-}
+pub enum UnaryOperator { Not => "!", Negate => "-", Positive => "+" }
 }
 
 crate::helpers::named! {
@@ -579,12 +398,7 @@ impl BinaryOperator {
             Self::Or => 1,
             Self::And => 2,
             Self::Equal | Self::NotEqual => 3,
-            Self::LessThan
-            | Self::LessThanOrEqual
-            | Self::GreaterThan
-            | Self::GreaterThanOrEqual
-            | Self::In
-            | Self::NotIn => 4,
+            Self::LessThan | Self::LessThanOrEqual | Self::GreaterThan | Self::GreaterThanOrEqual | Self::In | Self::NotIn => 4,
             Self::Add | Self::Subtract => 5,
             Self::Multiply | Self::Divide | Self::Remainder => 6,
         }
@@ -593,25 +407,12 @@ impl BinaryOperator {
     /// Returns whether this is a comparison operator.
     #[must_use]
     pub const fn is_comparison(self) -> bool {
-        matches!(
-            self,
-            Self::Equal
-                | Self::NotEqual
-                | Self::LessThan
-                | Self::LessThanOrEqual
-                | Self::GreaterThan
-                | Self::GreaterThanOrEqual
-        )
+        matches!(self, Self::Equal | Self::NotEqual | Self::LessThan | Self::LessThanOrEqual | Self::GreaterThan | Self::GreaterThanOrEqual)
     }
 
     /// Returns whether this is an arithmetic operator.
     #[must_use]
-    pub const fn is_arithmetic(self) -> bool {
-        matches!(
-            self,
-            Self::Add | Self::Subtract | Self::Multiply | Self::Divide | Self::Remainder
-        )
-    }
+    pub const fn is_arithmetic(self) -> bool { matches!(self, Self::Add | Self::Subtract | Self::Multiply | Self::Divide | Self::Remainder) }
 }
 
 /// Parses one complete expression.
@@ -628,12 +429,8 @@ pub fn parse_expression(source: &str) -> ExpressionResult<Expression> {
     if trimmed.starts_with('[') {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
             if value.is_array() {
-                let canonical =
-                    serde_json::to_string(&value).expect("parsed JSON value must serialize");
-                let mut expression = Expression::literal(
-                    Literal::Json(Arc::from(canonical)),
-                    Span::new(0, source.len()),
-                );
+                let canonical = serde_json::to_string(&value).expect("parsed JSON value must serialize");
+                let mut expression = Expression::literal(Literal::Json(Arc::from(canonical)), Span::new(0, source.len()));
                 expression.fold_constants();
                 return Ok(expression);
             }
@@ -658,14 +455,7 @@ impl<'source> ExpressionParser<'source> {
     /// Creates an expression parser.
     #[must_use]
     #[inline]
-    pub const fn new(source: &'source str) -> Self {
-        Self {
-            source,
-            tokens: Vec::new(),
-            next: 0,
-            current: ExpressionToken::end(0),
-        }
-    }
+    pub const fn new(source: &'source str) -> Self { Self { source, tokens: Vec::new(), next: 0, current: ExpressionToken::end(0) } }
 
     /// Parses one complete expression.
     ///
@@ -676,9 +466,7 @@ impl<'source> ExpressionParser<'source> {
         self.tokens = expression_tokens(self.source)?;
         self.advance()?;
 
-        if self.current.kind == ExpressionTokenKind::End {
-            return Err(ExpressionError::EmptyExpression);
-        }
+        if self.current.kind == ExpressionTokenKind::End { return Err(ExpressionError::EmptyExpression); }
 
         let expression = self.parse_precedence(1)?;
 
@@ -703,34 +491,21 @@ impl<'source> ExpressionParser<'source> {
             let operator = match binary_operator(self.current.kind) {
                 Some(operator) => operator,
                 // `not in` and `not between` are the only infix uses of `not`.
-                None if self.current.kind == ExpressionTokenKind::Bang && self.next_is(ExpressionTokenKind::In) => {
-                    BinaryOperator::NotIn
-                }
+                None if self.current.kind == ExpressionTokenKind::Bang && self.next_is(ExpressionTokenKind::In) => { BinaryOperator::NotIn }
                 None => break,
             };
 
             let precedence = operator.precedence();
 
-            if precedence < minimum_precedence {
-                break;
-            }
+            if precedence < minimum_precedence { break; }
 
-            if operator == BinaryOperator::NotIn {
-                self.advance()?;
-            }
+            if operator == BinaryOperator::NotIn { self.advance()?; }
             self.advance()?;
 
             let right = self.parse_precedence(precedence + 1)?;
             let span = Span::new(left.span.start(), right.span.end());
 
-            left = Expression::new(
-                ExpressionKind::Binary {
-                    left: Box::new(left),
-                    operator,
-                    right: Box::new(right),
-                },
-                span,
-            );
+            left = Expression::new(ExpressionKind::Binary { left: Box::new(left), operator, right: Box::new(right) }, span);
         }
 
         Ok(left)
@@ -747,9 +522,7 @@ impl<'source> ExpressionParser<'source> {
             _ => None,
         };
 
-        let Some(operator) = operator else {
-            return self.parse_primary();
-        };
+        let Some(operator) = operator else { return self.parse_primary(); };
 
         let start = self.current.span.start();
 
@@ -758,9 +531,7 @@ impl<'source> ExpressionParser<'source> {
         // A sign directly applied to a numeric literal is part of the literal:
         // `-5` is the number -5, not a negation evaluated at runtime. Every
         // evaluator therefore accepts signed constants, including predicates.
-        if matches!(operator, UnaryOperator::Negate | UnaryOperator::Positive)
-            && self.current.kind == ExpressionTokenKind::Number
-        {
+        if matches!(operator, UnaryOperator::Negate | UnaryOperator::Positive) && self.current.kind == ExpressionTokenKind::Number {
             let span = Span::new(start, self.current.span.end());
             let digits = self.current.text(self.source);
             let text = if operator == UnaryOperator::Negate { format!("-{digits}") } else { digits.to_owned() };
@@ -771,28 +542,16 @@ impl<'source> ExpressionParser<'source> {
         // `not` binds looser than comparisons, like in SQL and Python:
         // `not city == "Berlin"` is `not (city == "Berlin")`, while
         // `not a and b` stays `(not a) and b`.
-        let operand = if operator == UnaryOperator::Not {
-            self.parse_precedence(BinaryOperator::Equal.precedence())?
-        } else {
-            self.parse_unary()?
-        };
+        let operand = if operator == UnaryOperator::Not { self.parse_precedence(BinaryOperator::Equal.precedence())? } else { self.parse_unary()? };
         let span = Span::new(start, operand.span.end());
 
-        Ok(Expression::new(
-            ExpressionKind::Unary {
-                operator,
-                operand: Box::new(operand),
-            },
-            span,
-        ))
+        Ok(Expression::new(ExpressionKind::Unary { operator, operand: Box::new(operand) }, span))
     }
 
     /// Parses `between low and high` after `value`, with the current token on
     /// `between` (or on `not` when `negated`). Desugars to `between(value, low, high)`.
     fn parse_between(&mut self, value: Expression, negated: bool) -> ExpressionResult<Expression> {
-        if negated {
-            self.advance()?;
-        }
+        if negated { self.advance()?; }
         self.advance()?;
         let low = self.parse_precedence(RELATIONAL_PRECEDENCE + 1)?;
         if self.current.kind != ExpressionTokenKind::AndAnd {
@@ -804,35 +563,20 @@ impl<'source> ExpressionParser<'source> {
         self.advance()?;
         let high = self.parse_precedence(RELATIONAL_PRECEDENCE + 1)?;
         let span = Span::new(value.span.start(), high.span.end());
-        let call = Expression::new(
-            ExpressionKind::Call { function: super::Function::Between, arguments: vec![value, low, high] },
-            span,
-        );
+        let call = Expression::new(ExpressionKind::Call { function: super::Function::Between, arguments: vec![value, low, high] }, span);
         Ok(if negated { Expression::unary(UnaryOperator::Not, call, span) } else { call })
     }
 
     fn parse_primary(&mut self) -> ExpressionResult<Expression> {
         match self.current.kind {
-            ExpressionTokenKind::Null => {
-                let span = self.current.span;
-
-                self.advance()?;
-
-                Ok(Expression::new(
-                    ExpressionKind::Literal(Literal::Null),
-                    span,
-                ))
-            }
+            ExpressionTokenKind::Null => { let span = self.current.span; self.advance()?; Ok(Expression::new(ExpressionKind::Literal(Literal::Null), span)) }
 
             ExpressionTokenKind::True => {
                 let span = self.current.span;
 
                 self.advance()?;
 
-                Ok(Expression::new(
-                    ExpressionKind::Literal(Literal::Bool(true)),
-                    span,
-                ))
+                Ok(Expression::new(ExpressionKind::Literal(Literal::Bool(true)), span))
             }
 
             ExpressionTokenKind::False => {
@@ -840,10 +584,7 @@ impl<'source> ExpressionParser<'source> {
 
                 self.advance()?;
 
-                Ok(Expression::new(
-                    ExpressionKind::Literal(Literal::Bool(false)),
-                    span,
-                ))
+                Ok(Expression::new(ExpressionKind::Literal(Literal::Bool(false)), span))
             }
 
             ExpressionTokenKind::Number => {
@@ -852,10 +593,7 @@ impl<'source> ExpressionParser<'source> {
 
                 self.advance()?;
 
-                Ok(Expression::new(
-                    ExpressionKind::Literal(Literal::Number(Arc::from(text))),
-                    span,
-                ))
+                Ok(Expression::new(ExpressionKind::Literal(Literal::Number(Arc::from(text))), span))
             }
 
             ExpressionTokenKind::String => {
@@ -864,10 +602,7 @@ impl<'source> ExpressionParser<'source> {
 
                 self.advance()?;
 
-                Ok(Expression::new(
-                    ExpressionKind::Literal(Literal::String(Arc::from(value))),
-                    span,
-                ))
+                Ok(Expression::new(ExpressionKind::Literal(Literal::String(Arc::from(value))), span))
             }
 
             ExpressionTokenKind::Identifier => self.parse_field(),
@@ -879,10 +614,8 @@ impl<'source> ExpressionParser<'source> {
             ExpressionTokenKind::Object => {
                 let span = self.current.span;
                 let text = self.current.text(self.source);
-                let canonical = serde_json::from_str::<serde_json::Value>(text)
-                    .ok()
-                    .filter(serde_json::Value::is_object)
-                    .map(|value| serde_json::to_string(&value).expect("parsed JSON value must serialize"))
+                let canonical = serde_json::from_str::<serde_json::Value>(text).ok()
+                    .filter(serde_json::Value::is_object).map(|value| serde_json::to_string(&value).expect("parsed JSON value must serialize"))
                     .ok_or_else(|| ExpressionError::UnexpectedToken { found: Arc::from(text), expected: "a JSON object with quoted keys" })?;
                 self.advance()?;
                 Ok(Expression::literal(Literal::Json(Arc::from(canonical)), span))
@@ -903,23 +636,15 @@ impl<'source> ExpressionParser<'source> {
 
         self.advance()?;
 
-        if self.current.kind == ExpressionTokenKind::LeftParen {
-            return self.parse_call(Arc::clone(&segments[0]), start);
-        }
+        if self.current.kind == ExpressionTokenKind::LeftParen { return self.parse_call(Arc::clone(&segments[0]), start); }
 
         // A `?` after any segment (`nick?`, `profile?.country`) makes the whole
         // path optional: a missing field reads as `null` instead of failing.
         let mut optional = false;
         loop {
-            if self.current.kind == ExpressionTokenKind::Question {
-                optional = true;
-                end = self.current.span.end();
-                self.advance()?;
-            }
+            if self.current.kind == ExpressionTokenKind::Question { optional = true; end = self.current.span.end(); self.advance()?; }
 
-            if self.current.kind != ExpressionTokenKind::Dot {
-                break;
-            }
+            if self.current.kind != ExpressionTokenKind::Dot { break; }
 
             self.advance()?;
 
@@ -934,17 +659,11 @@ impl<'source> ExpressionParser<'source> {
             self.advance()?;
         }
 
-        let path = ExpressionFieldPath {
-            segments: Arc::from(segments),
-        };
+        let path = ExpressionFieldPath { segments: Arc::from(segments) };
         let span = Span::new(start, end);
         let field = Expression::new(ExpressionKind::Field(path), span);
 
-        Ok(if optional {
-            Expression::new(ExpressionKind::Call { function: super::Function::Optional, arguments: vec![field] }, span)
-        } else {
-            field
-        })
+        Ok(if optional { Expression::new(ExpressionKind::Call { function: super::Function::Optional, arguments: vec![field] }, span) } else { field })
     }
 
     fn parse_group(&mut self) -> ExpressionResult<Expression> {
@@ -952,9 +671,7 @@ impl<'source> ExpressionParser<'source> {
 
         self.advance()?;
 
-        if self.current.kind == ExpressionTokenKind::RightParen {
-            return Err(ExpressionError::EmptyGroup);
-        }
+        if self.current.kind == ExpressionTokenKind::RightParen { return Err(ExpressionError::EmptyGroup); }
 
         let expression = self.parse_precedence(1)?;
 
@@ -966,18 +683,14 @@ impl<'source> ExpressionParser<'source> {
 
         self.advance()?;
 
-        Ok(Expression::new(
-            ExpressionKind::Group(Box::new(expression)),
-            Span::new(start, end),
-        ))
+        Ok(Expression::new(ExpressionKind::Group(Box::new(expression)), Span::new(start, end)))
     }
 
     /// Parses `name(arg, ...)`; the current token is the opening parenthesis.
     fn parse_call(&mut self, function: Arc<str>, start: usize) -> ExpressionResult<Expression> {
         self.advance()?;
         let (arguments, end) = self.parse_list(ExpressionTokenKind::RightParen, "',' or ')'")?;
-        let function = super::eval::check_call(&function, arguments.len())
-            .map_err(|message| ExpressionError::InvalidCall { message: Arc::from(message) })?;
+        let function = super::eval::check_call(&function, arguments.len()).map_err(|message| ExpressionError::InvalidCall { message: Arc::from(message) })?;
         Ok(Expression::new(ExpressionKind::Call { function, arguments }, Span::new(start, end)))
     }
 
@@ -993,13 +706,7 @@ impl<'source> ExpressionParser<'source> {
     fn parse_list(&mut self, close: ExpressionTokenKind, expected: &'static str) -> ExpressionResult<(Vec<Expression>, usize)> {
         let mut items = Vec::new();
         if self.current.kind != close {
-            loop {
-                items.push(self.parse_precedence(1)?);
-                if self.current.kind != ExpressionTokenKind::Comma {
-                    break;
-                }
-                self.advance()?;
-            }
+            loop { items.push(self.parse_precedence(1)?); if self.current.kind != ExpressionTokenKind::Comma { break; } self.advance()?; }
         }
         if self.current.kind != close {
             return Err(match self.current.kind {
@@ -1012,18 +719,12 @@ impl<'source> ExpressionParser<'source> {
         Ok((items, end))
     }
 
-    fn next_is(&self, kind: ExpressionTokenKind) -> bool {
-        self.tokens.get(self.next).is_some_and(|token| token.kind == kind)
-    }
+    fn next_is(&self, kind: ExpressionTokenKind) -> bool { self.tokens.get(self.next).is_some_and(|token| token.kind == kind) }
 
-    fn current_is_word(&self, word: &str) -> bool {
-        self.current.kind == ExpressionTokenKind::Identifier && self.current.text(self.source) == word
-    }
+    fn current_is_word(&self, word: &str) -> bool { self.current.kind == ExpressionTokenKind::Identifier && self.current.text(self.source) == word }
 
     fn next_is_word(&self, word: &str) -> bool {
-        self.tokens.get(self.next).is_some_and(|token| {
-            token.kind == ExpressionTokenKind::Identifier && token.text(self.source) == word
-        })
+        self.tokens.get(self.next).is_some_and(|token| { token.kind == ExpressionTokenKind::Identifier && token.text(self.source) == word })
     }
 
     fn advance(&mut self) -> ExpressionResult<()> {
@@ -1117,24 +818,15 @@ enum ExpressionTokenKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ExpressionToken {
-    kind: ExpressionTokenKind,
-    span: Span,
-}
+struct ExpressionToken { kind: ExpressionTokenKind, span: Span }
 
 impl ExpressionToken {
     #[inline]
-    const fn new(kind: ExpressionTokenKind, span: Span) -> Self {
-        Self { kind, span }
-    }
+    const fn new(kind: ExpressionTokenKind, span: Span) -> Self { Self { kind, span } }
 
-    const fn end(offset: usize) -> Self {
-        Self::new(ExpressionTokenKind::End, Span::at(offset))
-    }
+    const fn end(offset: usize) -> Self { Self::new(ExpressionTokenKind::End, Span::at(offset)) }
 
-    fn text(self, source: &str) -> &str {
-        source.get(self.span.start()..self.span.end()).unwrap_or("")
-    }
+    fn text(self, source: &str) -> &str { source.get(self.span.start()..self.span.end()).unwrap_or("") }
 }
 
 /// The tokens of an expression, read by the query lexer: signs and leading
@@ -1197,18 +889,11 @@ fn expression_tokens(source: &str) -> ExpressionResult<Vec<ExpressionToken>> {
             T::LeftBrace => {
                 let mut depth = 1_usize;
                 let end = loop {
-                    let Some(&inner) = tokens.get(index) else {
-                        return Err(ExpressionError::UnexpectedEnd { expected: "'}'" });
-                    };
+                    let Some(&inner) = tokens.get(index) else { return Err(ExpressionError::UnexpectedEnd { expected: "'}'" }); };
                     index += 1;
                     match inner.kind() {
                         T::LeftBrace => depth += 1,
-                        T::RightBrace => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break inner.span().end();
-                            }
-                        }
+                        T::RightBrace => { depth -= 1; if depth == 0 { break inner.span().end(); } }
                         T::End => return Err(ExpressionError::UnexpectedEnd { expected: "'}'" }),
                         _ => {}
                     }
@@ -1246,10 +931,7 @@ fn expression_tokens(source: &str) -> ExpressionResult<Vec<ExpressionToken>> {
 }
 
 fn decode_string_literal(source: &str) -> ExpressionResult<String> {
-    let inner = source
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .ok_or_else(|| ExpressionError::UnterminatedString)?;
+    let inner = source.strip_prefix('"').and_then(|value| value.strip_suffix('"')).ok_or_else(|| ExpressionError::UnterminatedString)?;
     super::syntax::unescape_string(inner).map_err(|character| ExpressionError::InvalidStringEscape { character })
 }
 
@@ -1282,89 +964,89 @@ impl std::error::Error for ExpressionError {}
 mod tests {
     impl super::BinaryOperator { pub(crate) const fn is_boolean(self) -> bool { matches!(self, Self::Or | Self::And) } }
     impl super::ExpressionError { pub(crate) const fn kind(&self) -> &Self { self } }
-    impl super::Literal { pub(crate) const fn as_bool(&self) -> Option<bool> { match self { Self::Bool(value) => Some(*value), Self::Null | Self::Number(_) | Self::String(_) | Self::Json(_) => None, } } }
+    impl super::Literal { pub(crate) const fn as_bool(&self) -> Option<bool> { match self { Self::Bool(value) => Some(*value), Self::Null | Self::Number(_) | Self::String(_) | Self::Json(_) => None } } }
     impl super::UnaryOperator { pub(crate) const fn is_boolean(self) -> bool { matches!(self, Self::Not) } pub(crate) const fn is_numeric(self) -> bool { matches!(self, Self::Negate | Self::Positive) } }
-    impl super::Literal { pub(crate) fn as_string(&self) -> Option<&str> { match self { Self::String(value) => Some(value.as_ref()), Self::Null | Self::Bool(_) | Self::Number(_) | Self::Json(_) => None, } } pub(crate) fn as_number_text(&self) -> Option<&str> { match self { Self::Number(value) => Some(value.as_ref()), Self::Null | Self::Bool(_) | Self::String(_) | Self::Json(_) => None, } } }
-    impl super::Expression { pub(crate) fn as_group(&self) -> Option<&Self> { match &self.kind { ExpressionKind::Group(expression) => Some(expression.as_ref()), _ => None, } } pub(crate) fn as_unary(&self) -> Option<(UnaryOperator, &Self)> { match &self.kind { ExpressionKind::Unary { operator, operand } => Some((*operator, operand.as_ref())), _ => None, } } }
+    impl super::Literal { pub(crate) fn as_string(&self) -> Option<&str> { match self { Self::String(value) => Some(value.as_ref()), Self::Null | Self::Bool(_) | Self::Number(_) | Self::Json(_) => None } } pub(crate) fn as_number_text(&self) -> Option<&str> { match self { Self::Number(value) => Some(value.as_ref()), Self::Null | Self::Bool(_) | Self::String(_) | Self::Json(_) => None } } }
+    impl super::Expression { pub(crate) fn as_group(&self) -> Option<&Self> { match &self.kind { ExpressionKind::Group(expression) => Some(expression.as_ref()), _ => None } } pub(crate) fn as_unary(&self) -> Option<(UnaryOperator, &Self)> { match &self.kind { ExpressionKind::Unary { operator, operand } => Some((*operator, operand.as_ref())), _ => None } } }
     use super::*;
 
-    #[test] fn parses_null_literal() { let expression = parse_expression("null").unwrap(); assert_eq!(expression.kind(), &ExpressionKind::Literal(Literal::Null),); assert_eq!(expression.span, Span::new(0, 4)); }
+    #[test] fn parses_null_literal() { let expression = parse_expression("null").unwrap(); assert_eq!(expression.kind(), &ExpressionKind::Literal(Literal::Null)); assert_eq!(expression.span, Span::new(0, 4)); }
 
-    #[test] fn parses_boolean_literals() { let true_expression = parse_expression("true").unwrap(); let false_expression = parse_expression("false").unwrap(); assert_eq!(true_expression.as_literal().unwrap().as_bool(), Some(true),); assert_eq!( false_expression.as_literal().unwrap().as_bool(), Some(false), ); }
+    #[test] fn parses_boolean_literals() { let true_expression = parse_expression("true").unwrap(); let false_expression = parse_expression("false").unwrap(); assert_eq!(true_expression.as_literal().unwrap().as_bool(), Some(true)); assert_eq!(false_expression.as_literal().unwrap().as_bool(), Some(false)); }
 
-    #[test] fn parses_integer_literal() { let expression = parse_expression("123").unwrap(); assert_eq!( expression.as_literal().unwrap().as_number_text(), Some("123"), ); }
+    #[test] fn parses_integer_literal() { let expression = parse_expression("123").unwrap(); assert_eq!(expression.as_literal().unwrap().as_number_text(), Some("123")); }
 
-    #[test] fn parses_decimal_literal() { let expression = parse_expression("12.50").unwrap(); assert_eq!( expression.as_literal().unwrap().as_number_text(), Some("12.50"), ); }
+    #[test] fn parses_decimal_literal() { let expression = parse_expression("12.50").unwrap(); assert_eq!(expression.as_literal().unwrap().as_number_text(), Some("12.50")); }
 
-    #[test] fn parses_leading_decimal_point() { let expression = parse_expression(".75").unwrap(); assert_eq!( expression.as_literal().unwrap().as_number_text(), Some(".75"), ); }
+    #[test] fn parses_leading_decimal_point() { let expression = parse_expression(".75").unwrap(); assert_eq!(expression.as_literal().unwrap().as_number_text(), Some(".75")); }
 
-    #[test] fn parses_exponent_literal() { let expression = parse_expression("1.5e-10").unwrap(); assert_eq!( expression.as_literal().unwrap().as_number_text(), Some("1.5e-10"), ); }
+    #[test] fn parses_exponent_literal() { let expression = parse_expression("1.5e-10").unwrap(); assert_eq!(expression.as_literal().unwrap().as_number_text(), Some("1.5e-10")); }
 
-    #[test] fn preserves_numeric_literal_spelling() { let first = parse_expression("1").unwrap(); let second = parse_expression("1.0").unwrap(); assert_ne!(first.as_literal(), second.as_literal(),); }
+    #[test] fn preserves_numeric_literal_spelling() { let first = parse_expression("1").unwrap(); let second = parse_expression("1.0").unwrap(); assert_ne!(first.as_literal(), second.as_literal()); }
 
-    #[test] fn parses_string_literal() { let expression = parse_expression(r#""hello""#).unwrap(); assert_eq!(expression.as_literal().unwrap().as_string(), Some("hello"),); }
+    #[test] fn parses_string_literal() { let expression = parse_expression(r#""hello""#).unwrap(); assert_eq!(expression.as_literal().unwrap().as_string(), Some("hello")); }
 
-    #[test] fn decodes_string_escapes() { let expression = parse_expression(r#""hello\n\"OG\"""#).unwrap(); assert_eq!( expression.as_literal().unwrap().as_string(), Some("hello\n\"OG\""), ); }
+    #[test] fn decodes_string_escapes() { let expression = parse_expression(r#""hello\n\"OG\"""#).unwrap(); assert_eq!(expression.as_literal().unwrap().as_string(), Some("hello\n\"OG\"")); }
 
     #[test] fn parses_field_reference() { let expression = parse_expression("country").unwrap(); let field = expression.as_field().unwrap(); assert_eq!(field.len(), 1); assert_eq!(field.first(), "country"); assert_eq!(field.last(), "country"); }
 
-    #[test] fn parses_nested_field_reference() { let expression = parse_expression("user.address.city").unwrap(); let field = expression.as_field().unwrap(); assert_eq!(field.len(), 3); assert_eq!( field.iter().collect::<Vec<_>>(), vec!["user", "address", "city"], ); assert_eq!(field.to_string(), "user.address.city",); }
+    #[test] fn parses_nested_field_reference() { let expression = parse_expression("user.address.city").unwrap(); let field = expression.as_field().unwrap(); assert_eq!(field.len(), 3); assert_eq!(field.iter().collect::<Vec<_>>(), vec!["user", "address", "city"]); assert_eq!(field.to_string(), "user.address.city"); }
 
     #[test] fn parses_unicode_field_reference() { let expression = parse_expression("utilisateur.adresse.ville").unwrap(); let field = expression.as_field().unwrap(); assert_eq!(field.len(), 3); }
 
-    #[test] fn parses_unary_not() { let expression = parse_expression("!active").unwrap(); let ExpressionKind::Unary { operator, operand } = expression.kind() else { panic!("expected unary expression"); }; assert_eq!(*operator, UnaryOperator::Not); assert_eq!(operand.as_field().unwrap().first(), "active",); }
+    #[test] fn parses_unary_not() { let expression = parse_expression("!active").unwrap(); let ExpressionKind::Unary { operator, operand } = expression.kind() else { panic!("expected unary expression"); }; assert_eq!(*operator, UnaryOperator::Not); assert_eq!(operand.as_field().unwrap().first(), "active"); }
 
     #[test] fn parses_unary_negation() { let expression = parse_expression("-age").unwrap(); let ExpressionKind::Unary { operator, operand } = expression.kind() else { panic!("expected unary expression"); }; assert_eq!(*operator, UnaryOperator::Negate); assert_eq!(operand.as_field().unwrap().first(), "age"); }
     #[test] fn folds_signed_numeric_literals() { let negative = parse_expression("-18").unwrap(); assert_eq!(negative.as_literal().unwrap().as_number_text(), Some("-18")); assert_eq!(negative.span, Span::new(0, 3)); let positive = parse_expression("+2.5").unwrap(); assert_eq!(positive.as_literal().unwrap().as_number_text(), Some("2.5")); let ExpressionKind::Binary { right, .. } = parse_expression("age > -1").unwrap().kind().clone() else { panic!("expected comparison"); }; assert_eq!(right.as_literal().unwrap().as_number_text(), Some("-1")); let ExpressionKind::Binary { operator, .. } = parse_expression("a - 1").unwrap().kind().clone() else { panic!("expected subtraction"); }; assert_eq!(operator, BinaryOperator::Subtract); }
 
-    #[test] fn parses_comparison() { let expression = parse_expression("age >= 18").unwrap(); let ExpressionKind::Binary { left, operator, right, } = expression.kind() else { panic!("expected binary expression"); }; assert_eq!(*operator, BinaryOperator::GreaterThanOrEqual,); assert_eq!(left.as_field().unwrap().first(), "age",); assert_eq!(right.as_literal().unwrap().as_number_text(), Some("18"),); }
+    #[test] fn parses_comparison() { let expression = parse_expression("age >= 18").unwrap(); let ExpressionKind::Binary { left, operator, right } = expression.kind() else { panic!("expected binary expression"); }; assert_eq!(*operator, BinaryOperator::GreaterThanOrEqual); assert_eq!(left.as_field().unwrap().first(), "age"); assert_eq!(right.as_literal().unwrap().as_number_text(), Some("18")); }
 
-    #[test] fn multiplication_has_higher_precedence_than_addition() { let expression = parse_expression("1 + 2 * 3").unwrap(); let ExpressionKind::Binary { left, operator, right, } = expression.kind() else { panic!("expected addition"); }; assert_eq!(*operator, BinaryOperator::Add); assert!(matches!(left.kind(), ExpressionKind::Literal(_))); let ExpressionKind::Binary { operator, .. } = right.kind() else { panic!("expected multiplication"); }; assert_eq!(*operator, BinaryOperator::Multiply,); }
+    #[test] fn multiplication_has_higher_precedence_than_addition() { let expression = parse_expression("1 + 2 * 3").unwrap(); let ExpressionKind::Binary { left, operator, right } = expression.kind() else { panic!("expected addition"); }; assert_eq!(*operator, BinaryOperator::Add); assert!(matches!(left.kind(), ExpressionKind::Literal(_))); let ExpressionKind::Binary { operator, .. } = right.kind() else { panic!("expected multiplication"); }; assert_eq!(*operator, BinaryOperator::Multiply); }
 
-    #[test] fn comparison_has_higher_precedence_than_and() { let expression = parse_expression("age >= 18 && active == true").unwrap(); let ExpressionKind::Binary { left, operator, right, } = expression.kind() else { panic!("expected boolean expression"); }; assert_eq!(*operator, BinaryOperator::And); assert!(matches!( left.kind(), ExpressionKind::Binary { operator: BinaryOperator::GreaterThanOrEqual, .. }, )); assert!(matches!( right.kind(), ExpressionKind::Binary { operator: BinaryOperator::Equal, .. }, )); }
+    #[test] fn comparison_has_higher_precedence_than_and() { let expression = parse_expression("age >= 18 && active == true").unwrap(); let ExpressionKind::Binary { left, operator, right } = expression.kind() else { panic!("expected boolean expression"); }; assert_eq!(*operator, BinaryOperator::And); assert!(matches!(left.kind(), ExpressionKind::Binary { operator: BinaryOperator::GreaterThanOrEqual, .. })); assert!(matches!(right.kind(), ExpressionKind::Binary { operator: BinaryOperator::Equal, .. })); }
 
-    #[test] fn and_has_higher_precedence_than_or() { let expression = parse_expression("a || b && c").unwrap(); let ExpressionKind::Binary { operator, right, .. } = expression.kind() else { panic!("expected binary expression"); }; assert_eq!(*operator, BinaryOperator::Or); assert!(matches!( right.kind(), ExpressionKind::Binary { operator: BinaryOperator::And, .. }, )); }
+    #[test] fn and_has_higher_precedence_than_or() { let expression = parse_expression("a || b && c").unwrap(); let ExpressionKind::Binary { operator, right, .. } = expression.kind() else { panic!("expected binary expression"); }; assert_eq!(*operator, BinaryOperator::Or); assert!(matches!(right.kind(), ExpressionKind::Binary { operator: BinaryOperator::And, .. })); }
 
-    #[test] fn subtraction_is_left_associative() { let expression = parse_expression("10 - 5 - 2").unwrap(); let ExpressionKind::Binary { left, operator, .. } = expression.kind() else { panic!("expected subtraction"); }; assert_eq!(*operator, BinaryOperator::Subtract,); assert!(matches!( left.kind(), ExpressionKind::Binary { operator: BinaryOperator::Subtract, .. }, )); }
+    #[test] fn subtraction_is_left_associative() { let expression = parse_expression("10 - 5 - 2").unwrap(); let ExpressionKind::Binary { left, operator, .. } = expression.kind() else { panic!("expected subtraction"); }; assert_eq!(*operator, BinaryOperator::Subtract); assert!(matches!(left.kind(), ExpressionKind::Binary { operator: BinaryOperator::Subtract, .. })); }
 
-    #[test] fn parentheses_override_precedence() { let expression = parse_expression("(1 + 2) * 3").unwrap(); let ExpressionKind::Binary { left, operator, .. } = expression.kind() else { panic!("expected multiplication"); }; assert_eq!(*operator, BinaryOperator::Multiply,); assert!(matches!(left.kind(), ExpressionKind::Group(_),)); }
+    #[test] fn parentheses_override_precedence() { let expression = parse_expression("(1 + 2) * 3").unwrap(); let ExpressionKind::Binary { left, operator, .. } = expression.kind() else { panic!("expected multiplication"); }; assert_eq!(*operator, BinaryOperator::Multiply); assert!(matches!(left.kind(), ExpressionKind::Group(_))); }
 
-    #[test] fn preserves_group_span() { let expression = parse_expression("(age >= 18)").unwrap(); assert_eq!(expression.span, Span::new(0, 11),); assert!(matches!(expression.kind(), ExpressionKind::Group(_),)); }
+    #[test] fn preserves_group_span() { let expression = parse_expression("(age >= 18)").unwrap(); assert_eq!(expression.span, Span::new(0, 11)); assert!(matches!(expression.kind(), ExpressionKind::Group(_))); }
 
-    #[test] fn ignores_outer_whitespace() { let expression = parse_expression("  age >= 18  ").unwrap(); assert_eq!(expression.span, Span::new(2, 11),); }
+    #[test] fn ignores_outer_whitespace() { let expression = parse_expression("  age >= 18  ").unwrap(); assert_eq!(expression.span, Span::new(2, 11)); }
 
-    #[test] fn rejects_empty_expression() { let error = parse_expression("   ").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyExpression,); }
+    #[test] fn rejects_empty_expression() { let error = parse_expression("   ").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyExpression); }
 
-    #[test] fn rejects_empty_group() { let error = parse_expression("()").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyGroup,); }
+    #[test] fn rejects_empty_group() { let error = parse_expression("()").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyGroup); }
 
-    #[test] fn rejects_missing_right_operand() { let error = parse_expression("age >").unwrap_err(); assert_eq!( error.kind(), &ExpressionError::UnexpectedEnd { expected: "expression", }, ); }
+    #[test] fn rejects_missing_right_operand() { let error = parse_expression("age >").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::UnexpectedEnd { expected: "expression" }); }
 
-    #[test] fn rejects_missing_closing_parenthesis() { let error = parse_expression("(age > 18").unwrap_err(); assert_eq!( error.kind(), &ExpressionError::UnexpectedToken { found: Arc::from(""), expected: "')'", }, ); }
+    #[test] fn rejects_missing_closing_parenthesis() { let error = parse_expression("(age > 18").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::UnexpectedToken { found: Arc::from(""), expected: "')'" }); }
 
-    #[test] fn rejects_single_equal() { let error = parse_expression("age = 18").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SingleEqual,); }
+    #[test] fn rejects_single_equal() { let error = parse_expression("age = 18").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SingleEqual); }
 
-    #[test] fn rejects_single_ampersand() { let error = parse_expression("a & b").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SingleAmpersand,); }
+    #[test] fn rejects_single_ampersand() { let error = parse_expression("a & b").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SingleAmpersand); }
 
-    #[test] fn rejects_pipeline_pipe_inside_expression() { let error = parse_expression("a | b").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SinglePipe,); }
+    #[test] fn rejects_pipeline_pipe_inside_expression() { let error = parse_expression("a | b").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::SinglePipe); }
 
-    #[test] fn rejects_unterminated_string() { let error = parse_expression(r#""hello"#).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::UnterminatedString,); }
+    #[test] fn rejects_unterminated_string() { let error = parse_expression(r#""hello"#).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::UnterminatedString); }
 
     #[test] fn decodes_unicode_escapes() { assert_eq!(parse_expression(r#""a\u0001b\ud83d\ude00""#).unwrap().as_literal().unwrap().as_string(), Some("a\u{1}b😀")); assert!(parse_expression(r#""\u12""#).is_err()); }
-    #[test] fn rejects_invalid_string_escape() { let error = parse_expression(r#""\q""#).unwrap_err(); assert_eq!( error.kind(), &ExpressionError::InvalidStringEscape { character: 'q' }, ); }
+    #[test] fn rejects_invalid_string_escape() { let error = parse_expression(r#""\q""#).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::InvalidStringEscape { character: 'q' }); }
 
-    #[test] fn rejects_incomplete_exponent() { let error = parse_expression("1e+").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::InvalidNumber,); }
+    #[test] fn rejects_incomplete_exponent() { let error = parse_expression("1e+").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::InvalidNumber); }
 
-    #[test] fn rejects_trailing_expression() { let error = parse_expression("age 18").unwrap_err(); assert_eq!( error.kind(), &ExpressionError::UnexpectedToken { found: Arc::from("18"), expected: "end of expression", }, ); }
+    #[test] fn rejects_trailing_expression() { let error = parse_expression("age 18").unwrap_err(); assert_eq!(error.kind(), &ExpressionError::UnexpectedToken { found: Arc::from("18"), expected: "end of expression" }); }
 
-    #[test] fn creates_field_path_directly() { let path = ExpressionFieldPath::new(["user", "address", "city"]).unwrap(); assert_eq!(path.to_string(), "user.address.city",); }
+    #[test] fn creates_field_path_directly() { let path = ExpressionFieldPath::new(["user", "address", "city"]).unwrap(); assert_eq!(path.to_string(), "user.address.city"); }
 
-    #[test] fn rejects_empty_direct_field_path() { let segments: [&str; 0] = []; let error = ExpressionFieldPath::new(segments).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyFieldPath,); }
+    #[test] fn rejects_empty_direct_field_path() { let segments: [&str; 0] = []; let error = ExpressionFieldPath::new(segments).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyFieldPath); }
 
-    #[test] fn rejects_empty_direct_field_segment() { let error = ExpressionFieldPath::new(["user", "", "name"]).unwrap_err(); assert_eq!( error.kind(), &ExpressionError::EmptyFieldSegment { index: 1 }, ); }
+    #[test] fn rejects_empty_direct_field_segment() { let error = ExpressionFieldPath::new(["user", "", "name"]).unwrap_err(); assert_eq!(error.kind(), &ExpressionError::EmptyFieldSegment { index: 1 }); }
 
     #[test] fn binary_operator_categories_are_correct() { assert!(BinaryOperator::And.is_boolean()); assert!(BinaryOperator::Equal.is_comparison()); assert!(BinaryOperator::Add.is_arithmetic()); assert!(!BinaryOperator::And.is_arithmetic()); assert!(!BinaryOperator::Equal.is_boolean()); assert!(!BinaryOperator::Add.is_comparison()); }
 
-    #[test] fn exposes_complete_structural_view() { let expression = parse_expression("(age + 1) >= 18").unwrap(); let ExpressionView::Binary { left, operator, right, } = expression.view() else { panic!("expected binary view"); }; assert_eq!(operator, BinaryOperator::GreaterThanOrEqual); assert!(left.as_group().is_some()); assert!(matches!(right.kind(), ExpressionKind::Literal(_))); let ExpressionView::Binary { operator, .. } = left.ungrouped().view() else { panic!("expected grouped addition"); }; assert_eq!(operator, BinaryOperator::Add); }
+    #[test] fn exposes_complete_structural_view() { let expression = parse_expression("(age + 1) >= 18").unwrap(); let ExpressionView::Binary { left, operator, right } = expression.view() else { panic!("expected binary view"); }; assert_eq!(operator, BinaryOperator::GreaterThanOrEqual); assert!(left.as_group().is_some()); assert!(matches!(right.kind(), ExpressionKind::Literal(_))); let ExpressionView::Binary { operator, .. } = left.ungrouped().view() else { panic!("expected grouped addition"); }; assert_eq!(operator, BinaryOperator::Add); }
 
     #[test] fn unary_and_binary_accessors_are_consistent() { let unary = parse_expression("!active").unwrap(); let (operator, operand) = unary.as_unary().unwrap(); assert_eq!(operator, UnaryOperator::Not); assert_eq!(operand.as_field().unwrap().first(), "active"); let binary = parse_expression("age >= 18").unwrap(); let (left, operator, right) = binary.as_binary().unwrap(); assert_eq!(operator, BinaryOperator::GreaterThanOrEqual); assert!(left.is_field()); assert!(matches!(right.kind(), ExpressionKind::Literal(_))); }
 
@@ -1372,51 +1054,26 @@ mod tests {
 
     #[test] fn operator_categories_cover_unary_semantics() { assert!(UnaryOperator::Not.is_boolean()); assert!(!UnaryOperator::Not.is_numeric()); assert!(UnaryOperator::Negate.is_numeric()); assert!(UnaryOperator::Positive.is_numeric()); }
 
-    #[test] fn word_boolean_operators_follow_standard_precedence() { let expression = parse_expression("a == 1 or b == 2 and not disabled").unwrap(); let ExpressionView::Binary { operator, right, .. } = expression.view() else { panic!("expected top-level binary expression"); }; assert_eq!(operator, BinaryOperator::Or); let ExpressionView::Binary { operator, right: and_right, .. } = right.view() else { panic!("expected right-hand conjunction"); }; assert_eq!(operator, BinaryOperator::And); assert!(matches!( and_right.view(), ExpressionView::Unary { operator: UnaryOperator::Not, .. } )); }
+    #[test] fn word_boolean_operators_follow_standard_precedence() { let expression = parse_expression("a == 1 or b == 2 and not disabled").unwrap(); let ExpressionView::Binary { operator, right, .. } = expression.view() else { panic!("expected top-level binary expression"); }; assert_eq!(operator, BinaryOperator::Or); let ExpressionView::Binary { operator, right: and_right, .. } = right.view() else { panic!("expected right-hand conjunction"); }; assert_eq!(operator, BinaryOperator::And); assert!(matches!(and_right.view(), ExpressionView::Unary { operator: UnaryOperator::Not, .. })); }
 
     fn assert_same_expression_structure(left: &Expression, right: &Expression) {
         match (left.view(), right.view()) {
-            (ExpressionView::Literal(left), ExpressionView::Literal(right)) => {
-                assert_eq!(left, right);
-            }
-            (ExpressionView::Field(left), ExpressionView::Field(right)) => {
-                assert_eq!(left, right);
-            }
+            (ExpressionView::Literal(left), ExpressionView::Literal(right)) => { assert_eq!(left, right); }
+            (ExpressionView::Field(left), ExpressionView::Field(right)) => { assert_eq!(left, right); }
             (
-                ExpressionView::Unary {
-                    operator: left_operator,
-                    operand: left_operand,
-                },
-                ExpressionView::Unary {
-                    operator: right_operator,
-                    operand: right_operand,
-                },
-            ) => {
-                assert_eq!(left_operator, right_operator);
-                assert_same_expression_structure(left_operand, right_operand);
-            }
+                ExpressionView::Unary { operator: left_operator, operand: left_operand },
+                ExpressionView::Unary { operator: right_operator, operand: right_operand },
+            ) => { assert_eq!(left_operator, right_operator); assert_same_expression_structure(left_operand, right_operand); }
             (
-                ExpressionView::Binary {
-                    left: left_left,
-                    operator: left_operator,
-                    right: left_right,
-                },
-                ExpressionView::Binary {
-                    left: right_left,
-                    operator: right_operator,
-                    right: right_right,
-                },
+                ExpressionView::Binary { left: left_left, operator: left_operator, right: left_right },
+                ExpressionView::Binary { left: right_left, operator: right_operator, right: right_right },
             ) => {
                 assert_eq!(left_operator, right_operator);
                 assert_same_expression_structure(left_left, right_left);
                 assert_same_expression_structure(left_right, right_right);
             }
-            (ExpressionView::Group(left), ExpressionView::Group(right)) => {
-                assert_same_expression_structure(left, right);
-            }
-            (left, right) => {
-                panic!("expression structures differ: left={left:?}, right={right:?}");
-            }
+            (ExpressionView::Group(left), ExpressionView::Group(right)) => { assert_same_expression_structure(left, right); }
+            (left, right) => { panic!("expression structures differ: left={left:?}, right={right:?}"); }
         }
     }
 

@@ -8,10 +8,7 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum CompareFailure {
-    IncompatibleValues,
-    Coercion(CoercionFailure),
-}
+pub enum CompareFailure { IncompatibleValues, Coercion(CoercionFailure) }
 
 impl fmt::Display for CompareFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -846,7 +846,7 @@ mod running {
         let mut clock = Instant::now();
         let model = place_model_for(invoker, key, &input.context.place_id)?;
         let mut timings = Map::new();
-        let lap = |timings: &mut Map<String, JsonValue>, step: &str, clock: &mut Instant| { timings.insert(step.into(), (clock.elapsed().as_millis() as u64).into()); *clock = Instant::now(); };
+        let lap = |timings: &mut Map<String, JsonValue>, step: &str, clock: &mut Instant| { timings.insert(step.into(), crate::helpers::elapsed_millis(*clock).into()); *clock = Instant::now(); };
         lap(&mut timings, "place", &mut clock);
         send(json!({"type": "prepared", "last": model.last}))?;
         let (route, intent) = (model.place.router_system(), model.place.intent_system());
@@ -931,7 +931,7 @@ mod running {
             let event = json!({"type": "route", "action": action, "proposed": proposed, "followUp": follow_up, "absent": absent.iter().map(|concept| concept.id.as_str()).collect::<Vec<_>>(), "search": found});
             Ok((action, previous, event))
         }
-        fn lap(&mut self, step: &str) { self.timings.insert(step.into(), (self.clock.elapsed().as_millis() as u64).into()); self.clock = Instant::now(); }
+        fn lap(&mut self, step: &str) { self.timings.insert(step.into(), crate::helpers::elapsed_millis(self.clock).into()); self.clock = Instant::now(); }
         fn finish(mut self) -> JsonValue { self.result["timings"] = std::mem::take(&mut self.timings).into(); self.result["tokens"] = std::mem::take(&mut self.tokens).into(); self.result }
 
         /// The intent under the grammar of the Place, a diff after an App, compiled.
@@ -961,10 +961,7 @@ mod running {
             send(json!({"type": "intent", "answer": answer, "intent": intent_text(&intent), "followUp": before.is_some()}))?;
             self.result["answer"] = answer.into();
             self.result["intent"] = intent_text(&intent).into();
-            if intent.but == "hors" {
-                self.result["action"] = "hors".into();
-                return Ok(());
-            }
+            if intent.but == "hors" { self.result["action"] = "hors".into(); return Ok(()); }
             match compile_intent(&self.model, &intent, self.lang) {
                 Ok(compiled) => {
                     let (compiled, notes, unchecked) = match shown(invoker, &self.model, &intent, compiled, self.lang) {
@@ -1051,34 +1048,9 @@ mod running {
 mod tests {
     use super::*;
 
-    #[test] fn a_request_gets_the_detail_of_the_tables_it_names_when_the_map_leaves_it_out() {
-        let collection = |name: &str, fields: Vec<JsonValue>| json!({"name": name, "fields": fields});
-        let measure = |name: &str, label: &str| json!({"name": name, "role": "measure", "type": "number", "label": label});
-        let mut collections: Vec<JsonValue> = (0..30).map(|n| collection(&format!("data_import_{n}"), (0..20).map(|m| measure(&format!("valeur_{m}"), &format!("Valeur numéro {m} de l'import {n}"))).collect())).collect();
-        collections.push(collection("data_marges_cereales", vec![measure("tonnage", "Tonnage livré"), json!({"name": "silo", "role": "axis", "label": "Silo"})]));
-        let place = Place::new(&json!({"collections": collections}), &[], "2026-05").unwrap();
-        assert!(place.catalog.len() > WHOLE_BYTES && place.router_system().len() < MAP_BYTES + 3_000);
-        let detail = place.detail("Les marges céréales par silo");
-        assert!(detail.starts_with("Table data_marges_cereales (réel uniquement, PAS de budget)\ndata_marges_cereales.tonnage : Tonnage livré"), "{detail}");
-        assert!(place.detail("Le tonnage livré").starts_with("Table data_marges_cereales"));
-        assert_eq!(place.detail("bonjour"), "");
-        assert!(Place::intent_user("x", &[], &[], &detail).contains("\n\nDétail du catalogue pour cette demande :\nTable data_marges_cereales"));
-    }
-    #[test] fn an_app_is_told_by_its_blocks_a_follow_up_by_what_it_added_and_took_off() {
-        let app = |views: JsonValue| json!({"views": {"full": views}});
-        let kpi = app(json!([{"type": "filterbar"}, {"type": "kpi", "title": "CA"}]));
-        let more = app(json!([{"type": "kpi", "title": "CA"}, {"type": "line", "title": "CA"}, {"type": "narrative", "title": "Commentaire"}]));
-        assert_eq!(app_summary(None, &kpi, Lang::Fr), "Voici une App : vignette « CA ». Qu'en penses-tu ?");
-        assert_eq!(app_summary(Some(&kpi), &more, Lang::Fr), "J'ai ajouté courbe « CA », commentaire. Qu'en penses-tu ?");
-        assert_eq!(app_summary(Some(&more), &kpi, Lang::En), "I removed line chart « CA », commentary. What do you think?");
-        assert_eq!(app_summary(Some(&kpi), &kpi, Lang::Fr), "J'ai modifié les réglages de l'App. Qu'en penses-tu ?");
-    }
-    #[test] fn a_catalog_too_large_is_mapped_the_apps_tables_by_field_the_imports_on_a_line_their_copies_named() {
-        let table = |name: &str| format!("Table {name} (réel uniquement, PAS de budget)\n{name}.amount : Montant (x) / Amount (x) ; aussi : somme, total\n{name}.client : Client / Customer ; aussi : acheteur [axe]");
-        let catalog = format!("CATALOGUE DE LA PLACE\nDonnées jusqu'à : 2026-05.\n\nTable finance (indicateurs)\nca : Chiffre d'affaires / Revenue ; aussi : ventes, CA\n\n{}\n\n{}\n\n{}\n\n{}\n\nBlocs modèles des Apps installées\nsynthese.kpis : Synthèse / Summary ; aussi : KPI\n\nImportance des indicateurs (Apps installées) : ca", table("imports"), table("imports_2"), table("ventes").replace("client : Client / Customer", "entity : Entité / Entity"), table("stocks").replace("amount", "quantity"));
-        assert_eq!(place_map(&catalog, catalog.len(), &[]), catalog);
-        assert_eq!(place_map(&catalog, 500, &["finance", "ventes"]), "CATALOGUE DE LA PLACE\nDonnées jusqu'à : 2026-05.\n\nTable finance (indicateurs)\nca : Chiffre d'affaires\n\nTable ventes (réel uniquement, PAS de budget)\nventes.amount : Montant (x)\nventes.entity : Entité [axe]\n\nTable imports (réel uniquement, PAS de budget) : mesures amount ; axes client ; mêmes champs : imports_2\n\nAutres tables, champs non détaillés : stocks\n\nBlocs modèles des Apps installées\nsynthese.kpis : Synthèse\n\nImportance des indicateurs (Apps installées) : ca");
-    }
+    #[test] fn a_request_gets_the_detail_of_the_tables_it_names_when_the_map_leaves_it_out() { let collection = |name: &str, fields: Vec<JsonValue>| json!({"name": name, "fields": fields}); let measure = |name: &str, label: &str| json!({"name": name, "role": "measure", "type": "number", "label": label}); let mut collections: Vec<JsonValue> = (0..30).map(|n| collection(&format!("data_import_{n}"), (0..20).map(|m| measure(&format!("valeur_{m}"), &format!("Valeur numéro {m} de l'import {n}"))).collect())).collect(); collections.push(collection("data_marges_cereales", vec![measure("tonnage", "Tonnage livré"), json!({"name": "silo", "role": "axis", "label": "Silo"})])); let place = Place::new(&json!({"collections": collections}), &[], "2026-05").unwrap(); assert!(place.catalog.len() > WHOLE_BYTES && place.router_system().len() < MAP_BYTES + 3_000); let detail = place.detail("Les marges céréales par silo"); assert!(detail.starts_with("Table data_marges_cereales (réel uniquement, PAS de budget)\ndata_marges_cereales.tonnage : Tonnage livré"), "{detail}"); assert!(place.detail("Le tonnage livré").starts_with("Table data_marges_cereales")); assert_eq!(place.detail("bonjour"), ""); assert!(Place::intent_user("x", &[], &[], &detail).contains("\n\nDétail du catalogue pour cette demande :\nTable data_marges_cereales")); }
+    #[test] fn an_app_is_told_by_its_blocks_a_follow_up_by_what_it_added_and_took_off() { let app = |views: JsonValue| json!({"views": {"full": views}}); let kpi = app(json!([{"type": "filterbar"}, {"type": "kpi", "title": "CA"}])); let more = app(json!([{"type": "kpi", "title": "CA"}, {"type": "line", "title": "CA"}, {"type": "narrative", "title": "Commentaire"}])); assert_eq!(app_summary(None, &kpi, Lang::Fr), "Voici une App : vignette « CA ». Qu'en penses-tu ?"); assert_eq!(app_summary(Some(&kpi), &more, Lang::Fr), "J'ai ajouté courbe « CA », commentaire. Qu'en penses-tu ?"); assert_eq!(app_summary(Some(&more), &kpi, Lang::En), "I removed line chart « CA », commentary. What do you think?"); assert_eq!(app_summary(Some(&kpi), &kpi, Lang::Fr), "J'ai modifié les réglages de l'App. Qu'en penses-tu ?"); }
+    #[test] fn a_catalog_too_large_is_mapped_the_apps_tables_by_field_the_imports_on_a_line_their_copies_named() { let table = |name: &str| format!("Table {name} (réel uniquement, PAS de budget)\n{name}.amount : Montant (x) / Amount (x) ; aussi : somme, total\n{name}.client : Client / Customer ; aussi : acheteur [axe]"); let catalog = format!("CATALOGUE DE LA PLACE\nDonnées jusqu'à : 2026-05.\n\nTable finance (indicateurs)\nca : Chiffre d'affaires / Revenue ; aussi : ventes, CA\n\n{}\n\n{}\n\n{}\n\n{}\n\nBlocs modèles des Apps installées\nsynthese.kpis : Synthèse / Summary ; aussi : KPI\n\nImportance des indicateurs (Apps installées) : ca", table("imports"), table("imports_2"), table("ventes").replace("client : Client / Customer", "entity : Entité / Entity"), table("stocks").replace("amount", "quantity")); assert_eq!(place_map(&catalog, catalog.len(), &[]), catalog); assert_eq!(place_map(&catalog, 500, &["finance", "ventes"]), "CATALOGUE DE LA PLACE\nDonnées jusqu'à : 2026-05.\n\nTable finance (indicateurs)\nca : Chiffre d'affaires\n\nTable ventes (réel uniquement, PAS de budget)\nventes.amount : Montant (x)\nventes.entity : Entité [axe]\n\nTable imports (réel uniquement, PAS de budget) : mesures amount ; axes client ; mêmes champs : imports_2\n\nAutres tables, champs non détaillés : stocks\n\nBlocs modèles des Apps installées\nsynthese.kpis : Synthèse\n\nImportance des indicateurs (Apps installées) : ca"); }
 
     #[test] fn the_data_end_where_the_indicators_are_is_that_of_their_app() { let schema = json!({"views": [{"name": "finance.indicators", "appId": "system.finance", "measures": {"from": "finance.indicators.definitions"}}], "instances": [{"instanceId": "f", "appId": "system.finance"}, {"instanceId": "g", "appId": "local.gros"}], "collections": [{"name": "finance", "owner": {"instanceId": "f"}}, {"name": "gros", "owner": {"instanceId": "g"}}]}); let months = [("finance".to_owned(), "2022-12".to_owned()), ("gros".to_owned(), "2025-12".to_owned())]; assert_eq!(data_end(&schema, &months).as_deref(), Some("2022-12")); assert_eq!(data_end(&json!({}), &months).as_deref(), Some("2025-12")); assert_eq!(data_end(&schema, &months[1..]).as_deref(), Some("2025-12")); }
     #[test] fn the_strongest_hits_are_explored_as_tables_of_their_rows_and_a_list_of_files() { let schema = json!({"collections": [{"name": "finance", "fields": [{"name": "date"}, {"name": "account_label", "label": {"fr": "Libellé", "en": "Label"}}, {"name": "amount", "label": "Montant"}, {"name": "_place"}]}]}); let hit = |kind: &str, text: &str, score: f64, more: JsonValue| { let mut hit = json!({"kind": kind, "text": text, "score": score}); hit.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); hit }; let found = [hit("value", "T.V.A. non récupérable", 10.0, json!({"collection": "finance", "field": "account_label", "table": "Finance", "label": {"fr": "Libellé"}})), hit("value", "T.V.A. A PAYER", 9.5, json!({"collection": "finance", "field": "account_label"})), hit("passage", "… TVA …", 9.2, json!({"fileId": "x", "path": "Compta/notes.md"})), hit("value", "RURAL 31", 4.0, json!({"collection": "creances", "field": "name"}))]; let explored = explore(&found, &schema, Lang::Fr); assert_eq!(explored.len(), 2); assert_eq!((explored[0]["title"].as_str(), explored[0]["query"].as_str(), explored[0]["count"].as_str()), (Some("Finance · Libellé"), Some("on finance | where account_label in [\"T.V.A. non récupérable\",\"T.V.A. A PAYER\"] | sort date desc | limit 50"), Some("on finance | where account_label in [\"T.V.A. non récupérable\",\"T.V.A. A PAYER\"] | count"))); assert_eq!(explored[0]["columns"], json!([{"field": "date", "label": "date", "type": null}, {"field": "account_label", "label": "Libellé", "type": null}, {"field": "amount", "label": "Montant", "type": null}])); assert_eq!(explored[1], json!({"kind": "files", "items": [{"kind": "passage", "fileId": "x", "instanceId": null, "path": "Compta/notes.md", "excerpt": "… TVA …"}]})); }

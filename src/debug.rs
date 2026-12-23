@@ -1,12 +1,7 @@
 #![cfg_attr(rustfmt, rustfmt_skip)]
 //! Lightweight developer diagnostics controlled by `OGD_DEBUG`.
 
-use std::{
-    collections::BTreeSet,
-    env,
-    sync::OnceLock,
-    time::Instant,
-};
+use std::{ collections::BTreeSet, env, sync::OnceLock, time::Instant };
 
 crate::helpers::named! {
 /// Stable debug categories understood by `OGD_DEBUG`.
@@ -63,44 +58,25 @@ impl DebugTopic {
 }
 
 #[derive(Debug)]
-struct DebugConfig {
-    started: Instant,
-    all: bool,
-    topics: BTreeSet<DebugTopic>,
-    protocol: bool,
-    timing: bool,
-    memory: bool,
-}
+struct DebugConfig { started: Instant, all: bool, topics: BTreeSet<DebugTopic>, protocol: bool, timing: bool, memory: bool }
 
 impl DebugConfig {
     fn from_environment() -> Self {
         let raw = env::var("OGD_DEBUG").unwrap_or_default();
         let normalized = raw.trim().to_ascii_lowercase();
         let all = normalized == "*" || crate::helpers::flag(&normalized) == Some(true);
-        let topics = if all || normalized.is_empty() {
-            BTreeSet::new()
-        } else {
-            normalized
-                .split(',')
-                .filter_map(DebugTopic::parse)
-                .collect()
-        };
+        let topics = if all || normalized.is_empty() { BTreeSet::new() } else { normalized.split(',').filter_map(DebugTopic::parse).collect() };
         Self {
             started: Instant::now(),
             all,
             topics,
-            protocol: env_flag("OGD_DEBUG_PROTOCOL")
-                || all
-                || normalized.split(',').any(|v| v.trim() == "protocol"),
+            protocol: env_flag("OGD_DEBUG_PROTOCOL") || all || normalized.split(',').any(|v| v.trim() == "protocol"),
             timing: env_flag("OGD_DEBUG_TIMING"),
-            memory: env_flag("OGD_DEBUG_MEMORY")
-                || normalized.split(',').any(|v| v.trim() == "memory"),
+            memory: env_flag("OGD_DEBUG_MEMORY") || normalized.split(',').any(|v| v.trim() == "memory"),
         }
     }
 
-    fn enabled(&self, topic: DebugTopic) -> bool {
-        self.all || self.topics.contains(&topic)
-    }
+    fn enabled(&self, topic: DebugTopic) -> bool { self.all || self.topics.contains(&topic) }
 }
 
 static CONFIG: OnceLock<DebugConfig> = OnceLock::new();
@@ -113,36 +89,22 @@ fn env_flag(name: &str) -> bool { env::var(name).is_ok_and(|value| crate::helper
 #[must_use] pub fn memory_enabled() -> bool { config().memory }
 
 pub fn log(topic: DebugTopic, connection_id: Option<u64>, message: impl AsRef<str>) {
-    if !enabled(topic) {
-        return;
-    }
+    if !enabled(topic) { return; }
     let elapsed = config().started.elapsed().as_millis();
     match connection_id {
-        Some(connection_id) => eprintln!(
-            "+{elapsed:06}ms [conn:{connection_id}] [{topic}] {}",
-            message.as_ref()
-        ),
+        Some(connection_id) => eprintln!("+{elapsed:06}ms [conn:{connection_id}] [{topic}] {}", message.as_ref()),
         None => eprintln!("+{elapsed:06}ms [{topic}] {}", message.as_ref()),
     }
 }
 
 /// Redacts values commonly carrying secrets before protocol logging.
 #[must_use]
-pub fn redact_json(mut value: serde_json::Value) -> serde_json::Value {
-    redact_value(&mut value);
-    value
-}
+pub fn redact_json(mut value: serde_json::Value) -> serde_json::Value { redact_value(&mut value); value }
 
 fn redact_value(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
-            for (key, value) in map {
-                if is_secret_key(key) {
-                    *value = serde_json::Value::String("<redacted>".to_owned());
-                } else {
-                    redact_value(value);
-                }
-            }
+            for (key, value) in map { if is_secret_key(key) { *value = serde_json::Value::String("<redacted>".to_owned()); } else { redact_value(value); } }
         }
         serde_json::Value::Array(values) => values.iter_mut().for_each(redact_value),
         _ => {}
@@ -152,14 +114,7 @@ fn redact_value(value: &mut serde_json::Value) {
 fn is_secret_key(key: &str) -> bool {
     matches!(
         key.to_ascii_lowercase().as_str(),
-        "privatekey"
-            | "private_key"
-            | "password"
-            | "signature"
-            | "challenge"
-            | "token"
-            | "enrollmenttoken"
-            | "enrollment_token"
+        "privatekey" | "private_key" | "password" | "signature" | "challenge" | "token" | "enrollmenttoken" | "enrollment_token"
     )
 }
 

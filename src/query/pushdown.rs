@@ -31,10 +31,7 @@ pub(super) fn push_filters(operators: Vec<PhysicalOperator>) -> Vec<PhysicalOper
     // storage pushdowns and batch paths, which take one filter, see them all.
     let mut pushed: Vec<(PhysicalOperator, Option<usize>)> = Vec::with_capacity(operators.len());
     for (origin, operator) in operators.into_iter().enumerate() {
-        let PhysicalOperator::Filter { predicate } = operator else {
-            pushed.push((operator, None));
-            continue;
-        };
+        let PhysicalOperator::Filter { predicate } = operator else { pushed.push((operator, None)); continue; };
         for predicate in conjuncts(&predicate) {
             let (at, predicate, _, unions) = descend(&pushed, pushed.len(), predicate.clone(), None);
             for (index, copy) in unions {
@@ -81,18 +78,14 @@ fn descend(pushed: &[(PhysicalOperator, Option<usize>)], mut at: usize, mut pred
         let (operator, origin) = &pushed[at - 1];
         // A branch reads its fields under its own alias.
         if let PhysicalOperator::Union { alias, .. } = operator {
-            if guard.is_some() || reads.iter().any(|read| alias.as_deref() == Some(read.first())) {
-                break;
-            }
+            if guard.is_some() || reads.iter().any(|read| alias.as_deref() == Some(read.first())) { break; }
             unions.push((at - 1, predicate.clone()));
             at -= 1;
             continue;
         }
         match passes(operator, &reads, guard.is_some()) {
             Some(optional) => {
-                if optional {
-                    predicate = predicate.with_optional_fields();
-                }
+                if optional { predicate = predicate.with_optional_fields(); }
                 apart |= matches!(operator, PhysicalOperator::Filter { .. }) && *origin != guard;
                 at -= 1;
             }

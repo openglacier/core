@@ -4,12 +4,7 @@
 
 use std::sync::Arc;
 
-use og_core::{
-    engine::Engine,
-    query::{parse, DocumentScope, PlannerPipeline},
-    storage::{GlacierStorage, MemoryStorage, StorageEngine},
-    Document, Value,
-};
+use og_core::{ engine::Engine, query::{parse, DocumentScope, PlannerPipeline}, storage::{GlacierStorage, MemoryStorage, StorageEngine}, Document, Value };
 
 fn pipeline(text: &str) -> PlannerPipeline { PlannerPipeline::from_ast(text, &parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))).unwrap_or_else(|error| panic!("{text}: {error}")) }
 

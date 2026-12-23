@@ -27,17 +27,13 @@ impl From<Arc<str>> for FieldName { fn from(value: Arc<str>) -> Self { Self(valu
 impl From<FieldName> for Arc<str> { fn from(value: FieldName) -> Self { value.into_arc() } }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Document { fields: BTreeMap<FieldName, Value>, }
+pub struct Document { fields: BTreeMap<FieldName, Value> }
 
 impl Document {
     #[must_use] #[inline] pub const fn new() -> Self { Self { fields: BTreeMap::new() } }
 
     #[must_use]
-    pub fn from_fields<I, K>(fields: I) -> Self
-    where
-        I: IntoIterator<Item = (K, Value)>,
-        K: Into<FieldName>,
-    {
+    pub fn from_fields<I, K>(fields: I) -> Self where I: IntoIterator<Item = (K, Value)>, K: Into<FieldName> {
         let mut document = Self::new();
         document.extend(fields);
         document
@@ -67,13 +63,11 @@ impl Document {
     where
         I: IntoIterator<Item = (K, Value)>,
         K: Into<FieldName>,
-    {
-        self.fields.extend(fields.into_iter().map(|(name, value)| (name.into(), value)));
-    }
+    { self.fields.extend(fields.into_iter().map(|(name, value)| (name.into(), value))); }
 }
 
 #[derive(Debug)]
-pub struct Iter<'a> { inner: btree_map::Iter<'a, FieldName, Value>, }
+pub struct Iter<'a> { inner: btree_map::Iter<'a, FieldName, Value> }
 
 impl<'a> Iterator for Iter<'a> {
     type Item = (&'a FieldName, &'a Value);
@@ -86,7 +80,7 @@ impl ExactSizeIterator for Iter<'_> { fn len(&self) -> usize { self.inner.len() 
 impl std::iter::FusedIterator for Iter<'_> {}
 
 #[derive(Debug)]
-pub struct IterMut<'a> { inner: btree_map::IterMut<'a, FieldName, Value>, }
+pub struct IterMut<'a> { inner: btree_map::IterMut<'a, FieldName, Value> }
 
 impl<'a> Iterator for IterMut<'a> {
     type Item = (&'a FieldName, &'a mut Value);
@@ -105,7 +99,7 @@ impl ExactSizeIterator for IterMut<'_> {
 impl std::iter::FusedIterator for IterMut<'_> {}
 
 #[derive(Debug)]
-pub struct Keys<'a> { inner: btree_map::Keys<'a, FieldName, Value>, }
+pub struct Keys<'a> { inner: btree_map::Keys<'a, FieldName, Value> }
 
 impl<'a> Iterator for Keys<'a> {
     type Item = &'a FieldName;
@@ -118,7 +112,7 @@ impl ExactSizeIterator for Keys<'_> { fn len(&self) -> usize { self.inner.len() 
 impl std::iter::FusedIterator for Keys<'_> {}
 
 #[derive(Debug)]
-pub struct Values<'a> { inner: btree_map::Values<'a, FieldName, Value>, }
+pub struct Values<'a> { inner: btree_map::Values<'a, FieldName, Value> }
 
 impl<'a> Iterator for Values<'a> {
     type Item = &'a Value;
@@ -137,7 +131,7 @@ impl ExactSizeIterator for Values<'_> {
 impl std::iter::FusedIterator for Values<'_> {}
 
 #[derive(Debug)]
-pub struct IntoIter { inner: btree_map::IntoIter<FieldName, Value>, }
+pub struct IntoIter { inner: btree_map::IntoIter<FieldName, Value> }
 
 impl Iterator for IntoIter {
     type Item = (FieldName, Value);
@@ -155,31 +149,15 @@ impl ExactSizeIterator for IntoIter {
 
 impl std::iter::FusedIterator for IntoIter {}
 
-impl<K> FromIterator<(K, Value)> for Document
-where
-    K: Into<FieldName>,
-{
+impl<K> FromIterator<(K, Value)> for Document where K: Into<FieldName> {
     fn from_iter<I>(fields: I) -> Self
     where
         I: IntoIterator<Item = (K, Value)>,
-    {
-        Self::from_fields(fields)
-    }
+    { Self::from_fields(fields) }
 }
 
-impl<K> Extend<(K, Value)> for Document
-where
-    K: Into<FieldName>,
-{
-    fn extend<I>(&mut self, fields: I)
-    where
-        I: IntoIterator<Item = (K, Value)>,
-    {
-        Self::extend(self, fields);
-    }
-}
-
-impl IntoIterator for Document {
+impl<K> Extend<(K, Value)> for Document where K: Into<FieldName> {
+    fn extend<I>(&mut self, fields: I) where I: IntoIterator<Item = (K, Value)> { Self::extend(self, fields); } } impl IntoIterator for Document {
     type Item = (FieldName, Value);
     type IntoIter = IntoIter;
     fn into_iter(self) -> Self::IntoIter { self.into_iter_fields() }
@@ -217,14 +195,14 @@ mod tests {
     #[test] fn contains_key_detects_existing_fields() { let document = Document::from_fields([("active", Value::from(true))]); assert!(document.contains_key("active")); assert!(!document.contains_key("missing")); }
     #[test] fn remove_deletes_and_returns_a_field() { let mut document = Document::from_fields([("name", Value::from("Tom"))]); let removed = document.remove("name"); assert_eq!(removed, Some(Value::from("Tom"))); assert!(document.is_empty()); }
     #[test] fn removing_a_missing_field_returns_none() { let mut document = Document::new(); assert_eq!(document.remove("missing"), None); }
-    #[test] fn from_fields_builds_a_document() { let document = Document::from_fields([ ("name", Value::from("Tom")), ("age", Value::from(18_i64)), ]); assert_eq!(document.len(), 2); assert_eq!(document.get("name"), Some(&Value::from("Tom"))); assert_eq!(document.get("age"), Some(&Value::from(18_i64))); }
-    #[test] fn duplicate_fields_keep_the_last_value() { let document = Document::from_fields([ ("value", Value::from(1_i64)), ("value", Value::from(2_i64)), ]); assert_eq!(document.len(), 1); assert_eq!(document.get("value"), Some(&Value::from(2_i64))); }
-    #[test] fn iteration_is_lexicographically_ordered() { let document = Document::from_fields([ ("z", Value::Null), ("a", Value::Null), ("m", Value::Null), ]); let names = document.keys().map(FieldName::as_str).collect::<Vec<_>>(); assert_eq!(names, vec!["a", "m", "z"]); }
-    #[test] fn equality_is_independent_of_insertion_order() { let first = Document::from_fields([ ("name", Value::from("Tom")), ("age", Value::from(18_i64)), ]); let second = Document::from_fields([ ("age", Value::from(18_i64)), ("name", Value::from("Tom")), ]); assert_eq!(first, second); }
+    #[test] fn from_fields_builds_a_document() { let document = Document::from_fields([("name", Value::from("Tom")), ("age", Value::from(18_i64))]); assert_eq!(document.len(), 2); assert_eq!(document.get("name"), Some(&Value::from("Tom"))); assert_eq!(document.get("age"), Some(&Value::from(18_i64))); }
+    #[test] fn duplicate_fields_keep_the_last_value() { let document = Document::from_fields([("value", Value::from(1_i64)), ("value", Value::from(2_i64))]); assert_eq!(document.len(), 1); assert_eq!(document.get("value"), Some(&Value::from(2_i64))); }
+    #[test] fn iteration_is_lexicographically_ordered() { let document = Document::from_fields([("z", Value::Null), ("a", Value::Null), ("m", Value::Null)]); let names = document.keys().map(FieldName::as_str).collect::<Vec<_>>(); assert_eq!(names, vec!["a", "m", "z"]); }
+    #[test] fn equality_is_independent_of_insertion_order() { let first = Document::from_fields([("name", Value::from("Tom")), ("age", Value::from(18_i64))]); let second = Document::from_fields([("age", Value::from(18_i64)), ("name", Value::from("Tom"))]); assert_eq!(first, second); }
     #[test] fn extend_adds_and_replaces_fields() { let mut document = Document::from_fields([("age", Value::from(18_i64))]); document.extend([("age", Value::from(19_i64)), ("name", Value::from("Tom"))]); assert_eq!(document.get("age"), Some(&Value::from(19_i64))); assert_eq!(document.get("name"), Some(&Value::from("Tom"))); }
-    #[test] fn document_can_be_collected_from_an_iterator() { let document = [("name", Value::from("Tom")), ("active", Value::from(true))] .into_iter() .collect::<Document>(); assert_eq!(document.get("name"), Some(&Value::from("Tom"))); assert_eq!(document.get("active"), Some(&Value::from(true))); }
-    #[test] fn owned_iteration_returns_all_fields() { let document = Document::from_fields([ ("name", Value::from("Tom")), ("age", Value::from(18_i64)), ]); let fields = document.into_iter().collect::<Vec<_>>(); assert_eq!(fields.len(), 2); assert_eq!(fields[0].0.as_str(), "age"); assert_eq!(fields[1].0.as_str(), "name"); }
+    #[test] fn document_can_be_collected_from_an_iterator() { let document = [("name", Value::from("Tom")), ("active", Value::from(true))].into_iter().collect::<Document>(); assert_eq!(document.get("name"), Some(&Value::from("Tom"))); assert_eq!(document.get("active"), Some(&Value::from(true))); }
+    #[test] fn owned_iteration_returns_all_fields() { let document = Document::from_fields([("name", Value::from("Tom")), ("age", Value::from(18_i64))]); let fields = document.into_iter().collect::<Vec<_>>(); assert_eq!(fields.len(), 2); assert_eq!(fields[0].0.as_str(), "age"); assert_eq!(fields[1].0.as_str(), "name"); }
     #[test] fn entry_initializes_and_updates_without_duplicate_lookup() { let mut document = Document::new(); document.entry("count").or_insert_with(|| Value::from(0_i64)); assert_eq!(document.get("count"), Some(&Value::from(0_i64))); document.entry("count").and_modify(|value| *value = Value::from(1_i64)); assert_eq!(document.get("count"), Some(&Value::from(1_i64))); }
-    #[test] fn iter_mut_can_update_values_with_their_names() { let mut document = Document::from_fields([ ("first", Value::from(false)), ("second", Value::from(false)), ]); for (name, value) in document.iter_mut() { *value = Value::from(name.as_str() == "second"); } assert_eq!(document.get("first"), Some(&Value::from(false))); assert_eq!(document.get("second"), Some(&Value::from(true))); }
-    #[test] fn mutable_reference_iteration_is_supported() { let mut document = Document::from_fields([ ("first", Value::from(false)), ("second", Value::from(false)), ]); for (_, value) in &mut document { *value = Value::from(true); } assert!(document.values().all(|value| value == &Value::from(true))); }
+    #[test] fn iter_mut_can_update_values_with_their_names() { let mut document = Document::from_fields([("first", Value::from(false)), ("second", Value::from(false))]); for (name, value) in document.iter_mut() { *value = Value::from(name.as_str() == "second"); } assert_eq!(document.get("first"), Some(&Value::from(false))); assert_eq!(document.get("second"), Some(&Value::from(true))); }
+    #[test] fn mutable_reference_iteration_is_supported() { let mut document = Document::from_fields([("first", Value::from(false)), ("second", Value::from(false))]); for (_, value) in &mut document { *value = Value::from(true); } assert!(document.values().all(|value| value == &Value::from(true))); }
 }
